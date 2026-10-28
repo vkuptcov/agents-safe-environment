@@ -56,6 +56,7 @@ func TestDockerLaunchRestartsStoppedPersistentContainer(t *testing.T) {
 		{output: stoppedInspectionJSON(t, containerID, false, matchingLabels(t, plan, 1000))},
 		{output: stoppedInspectionJSON(t, containerID, false, matchingLabels(t, plan, 1000))},
 		{output: []byte("name\n")}, // docker start
+		{output: inspectionJSON(t, containerID, true, "running", matchingLabels(t, plan, 1000))}, // post-wait reuse
 	}}
 	docker := testDocker(runner)
 	stderr := new(bytes.Buffer)
@@ -68,6 +69,7 @@ func TestDockerLaunchRestartsStoppedPersistentContainer(t *testing.T) {
 		{"docker", "container", "inspect", containerName},
 		{"docker", "container", "inspect", containerName},
 		{"docker", "start", containerName},
+		{"docker", "container", "inspect", containerName},
 	}
 	if !reflect.DeepEqual(runner.combinedCalls, wantCalls) {
 		t.Fatalf("CombinedOutput calls = %#v, want %#v", runner.combinedCalls, wantCalls)
@@ -173,7 +175,7 @@ func TestPrepareHostMCPRestartRecreatesGenerationAndSidecar(t *testing.T) {
 	attempt.docker.LookupEnv = runtimeDirLookup(runtimeDir)
 	attempt.hostMCP = hostMCPPlan{set: oneEndpointSet(t)}
 	inspection := dockercli.ContainerInspection{ID: strings.Repeat("a", 64), Image: sessionImage}
-	inspection.Config.Labels = map[string]string{hostMCPChannelLabel: generation}
+	inspection.Config.Labels = map[string]string{hostMCPLabel: "127.0.0.1:64342", hostMCPChannelLabel: generation}
 
 	if err := attempt.prepareHostMCPRestart(context.Background(), inspection); err != nil {
 		t.Fatalf("prepareHostMCPRestart() error = %v", err)
@@ -210,10 +212,11 @@ func TestDockerLaunchRestartsPersistentContainerWhenExecFindsItStopped(t *testin
 	runner := &fakeCommandRunner{
 		outputs: []commandResult{
 			{output: inspectionJSON(t, containerID, true, "running", labels)},
-			{output: stoppedInspectionJSON(t, containerID, false, labels)}, // after the failed exec
-			{output: stoppedInspectionJSON(t, containerID, false, labels)}, // replacement acquisition
-			{output: stoppedInspectionJSON(t, containerID, false, labels)}, // replacement acquisition
-			{output: []byte("name\n")},                                     // docker start
+			{output: stoppedInspectionJSON(t, containerID, false, labels)},    // after the failed exec
+			{output: stoppedInspectionJSON(t, containerID, false, labels)},    // replacement acquisition
+			{output: stoppedInspectionJSON(t, containerID, false, labels)},    // replacement acquisition
+			{output: []byte("name\n")},                                        // docker start
+			{output: inspectionJSON(t, containerID, true, "running", labels)}, // post-wait reuse
 		},
 		runErrors: []error{nil, sessionGoneError{}},
 	}
@@ -223,9 +226,10 @@ func TestDockerLaunchRestartsPersistentContainerWhenExecFindsItStopped(t *testin
 	if len(runner.runCalls) != 4 {
 		t.Fatalf("Run calls = %#v, want readiness, failed exec, readiness, retried exec", runner.runCalls)
 	}
-	last := runner.combinedCalls[len(runner.combinedCalls)-1]
-	if !reflect.DeepEqual(last, []string{"docker", "start", mustContainerName(t, 1000, plan.ProjectRoot)}) {
-		t.Fatalf("last call = %#v, want docker start", last)
+	// The restart is followed only by the post-wait re-inspection that decides sidecar recovery.
+	start := runner.combinedCalls[len(runner.combinedCalls)-2]
+	if !reflect.DeepEqual(start, []string{"docker", "start", mustContainerName(t, 1000, plan.ProjectRoot)}) {
+		t.Fatalf("call = %#v, want docker start", start)
 	}
 }
 

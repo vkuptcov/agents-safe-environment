@@ -130,6 +130,7 @@ type launcherHarness struct {
 	t             *testing.T
 	productBinary string
 	claudeBinary  string
+	clineBinary   string
 	agentsBinary  string
 	hostHome      string
 }
@@ -144,10 +145,12 @@ func newLauncherHarness(t *testing.T, hostHome string) *launcherHarness {
 	}
 	product := filepath.Join(workingDirectory, "..", "..", "bin", "codex-safe")
 	claude := filepath.Join(workingDirectory, "..", "..", "bin", "claude-safe")
+	cline := filepath.Join(workingDirectory, "..", "..", "bin", "cline-safe")
 	return &launcherHarness{
 		t:             t,
 		productBinary: product,
 		claudeBinary:  claude,
+		clineBinary:   cline,
 		agentsBinary:  agents,
 		hostHome:      hostHome,
 	}

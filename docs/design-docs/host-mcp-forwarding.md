@@ -4,7 +4,9 @@ Status: Implemented
 
 Scope:
 
-- discovery of Codex and Claude Code MCP servers that run on the host and listen on a loopback address;
+- discovery of Codex, Claude Code, and Cline MCP servers that run on the host and listen on a loopback address;
+- the relay transport for a requested host Ollama endpoint, whose policy is owned by
+  [Safe Cline Integration](cline-safe.md#5-ollama-forwarding);
 - the container-local listeners that reproduce those host addresses and ports inside the session container;
 - the per-session host relay that reaches host loopback services, and its lifetime and single-instance rules;
 - the Unix-socket channel between the two, its mount, and the access control it relies on;
@@ -78,8 +80,8 @@ an unintended hole — but it is a real product limit, not a footnote. Closing i
 
 ### Chosen Shape
 
-The launcher forms one canonical union from the trusted Codex and Claude sources, keeps remote entries whose `url`
-names a loopback host, and turns that set into a channel with two forwarders and no host TCP port:
+The launcher forms one canonical union from the trusted Codex, Claude, and Cline sources, keeps remote entries whose
+`url` names a loopback host, and turns that set into a channel with two forwarders and no host TCP port:
 
 ```mermaid
 flowchart LR
@@ -167,8 +169,9 @@ authority.
 
 ### 1. Endpoint Discovery
 
-The launcher resolves the forwarded endpoint set from the Codex and Claude host state already selected for the common
-launch plan. Discovery runs during preflight, before a container is created or reused.
+The launcher resolves the forwarded endpoint set from the Codex, Claude, and Cline host state already selected for the
+common launch plan. A requested Ollama endpoint joins the same relay set after discovery; `--no-host-mcp` skips
+discovery but not that endpoint. Discovery runs during preflight, before a container is created or reused.
 
 Discovery rules:
 
@@ -620,8 +623,11 @@ Reuse uses the labels differently, and the distinction matters:
 
 - `agents-safe.launch-config` is compared. Its canonical input includes `no_host_mcp` and the sorted `host:port`
   endpoint list defined by [Project Launcher Configuration](project-launcher-configuration.md#4-parameter-classes-and-active-containers).
-- `agents-safe.host-mcp` carries the same sorted endpoint list, or the literal `absent`, for operator diagnostics. It
-  is not an independent reuse predicate.
+- `agents-safe.host-mcp` carries the full sorted relay list (MCP endpoints plus a requested Ollama endpoint), or the
+  literal `absent`. It is not a reuse predicate, but reuse and restart always rebuild a dead or removed sidecar from
+  this record, never from the reusing launch's resolution, which may omit the Ollama endpoint.
+- `agents-safe.ollama` is compared asymmetrically: a launch that requests the Ollama endpoint needs an equal value;
+  a launch that requests none ignores it.
 - `agents-safe.host-mcp-channel` is read, never compared. It carries the absolute generation directory of the running
   container. A reusing launcher has already created its own candidate directory, which necessarily differs; it adopts
   the label's directory and removes its candidate.

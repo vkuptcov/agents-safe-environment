@@ -28,6 +28,9 @@ type Options struct {
 	// UseHostPythonVenv exposes project-local host Python virtual environments instead of masking them.
 	// It selects creation-time state and must match for active-container reuse.
 	UseHostPythonVenv bool
+	// OllamaURL is the configured host Ollama URL this launch requests to forward; empty requests nothing.
+	// Unlike the fields above it is not a fingerprint input: reuse compares it with the container's own record.
+	OllamaURL string
 	// KeepContainer creates the session container without Docker's automatic removal, so it persists
 	// after idle shutdown and a later launch restarts it. It selects creation-time behavior only:
 	// whether an existing container persists is read from its own Docker state, not from this option.
@@ -153,6 +156,7 @@ var degradableRoleOrder = []projectenv.MountRole{
 	projectenv.RoleCodexHome,
 	projectenv.RoleClaudeHome,
 	projectenv.RoleClaudeConfig,
+	projectenv.RoleClineState,
 	projectenv.RolePersonalSkills,
 	projectenv.RoleHostMCPChannel,
 }
@@ -169,6 +173,8 @@ func DegradationMessage(role projectenv.MountRole) string {
 		return "mount role \"claude_home\" is omitted; host Claude Code state is unavailable; using ephemeral state"
 	case projectenv.RoleClaudeConfig:
 		return "mount role \"claude_config\" is omitted; host Claude Code global configuration is unavailable"
+	case projectenv.RoleClineState:
+		return "mount role \"cline_state\" is omitted; host Cline state is unavailable; using ephemeral state"
 	case projectenv.RolePersonalSkills:
 		return "mount role \"personal_skills\" is omitted; personal skills are unavailable"
 	case projectenv.RoleHostMCPChannel:
@@ -189,6 +195,12 @@ func AppendCodexHomeAbsentDegradation(degradations []Degradation) []Degradation 
 // no complete default Claude state for claude-safe to mount.
 func AppendClaudeHomeAbsentDegradation(degradations []Degradation) []Degradation {
 	return appendAbsentDegradation(degradations, projectenv.RoleClaudeHome)
+}
+
+// AppendClineHomeAbsentDegradation inserts a synthetic cline_state degradation when the host had no
+// ~/.cline directory for cline-safe to mount.
+func AppendClineHomeAbsentDegradation(degradations []Degradation) []Degradation {
+	return appendAbsentDegradation(degradations, projectenv.RoleClineState)
 }
 
 func appendAbsentDegradation(degradations []Degradation, role projectenv.MountRole) []Degradation {
@@ -241,6 +253,7 @@ var managedRolePolicies = map[projectenv.MountRole]rolePolicy{
 	projectenv.RoleCodexHome:       {},
 	projectenv.RoleClaudeHome:      {},
 	projectenv.RoleClaudeConfig:    {},
+	projectenv.RoleClineState:      {},
 	projectenv.RolePersonalSkills:  {},
 	projectenv.RoleHostMCPChannel:  {},
 }

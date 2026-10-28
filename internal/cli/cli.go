@@ -39,12 +39,16 @@ type ResolvedConfig struct {
 	Options         launchplan.Options
 	CodexArguments  []string
 	ClaudeArguments []string
-	Degradations    []launchplan.Degradation
+	ClineArguments  []string
+	// ProjectConfig is the fully layered configuration; Run reads the [ollama] policy from it.
+	ProjectConfig projectenv.ProjectConfig
+	Degradations  []launchplan.Degradation
 	// Warnings are operator-facing notices surfaced before launch (for example a uv config override that
 	// automatic discovery skipped for safety). They are distinct from role Degradations.
 	Warnings             []string
 	DefaultCodexHomeSet  bool
 	DefaultClaudeHomeSet bool
+	DefaultClineHomeSet  bool
 	HostHome             string
 }
 
@@ -52,6 +56,8 @@ type ResolvedConfig struct {
 type Config struct {
 	// Name is the program name used in the flag set and diagnostics.
 	Name string
+	// Product selects which ollama_enabled key applies when [ollama] mode is auto.
+	Product projectenv.Product
 	// DefaultImage is the container image used when --image is not given.
 	DefaultImage string
 	// Usage is the full help block printed for --help and before usage errors.
@@ -69,6 +75,8 @@ type Config struct {
 	WarnWhenCodexHomeAbsent bool
 	// WarnWhenClaudeHomeAbsent selects claude-safe's warning when no complete default Claude state exists.
 	WarnWhenClaudeHomeAbsent bool
+	// WarnWhenClineHomeAbsent selects cline-safe's warning when no default ~/.cline exists.
+	WarnWhenClineHomeAbsent bool
 }
 
 // Run parses args, validates config-independent usage, resolves project config, builds the command, and launches it.
@@ -88,6 +96,8 @@ func Run(ctx context.Context, cfg Config, args []string, stdout, stderr io.Write
 		"nested Docker storage scope: branch, project, or shared")
 	forceExec := flags.Bool("force-exec", false,
 		"execute in an owned running container even when its creation fingerprint differs")
+	ollamaEnabled := flags.Bool("ollama-enabled", false,
+		"request the host Ollama forward for this launch, overriding [ollama] mode and product keys")
 
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, pflag.ErrHelp) {
@@ -133,6 +143,15 @@ func Run(ctx context.Context, cfg Config, args []string, stdout, stderr io.Write
 	// force-exec is invocation-only adoption policy. It is deliberately applied after project
 	// resolution so it cannot become persistent config or participate in the creation fingerprint.
 	resolved.Options.ForceExec = *forceExec
+	// The Ollama request is per-launch product policy, so it is resolved here from the layered config rather
+	// than inside the shared resolver, which does not know which product is launching.
+	var ollamaOverride *bool
+	if flags.Changed("ollama-enabled") {
+		ollamaOverride = ollamaEnabled
+	}
+	if url, requested := projectenv.ResolveOllamaRequest(resolved.ProjectConfig, cfg.Product, ollamaOverride); requested {
+		resolved.Options.OllamaURL = url
+	}
 	printDegradationWarnings(cfg, resolved, stderr)
 	command := invocation
 	if cfg.BuildCommand != nil {
@@ -169,6 +188,9 @@ func printDegradationWarnings(cfg Config, resolved ResolvedConfig, stderr io.Wri
 	}
 	if cfg.WarnWhenClaudeHomeAbsent && !resolved.DefaultClaudeHomeSet {
 		degradations = launchplan.AppendClaudeHomeAbsentDegradation(degradations)
+	}
+	if cfg.WarnWhenClineHomeAbsent && !resolved.DefaultClineHomeSet {
+		degradations = launchplan.AppendClineHomeAbsentDegradation(degradations)
 	}
 	for _, degradation := range degradations {
 		fmt.Fprintf(stderr, "%s: warning: %s\n", cfg.Name, launchplan.DegradationMessage(degradation.Role))

@@ -66,10 +66,10 @@ func TestCreationFingerprintCoversOnlyCreationTimeFields(t *testing.T) {
 	}
 }
 
-func TestCreationFingerprintIncludesSchemaVersionEight(t *testing.T) {
+func TestCreationFingerprintIncludesSchemaVersionNine(t *testing.T) {
 	plan := testPlan()
 	got := mustCreationFingerprint(t, plan, "image", false, false, false, hostmcp.Set{})
-	if launchConfigSchemaVersion != 8 || got == "" {
+	if launchConfigSchemaVersion != 9 || got == "" {
 		t.Fatalf("schema/fingerprint = %d/%q", launchConfigSchemaVersion, got)
 	}
 }
@@ -157,20 +157,20 @@ func TestCreationFingerprintIgnoresWorktreeRegistryHostState(t *testing.T) {
 	assertFingerprint("host-pruned")
 }
 
-func TestCreationFingerprintKeepsVersionEightBaselines(t *testing.T) {
+func TestCreationFingerprintKeepsVersionNineBaselines(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		name string
 		plan launchplan.Plan
 		want string
 	}{
-		{name: "empty", plan: testPlan(), want: "e154350830d6789494fb77de0c217d9f4322b2ee87a9dbccbbee56452b556fe5"},
-		{name: "go only", plan: planWithCache(testPlan()), want: "1c02819c43aab60af9aa8b06958e35463944b05d7606c3a4d2e178f9367c49cc"},
+		{name: "empty", plan: testPlan(), want: "ee6d5ed63f58749cbd389b62e1777a8cfc479c450b07150d41dc27ff671ca69b"},
+		{name: "go only", plan: planWithCache(testPlan()), want: "4c1f8d7af1e0b4fda761103ca7dd6a8ef1354307e6cc6c46af798c309d0f9360"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			if got := mustCreationFingerprint(t, test.plan, "image", false, false, false, hostmcp.Set{}); got != test.want {
-				t.Fatalf("fingerprint = %q, want version-8 baseline %q", got, test.want)
+				t.Fatalf("fingerprint = %q, want version-9 baseline %q", got, test.want)
 			}
 		})
 	}

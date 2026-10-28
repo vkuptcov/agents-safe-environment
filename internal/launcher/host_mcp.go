@@ -44,7 +44,12 @@ const (
 // channel it will use. Both are empty for a launch that forwards nothing, which is the zero-cost
 // path through every step below.
 type hostMCPPlan struct {
-	set     hostmcp.Set
+	// mcp is the discovered product MCP endpoint set; only it participates in the creation fingerprint.
+	mcp hostmcp.Set
+	// set is the relay set: mcp plus the requested Ollama endpoint. It sizes the channel and the sidecar.
+	set hostmcp.Set
+	// ollama is the requested, loopback-selected Ollama address, or empty.
+	ollama  string
 	channel hostmcp.Channel
 	// candidate is true while this attempt owns the channel it allocated. It becomes false once the
 	// attempt adopts a running session's channel instead, because a launcher removes only what its
@@ -58,6 +63,14 @@ type hostMCPPlan struct {
 	// stop that session before the generation is removed, or the session would keep the directory
 	// bind-mounted while its host pathname disappears, breaking a later sidecar's recovery.
 	sessionID string
+}
+
+// ollamaLabel returns the agents-safe.ollama value this plan records.
+func (forwarding hostMCPPlan) ollamaLabel() string {
+	if forwarding.ollama == "" {
+		return hostmcp.AbsentLabel
+	}
+	return forwarding.ollama
 }
 
 // removeCandidate discards a generation this attempt allocated and then did not use.
@@ -119,14 +132,47 @@ func sidecarName(projectKey string, channel hostmcp.Channel) string {
 
 // planHostMCP resolves the forwarded endpoint set before the creation fingerprint is computed.
 //
-// Discovery reads the Codex and Claude host state this launch already resolved. --no-host-mcp or an
-// omitted channel role skips both sources. An empty endpoint union allocates nothing: no directory,
-// environment variable, mount, relay, or banner line.
+// Discovery reads the Codex, Claude, and Cline host state this launch already resolved. --no-host-mcp
+// skips those sources but not the requested Ollama endpoint; an omitted channel role skips both. An empty
+// relay set allocates nothing: no directory, environment variable, mount, relay, or banner line.
 func (attempt *launchAttempt) planHostMCP() error {
-	if attempt.noHostMCP || !attempt.plan.HostMCPChannel {
-		// Disabled forwarding and an omitted logical channel role perform no product config read.
+	if !attempt.plan.HostMCPChannel {
+		if attempt.ollamaURL != "" {
+			fmt.Fprintln(attempt.docker.Stderr,
+				"warning: mount role \"host_mcp_channel\" is omitted; host Ollama forwarding is disabled")
+		}
 		return nil
 	}
+	mcp := hostmcp.Set{}
+	if !attempt.noHostMCP {
+		discovered, err := hostmcp.DiscoverAll(attempt.hostMCPSources())
+		if err != nil {
+			return err
+		}
+		mcp = discovered
+	}
+	relay := mcp
+	ollama := ""
+	if attempt.ollamaURL != "" {
+		endpoint, selected, err := hostmcp.OllamaEndpoint(attempt.ollamaURL)
+		if err != nil {
+			return err
+		}
+		if selected {
+			if relay, err = hostmcp.Merge(mcp, hostmcp.Set{Endpoints: []hostmcp.Endpoint{endpoint}}); err != nil {
+				return err
+			}
+			ollama = endpoint.Address()
+		}
+	}
+	attempt.hostMCP.mcp = mcp
+	attempt.hostMCP.set = relay
+	attempt.hostMCP.ollama = ollama
+	return nil
+}
+
+// hostMCPSources locates the trusted product configurations through the binds this launch resolved.
+func (attempt *launchAttempt) hostMCPSources() hostmcp.Sources {
 	sources := hostmcp.Sources{ProjectRoot: attempt.plan.ProjectRoot}
 	if mount, found := attempt.plan.MountForRole(projectenv.RoleCodexHome); found {
 		sources.CodexHome = mount.Source
@@ -136,15 +182,15 @@ func (attempt *launchAttempt) planHostMCP() error {
 	} else if mount, found := attempt.plan.MountForRole(projectenv.RoleClaudeHome); found {
 		sources.ClaudeConfigFile = filepath.Join(mount.Source, ".claude.json")
 	}
-	set, err := hostmcp.DiscoverAll(sources)
-	if err != nil {
-		return err
+	if mount, found := attempt.plan.MountForRole(projectenv.RoleClineState); found {
+		// Normalization may absorb cline_state into an ancestor bind, so the host path is the fixed container
+		// path translated through whichever bind carries the role.
+		settings := filepath.Join(containerClineHome(attempt.docker.HostHome), "data", "settings", "cline_mcp_settings.json")
+		if relative, err := filepath.Rel(mount.Target, settings); err == nil && filepath.IsLocal(relative) {
+			sources.ClineMCPSettings = filepath.Join(mount.Source, relative)
+		}
 	}
-	if set.Empty() {
-		return nil
-	}
-	attempt.hostMCP.set = set
-	return nil
+	return sources
 }
 
 // allocateHostMCPCandidate performs the first host-side mutation for a cold forwarding session.
@@ -253,13 +299,17 @@ func (attempt *launchAttempt) awaitHostMCPReady(ctx context.Context, sessionID s
 	if err := attempt.awaitChannelReady(ctx, attempt.hostMCP.channel, name, sessionID); err != nil {
 		return err
 	}
-	attempt.printForwardedEndpoints()
+	attempt.printForwardedEndpoints(attempt.hostMCP.ollama)
 	return nil
 }
 
-func (attempt *launchAttempt) printForwardedEndpoints() {
-	for _, line := range attempt.hostMCP.set.BannerLines() {
+// printForwardedEndpoints prints this launch's MCP endpoints and the Ollama address the session forwards.
+func (attempt *launchAttempt) printForwardedEndpoints(ollama string) {
+	for _, line := range attempt.hostMCP.mcp.BannerLines() {
 		fmt.Fprintf(attempt.docker.Stderr, "Forwarding host MCP endpoints: %s\n", line)
+	}
+	if ollama != "" {
+		fmt.Fprintf(attempt.docker.Stderr, "Forwarding host Ollama endpoint: %s\n", ollama)
 	}
 }
 
@@ -277,17 +327,19 @@ func (attempt *launchAttempt) discardHostMCPCandidate(ctx context.Context) error
 }
 
 // reuseHostMCPAfterWait re-inspects a container that became reusable while this attempt waited, and
-// applies post-wait adoption to it. A launch that forwards nothing remains a no-op unless --force-exec
-// must report that it is bypassing a fingerprint mismatch.
+// applies post-wait adoption to it. It always inspects: the container's recorded relay, not this launch's
+// request, decides whether a sidecar must be restored.
 func (attempt *launchAttempt) reuseHostMCPAfterWait(ctx context.Context) error {
-	if attempt.hostMCP.set.Empty() && !attempt.forceExec {
-		return nil
-	}
 	inspection, found, err := attempt.inspectOwnedContainer(ctx)
 	if err != nil {
 		return err
 	}
 	if !found {
+		if attempt.hostMCP.set.Empty() {
+			// Nothing of this launch depends on the session's relay; the exec-retry path replaces a vanished
+			// session exactly as it did before recorded-relay recovery inspected here.
+			return nil
+		}
 		return fmt.Errorf("managed container %q vanished before host MCP reuse", attempt.containerName)
 	}
 	if err := attempt.validateRunningFingerprint(inspection); err != nil {
@@ -317,7 +369,23 @@ func (attempt *launchAttempt) reuseHostMCP(ctx context.Context, inspection docke
 		attempt.hostMCP.candidate = false
 		return nil
 	}
-	if attempt.hostMCP.set.Empty() {
+	if attempt.forceExec && attempt.ollamaMismatch(inspection) {
+		fmt.Fprintf(
+			attempt.docker.Stderr,
+			"warning: --force-exec: executing in managed session container %q (ID %q) without the host Ollama "+
+				"forward %s this launch requests\n",
+			attempt.containerName, inspection.ID, attempt.hostMCP.ollama,
+		)
+	}
+	recorded, err := hostmcp.ParseLabel(inspection.Config.Labels[hostMCPLabel])
+	if err != nil {
+		return err
+	}
+	if recorded.Empty() {
+		if err := attempt.hostMCP.removeCandidate(); err != nil {
+			return err
+		}
+		attempt.hostMCP.candidate = false
 		return nil
 	}
 
@@ -325,14 +393,14 @@ func (attempt *launchAttempt) reuseHostMCP(ctx context.Context, inspection docke
 	if err != nil {
 		return err
 	}
-	name, err := attempt.adoptChannelAndEnsureSidecar(ctx, inspection, adopted, attempt.hostMCP.set)
+	name, err := attempt.adoptChannelAndEnsureSidecar(ctx, inspection, adopted, recorded)
 	if err != nil {
 		return err
 	}
 	if err := attempt.awaitChannelReady(ctx, adopted, name, inspection.ID); err != nil {
 		return err
 	}
-	attempt.printForwardedEndpoints()
+	attempt.printForwardedEndpoints(forwardedOllama(inspection))
 	return nil
 }
 
@@ -343,20 +411,16 @@ func (attempt *launchAttempt) reuseHostMCP(ctx context.Context, inspection docke
 // The stopped session still bind-mounts the generation it recorded, but its sidecar removed that
 // directory on lease EOF, so the directory must exist again before `docker start`, and bootstrap
 // will not complete without a relay to lease from. Unlike a running session, a stopped one therefore
-// cannot be force-adopted "as is": under --force-exec the relay is rebuilt from the endpoints the
-// container recorded, never from the current launch's resolution, which may differ or forward
+// cannot be adopted "as is": the relay is always rebuilt from the endpoints the container recorded,
+// never from the current launch's resolution, which may differ, omit the Ollama forward, or forward
 // nothing. A container that recorded no forwarding needs nothing.
 func (attempt *launchAttempt) prepareHostMCPRestart(
 	ctx context.Context,
 	inspection dockercli.ContainerInspection,
 ) error {
-	set := attempt.hostMCP.set
-	if attempt.forcedFingerprintMismatch(inspection) {
-		recorded, err := hostmcp.ParseLabel(inspection.Config.Labels[hostMCPLabel])
-		if err != nil {
-			return err
-		}
-		set = recorded
+	set, err := hostmcp.ParseLabel(inspection.Config.Labels[hostMCPLabel])
+	if err != nil {
+		return err
 	}
 	if set.Empty() {
 		return nil

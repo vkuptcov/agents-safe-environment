@@ -16,6 +16,7 @@ type HostEnvironment struct {
 	CodexHome        string
 	ClaudeConfigDir  string
 	ClaudeConfigFile string
+	ClineHome        string
 	PersonalSkills   string
 }
 
@@ -27,6 +28,7 @@ type ResolvedProjectConfig struct {
 	Options              launchplan.Options
 	DefaultCodexHomeSet  bool
 	DefaultClaudeHomeSet bool
+	DefaultClineHomeSet  bool
 	// Warnings are operator-facing notices about the config layers, such as a config.toml value
 	// shadowing a different common.toml value. They apply to every launch path.
 	Warnings []string
@@ -93,6 +95,7 @@ func ResolveProjectConfig(
 	}
 	_, defaultCodexHomeSet := findRole(defaults.Common.Mounts, projectenv.RoleCodexHome)
 	_, defaultClaudeHomeSet := findRole(defaults.Common.Mounts, projectenv.RoleClaudeHome)
+	_, defaultClineHomeSet := findRole(defaults.Common.Mounts, projectenv.RoleClineState)
 	return ResolvedProjectConfig{
 		Config:     config,
 		Defaults:   defaults,
@@ -105,6 +108,7 @@ func ResolveProjectConfig(
 		},
 		DefaultCodexHomeSet:  defaultCodexHomeSet,
 		DefaultClaudeHomeSet: defaultClaudeHomeSet,
+		DefaultClineHomeSet:  defaultClineHomeSet,
 		Warnings:             warnings,
 	}, nil
 }
@@ -131,7 +135,7 @@ func DefaultProjectConfig(
 		return projectenv.ProjectConfig{}, fmt.Errorf("default image is empty")
 	}
 
-	mounts := make([]projectenv.MountConfig, 0, 9)
+	mounts := make([]projectenv.MountConfig, 0, 10)
 	if host.GitConfig != "" {
 		mounts = append(mounts, projectenv.MountConfig{
 			Role:     projectenv.RoleHostGitConfig,
@@ -186,6 +190,14 @@ func DefaultProjectConfig(
 			Comment: "Optional: persist host Claude Code global configuration.",
 		})
 	}
+	if host.ClineHome != "" {
+		mounts = append(mounts, projectenv.MountConfig{
+			Role:    projectenv.RoleClineState,
+			Source:  host.ClineHome,
+			Target:  containerClineHome(host.HomeDir),
+			Comment: "Optional: persist host Cline state.",
+		})
+	}
 	if host.PersonalSkills != "" {
 		mounts = append(mounts, projectenv.MountConfig{
 			Role:     projectenv.RolePersonalSkills,
@@ -209,6 +221,9 @@ func DefaultProjectConfig(
 		},
 		Codex:  projectenv.CodexConfig{Arguments: append([]string(nil), codexDefaultSandboxArgs...)},
 		Claude: projectenv.ClaudeConfig{Arguments: append([]string(nil), claudeDefaultPermissionArgs...)},
+		// Cline is the product that drives a local model by default; every other product opts in.
+		Cline:  projectenv.ClineConfig{OllamaEnabled: true},
+		Ollama: projectenv.OllamaConfig{Mode: projectenv.OllamaModeAuto, URL: projectenv.DefaultOllamaURL},
 	}
 	if err := projectenv.Validate(config); err != nil {
 		return projectenv.ProjectConfig{}, fmt.Errorf("validate generated project configuration: %w", err)
@@ -233,6 +248,7 @@ func validateHostEnvironment(host HostEnvironment) error {
 		{"host Codex home", host.CodexHome},
 		{"host Claude config directory", host.ClaudeConfigDir},
 		{"host Claude global config", host.ClaudeConfigFile},
+		{"host Cline state", host.ClineHome},
 		{"personal skills", host.PersonalSkills},
 	} {
 		if value.path == "" {

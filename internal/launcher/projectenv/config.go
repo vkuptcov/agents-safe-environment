@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -26,6 +27,7 @@ const (
 	RoleCodexHome       MountRole = "codex_home"
 	RoleClaudeHome      MountRole = "claude_home"
 	RoleClaudeConfig    MountRole = "claude_config"
+	RoleClineState      MountRole = "cline_state"
 	RolePersonalSkills  MountRole = "personal_skills"
 	RoleHostMCPChannel  MountRole = "host_mcp_channel"
 	RoleAdditional      MountRole = "additional"
@@ -40,7 +42,9 @@ type ProjectConfig struct {
 	Common CommonConfig `toml:"common"`
 	Codex  CodexConfig  `toml:"codex"`
 	Claude ClaudeConfig `toml:"claude"`
+	Cline  ClineConfig  `toml:"cline"`
 	Agents AgentsConfig `toml:"agents"`
+	Ollama OllamaConfig `toml:"ollama"`
 }
 
 // CommonConfig contains settings that affect every public launcher. Its two embedded halves are the single
@@ -120,16 +124,93 @@ type DependencyCacheConfig struct {
 
 // CodexConfig contains command-time defaults for codex-safe.
 type CodexConfig struct {
-	Arguments []string `toml:"arguments"`
+	Arguments     []string `toml:"arguments"`
+	OllamaEnabled bool     `toml:"ollama_enabled"`
 }
 
 // ClaudeConfig contains command-time defaults for claude-safe.
 type ClaudeConfig struct {
-	Arguments []string `toml:"arguments"`
+	Arguments     []string `toml:"arguments"`
+	OllamaEnabled bool     `toml:"ollama_enabled"`
 }
 
-// AgentsConfig reserves a typed section for future agents-safe defaults.
-type AgentsConfig struct{}
+// ClineConfig contains command-time defaults for cline-safe.
+type ClineConfig struct {
+	Arguments     []string `toml:"arguments"`
+	OllamaEnabled bool     `toml:"ollama_enabled"`
+}
+
+// AgentsConfig contains command-time defaults for agents-safe.
+type AgentsConfig struct {
+	OllamaEnabled bool `toml:"ollama_enabled"`
+}
+
+// OllamaMode selects which launches request the host Ollama forward.
+type OllamaMode string
+
+const (
+	// OllamaModeOn requests the forward for every launch.
+	OllamaModeOn OllamaMode = "on"
+	// OllamaModeOff never requests the forward.
+	OllamaModeOff OllamaMode = "off"
+	// OllamaModeAuto lets the launching product's ollama_enabled key decide.
+	OllamaModeAuto OllamaMode = "auto"
+)
+
+// DefaultOllamaURL is the address a default host Ollama listens on.
+const DefaultOllamaURL = "http://127.0.0.1:11434"
+
+// OllamaConfig is the portable [ollama] section: one host endpoint and the policy that requests it.
+type OllamaConfig struct {
+	Mode OllamaMode `toml:"mode"`
+	URL  string     `toml:"url"`
+}
+
+// Product names the launcher whose ollama_enabled key applies in auto mode.
+type Product string
+
+const (
+	ProductCodex  Product = "codex"
+	ProductClaude Product = "claude"
+	ProductCline  Product = "cline"
+	ProductAgents Product = "agents"
+)
+
+// ResolveOllamaRequest reports whether one launch of product requests the Ollama forward and, when it does, the
+// configured URL. An explicit CLI override wins, then an on/off mode, then the product's own key.
+func ResolveOllamaRequest(config ProjectConfig, product Product, override *bool) (string, bool) {
+	requested := false
+	switch {
+	case override != nil:
+		requested = *override
+	case config.Ollama.Mode == OllamaModeOn:
+		requested = true
+	case config.Ollama.Mode == OllamaModeOff:
+		requested = false
+	default:
+		requested = config.OllamaEnabled(product)
+	}
+	if !requested {
+		return "", false
+	}
+	return config.Ollama.URL, true
+}
+
+// OllamaEnabled returns the product's resolved ollama_enabled key.
+func (config ProjectConfig) OllamaEnabled(product Product) bool {
+	switch product {
+	case ProductCodex:
+		return config.Codex.OllamaEnabled
+	case ProductClaude:
+		return config.Claude.OllamaEnabled
+	case ProductCline:
+		return config.Cline.OllamaEnabled
+	case ProductAgents:
+		return config.Agents.OllamaEnabled
+	default:
+		return false
+	}
+}
 
 // MountConfig describes a logical mount. The resolver validates role policy and produces physical binds.
 type MountConfig struct {
@@ -144,7 +225,9 @@ type configOverlay struct {
 	Common *commonOverlay `toml:"common"`
 	Codex  *codexOverlay  `toml:"codex"`
 	Claude *claudeOverlay `toml:"claude"`
+	Cline  *clineOverlay  `toml:"cline"`
 	Agents *agentsOverlay `toml:"agents"`
+	Ollama *ollamaOverlay `toml:"ollama"`
 }
 
 type commonOverlay struct {
@@ -159,14 +242,28 @@ type commonOverlay struct {
 }
 
 type codexOverlay struct {
-	Arguments *[]string `toml:"arguments"`
+	Arguments     *[]string `toml:"arguments"`
+	OllamaEnabled *bool     `toml:"ollama_enabled"`
 }
 
 type claudeOverlay struct {
-	Arguments *[]string `toml:"arguments"`
+	Arguments     *[]string `toml:"arguments"`
+	OllamaEnabled *bool     `toml:"ollama_enabled"`
 }
 
-type agentsOverlay struct{}
+type clineOverlay struct {
+	Arguments     *[]string `toml:"arguments"`
+	OllamaEnabled *bool     `toml:"ollama_enabled"`
+}
+
+type agentsOverlay struct {
+	OllamaEnabled *bool `toml:"ollama_enabled"`
+}
+
+type ollamaOverlay struct {
+	Mode *OllamaMode `toml:"mode"`
+	URL  *string     `toml:"url"`
+}
 
 // ConfigFileExists reports whether projectRoot carries a persisted local config.toml. It applies the same
 // presence test as LoadLayers, so callers can decide whether to seed config-less defaults (for example
@@ -346,8 +443,12 @@ func EncodeCommon(config ProjectConfig, writer io.Writer) error {
 		Common PortableCommonConfig `toml:"common"`
 		Codex  CodexConfig          `toml:"codex"`
 		Claude ClaudeConfig         `toml:"claude"`
+		Cline  ClineConfig          `toml:"cline"`
 		Agents AgentsConfig         `toml:"agents"`
-	}{config.Common.PortableCommonConfig, config.Codex, config.Claude, config.Agents}, writer)
+		Ollama OllamaConfig         `toml:"ollama"`
+	}{
+		config.Common.PortableCommonConfig, config.Codex, config.Claude, config.Cline, config.Agents, config.Ollama,
+	}, writer)
 }
 
 // EncodeLocal writes the host-specific lists of config in the config.toml shape produced by init, so a new
@@ -386,6 +487,14 @@ func Validate(config ProjectConfig) error {
 		if arg == "" || strings.TrimSpace(arg) != arg || strings.ContainsAny(arg, "\x00\n\r") {
 			return fmt.Errorf("claude.arguments[%d] is not a safe argv element", index)
 		}
+	}
+	for index, arg := range config.Cline.Arguments {
+		if arg == "" || strings.TrimSpace(arg) != arg || strings.ContainsAny(arg, "\x00\n\r") {
+			return fmt.Errorf("cline.arguments[%d] is not a safe argv element", index)
+		}
+	}
+	if err := validateOllama(config.Ollama); err != nil {
+		return err
 	}
 	for index, mount := range config.Common.Mounts {
 		if err := validateMount(index, mount); err != nil {
@@ -452,6 +561,57 @@ func applyOverlay(config *ProjectConfig, overlay configOverlay) {
 	if overlay.Claude != nil && overlay.Claude.Arguments != nil {
 		config.Claude.Arguments = append([]string(nil), (*overlay.Claude.Arguments)...)
 	}
+	if overlay.Cline != nil && overlay.Cline.Arguments != nil {
+		config.Cline.Arguments = append([]string(nil), (*overlay.Cline.Arguments)...)
+	}
+	applyOllamaOverlay(config, overlay)
+}
+
+func applyOllamaOverlay(config *ProjectConfig, overlay configOverlay) {
+	if overlay.Codex != nil && overlay.Codex.OllamaEnabled != nil {
+		config.Codex.OllamaEnabled = *overlay.Codex.OllamaEnabled
+	}
+	if overlay.Claude != nil && overlay.Claude.OllamaEnabled != nil {
+		config.Claude.OllamaEnabled = *overlay.Claude.OllamaEnabled
+	}
+	if overlay.Cline != nil && overlay.Cline.OllamaEnabled != nil {
+		config.Cline.OllamaEnabled = *overlay.Cline.OllamaEnabled
+	}
+	if overlay.Agents != nil && overlay.Agents.OllamaEnabled != nil {
+		config.Agents.OllamaEnabled = *overlay.Agents.OllamaEnabled
+	}
+	if overlay.Ollama != nil && overlay.Ollama.Mode != nil {
+		config.Ollama.Mode = *overlay.Ollama.Mode
+	}
+	if overlay.Ollama != nil && overlay.Ollama.URL != nil {
+		config.Ollama.URL = *overlay.Ollama.URL
+	}
+}
+
+// validateOllama checks the [ollama] section. The URL's port is validated for every host, before the launcher
+// decides whether a loopback host needs forwarding, so a malformed non-loopback URL still fails preflight.
+func validateOllama(ollama OllamaConfig) error {
+	switch ollama.Mode {
+	case OllamaModeOn, OllamaModeOff, OllamaModeAuto:
+	default:
+		return fmt.Errorf("ollama.mode must be on, off, or auto; got %q", ollama.Mode)
+	}
+	parsed, err := url.Parse(ollama.URL)
+	if err != nil {
+		return fmt.Errorf("ollama.url is unparsable: %w", err)
+	}
+	if parsed.Scheme != "http" && parsed.Scheme != "https" {
+		return fmt.Errorf("ollama.url %q must use http or https", ollama.URL)
+	}
+	if parsed.Hostname() == "" {
+		return fmt.Errorf("ollama.url %q must name a host", ollama.URL)
+	}
+	if raw := parsed.Port(); raw != "" {
+		if port, err := strconv.Atoi(raw); err != nil || port < 1 || port > 65535 {
+			return fmt.Errorf("ollama.url %q has an invalid port", ollama.URL)
+		}
+	}
+	return nil
 }
 
 func cloneConfig(config ProjectConfig) ProjectConfig {
@@ -460,6 +620,7 @@ func cloneConfig(config ProjectConfig) ProjectConfig {
 	config.Common.DependencyCaches = append([]DependencyCacheConfig(nil), config.Common.DependencyCaches...)
 	config.Codex.Arguments = append([]string(nil), config.Codex.Arguments...)
 	config.Claude.Arguments = append([]string(nil), config.Claude.Arguments...)
+	config.Cline.Arguments = append([]string(nil), config.Cline.Arguments...)
 	return config
 }
 
@@ -508,7 +669,7 @@ func validateMount(index int, mount MountConfig) error {
 func supportedRole(role MountRole) bool {
 	switch role {
 	case RoleHostGitConfig, RolePrimaryCheckout, RoleCommonGitDir, RoleWorktree, RoleCodexHome, RoleClaudeHome,
-		RoleClaudeConfig,
+		RoleClaudeConfig, RoleClineState,
 		RolePersonalSkills, RoleHostMCPChannel, RoleAdditional:
 		return true
 	default:

@@ -1,11 +1,12 @@
 # Save Development Environment for Agents
 
-Run Codex, Claude Code, or ordinary development commands in an isolated Docker environment for the Git project you
-are already in. Install once; normal projects need no configuration.
+Run Codex, Claude Code, Cline, or ordinary development commands in an isolated Docker environment for the Git project
+you are already in. Install once; normal projects need no configuration.
 
 ```bash
 codex-safe                 # open Codex
 claude-safe                # open Claude Code
+cline-safe                 # open Cline, with host Ollama reachable
 agents-safe bash           # open a shell
 agents-safe make test      # run a project command
 ```
@@ -186,6 +187,36 @@ claude-safe -- --permission-mode plan
 
 `claude-safe update` refreshes the independent shared Linux Claude Code installation. Default host state uses
 `~/.claude` and `~/.claude.json` when both exist; set `CLAUDE_CONFIG_DIR` to use another Claude state directory.
+
+### Cline with a local Ollama
+
+Start Cline:
+
+```bash
+cline-safe
+cline-safe -- --model devstral-small-2:latest
+```
+
+Ollama runs on the host. `cline-safe` forwards its loopback endpoint into the container at the same address, so a
+Cline provider configured with `http://127.0.0.1:11434` works unchanged. The endpoint and policy live in the tracked
+`.agents-safe/common.toml`:
+
+```toml
+[ollama]
+mode = "auto"                   # on | off | auto
+url  = "http://127.0.0.1:11434" # must match the host and port Cline dials
+
+[cline]
+ollama_enabled = true           # codex, claude, and agents default to false
+```
+
+In `auto` mode each launcher's `ollama_enabled` decides; every launcher also accepts `--ollama-enabled[=BOOL]`. A
+session created without the forward refuses a launch that needs it, so set `mode = "on"` when Codex or Claude may open
+the session before Cline.
+
+Host `~/.cline` is shared, including providers, MCP settings, rules, and session transcripts. Cline databases (session
+index, tasks, schedules, hub state) are kept per project under `~/.cline/data/agents-safe/`, so a container Cline
+never interferes with host Cline. `cline-safe update` refreshes the shared Linux Cline installation.
 
 ### Any command
 

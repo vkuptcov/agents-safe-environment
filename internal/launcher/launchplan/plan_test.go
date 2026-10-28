@@ -657,6 +657,7 @@ func resolvedConfig(project gitproject.Project, linked bool) projectenv.ProjectC
 				},
 			}},
 		},
+		Ollama: projectenv.OllamaConfig{Mode: projectenv.OllamaModeAuto, URL: projectenv.DefaultOllamaURL},
 	}
 }
 

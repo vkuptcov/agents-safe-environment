@@ -14,8 +14,9 @@ import (
 
 const (
 	launchConfigLabel = "agents-safe.launch-config"
-	// Version 8 persists nested Docker storage in the selected named volume.
-	launchConfigSchemaVersion = 8
+	// Version 9 adds the agents-safe-cline volume and the cline_state role. The Ollama forward is not hashed:
+	// reuse compares it asymmetrically through its own label.
+	launchConfigSchemaVersion = 9
 )
 
 // launchFingerprintInput is deliberately an ordered struct: maps and TOML bytes would make an

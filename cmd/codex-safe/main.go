@@ -12,12 +12,13 @@ import (
 	"github.com/vkuptcov/agents-safe-environment/internal/gitproject"
 	"github.com/vkuptcov/agents-safe-environment/internal/launchcli"
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher"
+	"github.com/vkuptcov/agents-safe-environment/internal/launcher/projectenv"
 )
 
 const defaultImage = "agents-safe-mvp:local"
 
 const usage = `Usage: codex-safe update
-       codex-safe [--project PATH] [--image REF] [--no-host-mcp] [--use-host-python-venv] [--keep-container] [--docker-storage MODE] [--force-exec] [-- CODEX ARG...]
+       codex-safe [--project PATH] [--image REF] [--no-host-mcp] [--ollama-enabled[=BOOL]] [--use-host-python-venv] [--keep-container] [--docker-storage MODE] [--force-exec] [-- CODEX ARG...]
 
 Run interactive Codex for the current Git project inside an ephemeral Sysbox container.
 Arguments after -- are forwarded to Codex; the launcher never runs another executable.
@@ -25,7 +26,9 @@ Arguments after -- are forwarded to Codex; the launcher never runs another execu
 The update command updates the Linux Codex installation shared by managed containers.
 
   --no-host-mcp  Do not forward host MCP servers into the container. By default eligible loopback
-                 servers from Codex and Claude host configuration use one confined relay.
+                 servers from Codex, Claude, and Cline host configuration use one confined relay.
+  --ollama-enabled[=BOOL] Request (or with =false, refuse) the host Ollama forward for this launch,
+                 overriding [ollama] mode and the [codex] ollama_enabled key.
   --use-host-python-venv Expose project-local host Python virtual environments instead of masking them.
   --docker-storage MODE  Nested Docker storage: branch (default), project, or shared.
   --keep-container Keep the session container after it stops; the next launch restarts it instead of creating a new one.
@@ -47,6 +50,7 @@ type commandDependencies struct {
 func config() cli.Config {
 	return cli.Config{
 		Name:         "codex-safe",
+		Product:      projectenv.ProductCodex,
 		DefaultImage: defaultImage,
 		Usage:        usage,
 		// The product always runs the volume-backed Codex executable. Arguments after -- are Codex

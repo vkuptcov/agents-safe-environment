@@ -264,6 +264,8 @@ func typedDefaults(t *testing.T) ProjectConfig {
 		},
 		Codex:  CodexConfig{Arguments: []string{"--sandbox", "danger-full-access"}},
 		Claude: ClaudeConfig{Arguments: []string{"--permission-mode", "auto"}},
+		Cline:  ClineConfig{OllamaEnabled: true},
+		Ollama: OllamaConfig{Mode: OllamaModeAuto, URL: DefaultOllamaURL},
 	}
 }
 

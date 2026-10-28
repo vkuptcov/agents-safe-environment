@@ -6,7 +6,7 @@ Scope:
 
 - the generated `.agents-safe/config.toml` schema;
 - the tracked, portable `.agents-safe/common.toml` layer;
-- project-config and CLI precedence for `codex-safe`, `claude-safe`, and `agents-safe`;
+- project-config and CLI precedence for `codex-safe`, `claude-safe`, `cline-safe`, and `agents-safe`;
 - `.agents-safe/.gitignore` creation.
 
 Image builds remain owned by [Project-Specific Agent Environments](project-environments.md). Mount topology and
@@ -52,7 +52,10 @@ resolution begins.
 | Common | resolved logical mount snapshot | Complete project/Git topology and available host integrations. |
 | Codex | `arguments = ['--sandbox', 'danger-full-access']` | Use the Sysbox container as the sandbox boundary. |
 | Claude | `arguments = ['--permission-mode', 'auto']` | Delegate permission decisions to Claude Code's automatic mode. |
+| Cline | `arguments = []`, `ollama_enabled = true` | Run Cline as is and request the host Ollama forward. |
+| Codex, Claude, Agents | `ollama_enabled = false` | Request the Ollama forward only when configured. |
 | Agents | no default argv | Require a command on every `agents-safe` invocation. |
+| Ollama | `mode = "auto"`, `url = "http://127.0.0.1:11434"` | Let each product's key decide; default host Ollama. |
 
 ### Resolution Order
 
@@ -249,7 +252,9 @@ type ProjectConfig struct {
 	Common CommonConfig `toml:"common"`
 	Codex  CodexConfig  `toml:"codex"`
 	Claude ClaudeConfig `toml:"claude"`
+	Cline  ClineConfig  `toml:"cline"`
 	Agents AgentsConfig `toml:"agents"`
+	Ollama OllamaConfig `toml:"ollama"`
 }
 
 type CommonConfig struct {
@@ -260,14 +265,29 @@ type CommonConfig struct {
 }
 
 type CodexConfig struct {
-	Arguments []string `toml:"arguments"`
+	Arguments     []string `toml:"arguments"`
+	OllamaEnabled bool     `toml:"ollama_enabled"`
 }
 
 type ClaudeConfig struct {
-	Arguments []string `toml:"arguments"`
+	Arguments     []string `toml:"arguments"`
+	OllamaEnabled bool     `toml:"ollama_enabled"`
 }
 
-type AgentsConfig struct{}
+type ClineConfig struct {
+	Arguments     []string `toml:"arguments"`
+	OllamaEnabled bool     `toml:"ollama_enabled"`
+}
+
+type AgentsConfig struct {
+	OllamaEnabled bool `toml:"ollama_enabled"`
+}
+
+// OllamaConfig is portable: mode is on, off, or auto; url is http or https with a valid port.
+type OllamaConfig struct {
+	Mode OllamaMode `toml:"mode"`
+	URL  string     `toml:"url"`
+}
 
 type MountRole string
 
@@ -473,6 +493,11 @@ unaffected project's creation contract is unchanged.
 | --- | --- |
 | `tmpfs_mounts` | Ordered target/mode/owned entries from config, proactive root reservation, and `pyvenv.cfg` discovery. |
 
+Schema version 9 adds the implicit read-only `agents-safe-cline` volume and the optional `cline_state` role. The
+requested Ollama forward is deliberately not a field: it is recorded in the `agents-safe.ollama` label and compared
+asymmetrically, as [Safe Cline Integration](cline-safe.md#6-asymmetric-reuse) defines. The `host_mcp_endpoints`
+field keeps only discovered MCP endpoints.
+
 Schema version 8 adds persistent nested Docker scope and named-volume identity; schema 7 introduced endpoint-local
 `route_localnet`. Older saved sessions require recreation to gain the storage mount; force reuse keeps their original
 resources and does not migrate storage.
@@ -539,7 +564,9 @@ After file layering, only explicitly supplied launcher flags override the config
 - `--no-host-mcp` sets it to `true` for one invocation;
 - `--no-host-mcp=false` sets it to `false` for one invocation;
 - an omitted `--image` preserves `common.image` and does not set explicit-image intent;
-- an explicit `--image` replaces the image and bypasses `.agents-safe/Dockerfile` for that invocation.
+- an explicit `--image` replaces the image and bypasses `.agents-safe/Dockerfile` for that invocation;
+- `--ollama-enabled[=BOOL]` decides the Ollama request for one invocation, ahead of `ollama.mode` and the product's
+  `ollama_enabled` key.
 
 `codex.arguments` is default argv in native Codex form. Invocation arguments are combined using the
 [Codex command policy](agents-safe.md#codex-executable-and-process): when invocation arguments explicitly select a

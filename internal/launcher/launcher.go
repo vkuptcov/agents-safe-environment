@@ -59,8 +59,10 @@ type launchAttempt struct {
 	imageOverride bool
 	containerName string
 	projectKey    string
-	// noHostMCP skips discovery entirely for this launch.
+	// noHostMCP skips product MCP discovery for this launch. It does not affect the Ollama forward.
 	noHostMCP bool
+	// ollamaURL is the configured host Ollama URL this launch requests; empty requests nothing.
+	ollamaURL string
 	// forceExec permits reuse when only the immutable creation fingerprint differs. Whether a given
 	// running container is being force-adopted is derived from its inspection, so no per-inspection
 	// state is retained across the polled fingerprint predicate.
@@ -146,6 +148,7 @@ func (docker *DockerLauncher) Launch(
 		containerName: ProjectContainerName(docker.HostUID, plan.ProjectRoot),
 		projectKey:    ProjectKey(docker.HostUID, plan.ProjectRoot),
 		noHostMCP:     options.NoHostMCP,
+		ollamaURL:     options.OllamaURL,
 		forceExec:     options.ForceExec,
 		keepContainer: options.KeepContainer,
 	}
@@ -155,7 +158,7 @@ func (docker *DockerLauncher) Launch(
 		return err
 	}
 	fingerprint, err := creationFingerprint(
-		plan, image, options.ImageOverride, options.NoHostMCP, options.UseHostPythonVenv, attempt.hostMCP.set,
+		plan, image, options.ImageOverride, options.NoHostMCP, options.UseHostPythonVenv, attempt.hostMCP.mcp,
 	)
 	if err != nil {
 		return err

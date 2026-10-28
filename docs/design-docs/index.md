@@ -10,6 +10,8 @@ Use [README.md](README.md) for design-doc format and maintenance rules.
   and published nested-Docker TCP ports.
 - [Safe Claude Code Integration](claude-safe.md): Claude product launcher, host state, managed installation and updates,
   and coexistence with Codex in one project container.
+- [Safe Cline Integration with Host Ollama](cline-safe.md): Cline product launcher, hub isolation, managed
+  installation, per-product forwarding of a host-loopback Ollama endpoint, and asymmetric session reuse.
 - [Go Session Manager for Shared Agent Containers](go-session-manager.md): container-local registration,
   supervision, command execution, and idle shutdown.
 - [Host MCP Access from Shared Agent Containers](host-mcp-forwarding.md): Codex-plus-Claude discovery of loopback MCP

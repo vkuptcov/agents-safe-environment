@@ -48,10 +48,13 @@ func ResolveConfig(
 		Options:              resolved.Options,
 		CodexArguments:       resolved.Config.Codex.Arguments,
 		ClaudeArguments:      resolved.Config.Claude.Arguments,
+		ClineArguments:       resolved.Config.Cline.Arguments,
+		ProjectConfig:        resolved.Config,
 		Degradations:         resolved.Resolution.Degradations,
 		Warnings:             append(warnings, resolved.Warnings...),
 		DefaultCodexHomeSet:  resolved.DefaultCodexHomeSet,
 		DefaultClaudeHomeSet: resolved.DefaultClaudeHomeSet,
+		DefaultClineHomeSet:  resolved.DefaultClineHomeSet,
 		HostHome:             host.HomeDir,
 	}, nil
 }

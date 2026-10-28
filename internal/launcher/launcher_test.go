@@ -276,6 +276,8 @@ func TestDockerLaunchWaitsForReadinessAfterConcurrentCreateConflict(t *testing.T
 		{output: []byte(`[]`)},
 		{output: []byte("Error response from daemon: Conflict. The container name is already in use"), err: fakeExitError{code: 125}},
 		{output: inspectionJSON(t, containerID, true, "running", matchingLabels(t, plan, 1000))},
+		// Post-wait reuse re-inspects: the winner's recorded relay decides whether a sidecar needs restoring.
+		{output: inspectionJSON(t, containerID, true, "running", matchingLabels(t, plan, 1000))},
 	}}
 	if err := testDocker(runner).Launch(context.Background(), plan, "image", []string{"true"}, launchplan.Options{}); err != nil {
 		t.Fatalf("Launch() error = %v", err)

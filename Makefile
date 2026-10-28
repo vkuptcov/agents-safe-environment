@@ -2,6 +2,7 @@ GO := go
 DOCKER := docker
 CODEX_BINARY := bin/codex-safe
 CLAUDE_BINARY := bin/claude-safe
+CLINE_BINARY := bin/cline-safe
 AGENTS_BINARY := bin/agents-safe
 SESSION_BINARY := bin/agents-safe-session
 IMAGE := agents-safe-mvp:local
@@ -9,6 +10,8 @@ CODEX_VOLUME := agents-safe-codex
 CODEX_INSTALL_ROOT := /opt/agents-safe/codex
 CLAUDE_VOLUME := agents-safe-claude
 CLAUDE_INSTALL_ROOT := /opt/agents-safe/claude
+CLINE_VOLUME := agents-safe-cline
+CLINE_INSTALL_ROOT := /opt/agents-safe/cline
 SMOKE_DIR := tests/smoke
 GOLANGCI_LINT_MODFILE := tools/go.mod
 TOOLS_BIN_DIR := bin
@@ -21,11 +24,12 @@ build:
 	mkdir -p $(dir $(CODEX_BINARY))
 	$(GO) build -o $(CODEX_BINARY) ./cmd/codex-safe
 	$(GO) build -o $(CLAUDE_BINARY) ./cmd/claude-safe
+	$(GO) build -o $(CLINE_BINARY) ./cmd/cline-safe
 	$(GO) build -o $(AGENTS_BINARY) ./cmd/agents-safe
 	$(GO) build -o $(SESSION_BINARY) ./cmd/agents-safe-session
 
 install: docker-build
-	$(GO) install ./cmd/codex-safe ./cmd/claude-safe ./cmd/agents-safe
+	$(GO) install ./cmd/codex-safe ./cmd/claude-safe ./cmd/cline-safe ./cmd/agents-safe
 
 docker-build:
 	$(DOCKER) build -t $(IMAGE) -f container/Dockerfile .
@@ -35,6 +39,9 @@ docker-build:
 	$(DOCKER) run --rm \
 		--mount type=volume,source=$(CLAUDE_VOLUME),target=$(CLAUDE_INSTALL_ROOT) \
 		--entrypoint /usr/local/bin/claude-safe-update $(IMAGE)
+	$(DOCKER) run --rm \
+		--mount type=volume,source=$(CLINE_VOLUME),target=$(CLINE_INSTALL_ROOT) \
+		--entrypoint /usr/local/bin/cline-safe-update $(IMAGE)
 
 install-tools: $(GOLANGCI_LINT_BINARY)
 
@@ -56,6 +63,7 @@ test:
 	bash -n container/bashrc
 	sh -n container/codex-safe-update
 	bash -n container/claude-safe-update
+	bash -n container/cline-safe-update
 
 test-smoke-go: build docker-build
 	CODEX_SAFE_RUN_SYSBOX_SMOKE=1 $(GO) -C $(SMOKE_DIR) test . -run TestSysbox -count=1 -v

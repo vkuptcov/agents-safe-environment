@@ -7,21 +7,21 @@ container-local command lifetime protocol.
 
 ## Runtime Topology
 
-`codex-safe`, `claude-safe`, and `agents-safe` discover the requested Git worktree, derive the same mount and identity
-plan, and create or reuse one deterministically named container. Codex and Claude Code can therefore run concurrently
-against one worktree and private Docker daemon. The container runs under Sysbox and never receives the host Docker
-socket.
+`codex-safe`, `claude-safe`, `cline-safe`, and `agents-safe` discover the requested Git worktree, derive the same mount
+and identity plan, and create or reuse one deterministically named container. Codex, Claude Code, and Cline can
+therefore run concurrently against one worktree and private Docker daemon. The container runs under Sysbox and never
+receives the host Docker socket.
 
 ```mermaid
 flowchart LR
-    CLI["Host codex-safe / claude-safe / agents-safe CLI"] --> HostDocker["Host Docker daemon"]
+    CLI["Host codex-safe / claude-safe / cline-safe / agents-safe CLI"] --> HostDocker["Host Docker daemon"]
     HostDocker --> Container["Sysbox container"]
     Container --> Supervisor["agents-safe-session serve"]
     Supervisor --> InnerDocker["Private dockerd"]
     Supervisor --> Manager["Session manager socket"]
     CLI --> Wrapper["docker exec agents-safe-session run"]
     Wrapper --> Manager
-    Wrapper --> Command["Codex, Claude Code, or requested command"]
+    Wrapper --> Command["Codex, Claude Code, Cline, or requested command"]
     Command --> InnerDocker
 ```
 
@@ -30,11 +30,12 @@ home, starts the private daemon, and owns the session manager. Each unprivileged
 starts a command and keeps that registration until the child exits. The manager shuts down the container only
 after the last registered command disconnects and the idle timeout expires.
 
-Every session mounts the daemon-local `agents-safe-codex` and `agents-safe-claude` volumes read-only. The image contains
-neither product executable. `make docker-build` initializes both volumes after building the local image, while
-`codex-safe update` and `claude-safe update` refresh them independently without a rebuild. Each updater uses an
-ordinary maintenance container with only its installation volume read-write. Host Codex and Claude state remain
-separate writable binds; sharing is limited to the project/runtime resources exposed by the common creation plan.
+Every session mounts the daemon-local `agents-safe-codex`, `agents-safe-claude`, and `agents-safe-cline` volumes
+read-only. The image contains no product executable. `make docker-build` initializes all three volumes after building
+the local image, while each `<product>-safe update` refreshes its own volume without a rebuild. Each updater uses an
+ordinary maintenance container with only its installation volume read-write. Host Codex, Claude, and Cline state
+remain separate writable binds; sharing is limited to the project/runtime resources exposed by the common creation
+plan. A host-loopback Ollama endpoint, when a launch requests it, rides the same relay as host MCP endpoints.
 
 ## Core Modules
 
@@ -45,6 +46,7 @@ both the module paths and document links.
 | --- | --- | --- |
 | `cmd/codex-safe/` | Host CLI. | [Safe environment](docs/design-docs/agents-safe.md) |
 | `cmd/claude-safe/` | Claude Code host CLI and update dispatch. | [Claude Code integration](docs/design-docs/claude-safe.md) |
+| `cmd/cline-safe/` | Cline host CLI and update dispatch. | [Cline integration](docs/design-docs/cline-safe.md) |
 | `cmd/agents-safe/` | Host CLI for arbitrary container commands. | [Safe environment](docs/design-docs/agents-safe.md) |
 | `internal/cli/` | Shared launcher CLI. | [Safe environment](docs/design-docs/agents-safe.md) |
 | `internal/launchcli/` | Composes host and project resolution into the CLI's resolved config. | [Launcher configuration][launcher-config] |
@@ -105,6 +107,8 @@ both the module paths and document links.
   [Persistent Container Codex Installation](docs/design-docs/persistent-codex-installation.md).
 - Claude state, executable volume, command policy, installation, and update changes belong to
   [Safe Claude Code Integration](docs/design-docs/claude-safe.md).
+- Cline state, hub isolation, executable volume, Ollama forwarding policy, and asymmetric reuse belong to
+  [Safe Cline Integration with Host Ollama](docs/design-docs/cline-safe.md).
 - Project initialization, typed local config, and CLI precedence belong to
   [Project Launcher Configuration](docs/design-docs/project-launcher-configuration.md).
 - Project-image discovery, automatic builds, BuildKit caching, and compatibility validation belong to

@@ -22,7 +22,7 @@ import (
 const defaultImage = "agents-safe-mvp:local"
 
 const usage = `Usage: agents-safe init [--project PATH]
-       agents-safe [--project PATH] [--image REF] [--no-host-mcp] [--use-host-python-venv] [--keep-container] [--docker-storage MODE] [--force-exec] [--] COMMAND [ARG...]
+       agents-safe [--project PATH] [--image REF] [--no-host-mcp] [--ollama-enabled[=BOOL]] [--use-host-python-venv] [--keep-container] [--docker-storage MODE] [--force-exec] [--] COMMAND [ARG...]
 
 Run a command for the current Git project inside an ephemeral Sysbox container.
 Options must appear before COMMAND; COMMAND is executed directly without a shell.
@@ -31,7 +31,9 @@ The init command creates local .agents-safe templates without modifying the root
 Use agents-safe -- init to execute a container command named init.
 
   --no-host-mcp  Do not forward host MCP servers into the container. By default eligible loopback
-                 servers from Codex and Claude host configuration use one confined relay.
+                 servers from Codex, Claude, and Cline host configuration use one confined relay.
+  --ollama-enabled[=BOOL] Request (or with =false, refuse) the host Ollama forward for this launch,
+                 overriding [ollama] mode and the [agents] ollama_enabled key.
   --use-host-python-venv Expose project-local host Python virtual environments instead of masking them.
   --docker-storage MODE  Nested Docker storage: branch (default), project, or shared.
   --keep-container Keep the session container after it stops; the next launch restarts it instead of creating a new one.
@@ -65,6 +67,7 @@ type commandDependencies struct {
 func config() cli.Config {
 	return cli.Config{
 		Name:         "agents-safe",
+		Product:      projectenv.ProductAgents,
 		DefaultImage: defaultImage,
 		Usage:        usage,
 		// agents-safe requires a command; every argument stays a separate argv element and runs
