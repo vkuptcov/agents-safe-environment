@@ -46,9 +46,15 @@ func TestDefaultProjectConfigClineStateAndOllamaDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mount, found := findRole(config.Common.Mounts, projectenv.RoleClineState)
-	if !found || mount.Source != host.ClineHome || mount.Target != filepath.Join(host.HomeDir, ".cline") || mount.ReadOnly {
-		t.Fatalf("cline_state mount = %#v, found = %t", mount, found)
+	index := slices.IndexFunc(config.Common.Mounts, func(mount projectenv.MountConfig) bool {
+		return mount.Role == projectenv.RoleClineState
+	})
+	if index < 0 {
+		t.Fatal("cline_state mount is missing")
+	}
+	mount := config.Common.Mounts[index]
+	if mount.Source != host.ClineHome || mount.Target != filepath.Join(host.HomeDir, ".cline") || mount.ReadOnly {
+		t.Fatalf("cline_state mount = %#v", mount)
 	}
 	if config.Ollama != (projectenv.OllamaConfig{Mode: projectenv.OllamaModeAuto, URL: projectenv.DefaultOllamaURL}) {
 		t.Errorf("ollama = %#v, want auto with the default URL", config.Ollama)
@@ -109,7 +115,7 @@ func TestResolveExistingConfigWithoutNewSections(t *testing.T) {
 		t.Fatal(err)
 	}
 	if resolved.Config.Ollama.Mode != projectenv.OllamaModeAuto || resolved.Config.Ollama.URL != projectenv.DefaultOllamaURL ||
-		!resolved.Config.Cline.OllamaEnabled || !resolved.DefaultClineHomeSet {
+		!resolved.Config.Cline.OllamaEnabled {
 		t.Fatalf("resolved = %#v", resolved.Config)
 	}
 }

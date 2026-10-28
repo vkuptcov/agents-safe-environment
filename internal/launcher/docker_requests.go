@@ -200,15 +200,7 @@ func (docker *DockerLauncher) buildExecRequest(
 			})
 		}
 	}
-	// Cline's hub discovery record names a loopback address that exists only in its own network namespace,
-	// so the container hub's record stays container-local. Its databases live per project under the shared
-	// state: a second hub on host databases would interrupt host runs and duplicate host schedules.
-	environment = append(environment,
-		dockercli.KeyValue{Key: "CLINE_HUB_DISCOVERY_PATH", Value: filepath.Join(
-			docker.HostHome, ".local", "state", "agents-safe", "cline-hub", "production.json")},
-		dockercli.KeyValue{Key: "CLINE_DB_DATA_DIR", Value: filepath.Join(
-			containerClineHome(docker.HostHome), "data", "agents-safe", ProjectKey(docker.HostUID, plan.ProjectRoot), "db")},
-	)
+	environment = append(environment, clineSessionEnvironment(docker.HostHome, ProjectKey(docker.HostUID, plan.ProjectRoot))...)
 	for _, cache := range plan.DependencyCaches {
 		key, err := cache.EnvironmentKey()
 		if err != nil {
@@ -267,11 +259,6 @@ func mountRoleLabel(plan launchplan.Plan, role projectenv.MountRole) string {
 // CODEX_HOME value the wrapped command sees. One definition keeps the two from drifting.
 func containerCodexHome(hostHome string) string {
 	return filepath.Join(hostHome, ".codex")
-}
-
-// containerClineHome is the container-local target for host ~/.cline state.
-func containerClineHome(hostHome string) string {
-	return filepath.Join(hostHome, ".cline")
 }
 
 // containerClaudeConfigDir is the container-local target for either the default ~/.claude state

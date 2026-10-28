@@ -43,20 +43,24 @@ func ResolveConfig(
 		return cli.ResolvedConfig{}, err
 	}
 	return cli.ResolvedConfig{
-		Plan:                 resolved.Resolution.Plan,
-		Image:                resolved.Config.Common.Image,
-		Options:              resolved.Options,
-		CodexArguments:       resolved.Config.Codex.Arguments,
-		ClaudeArguments:      resolved.Config.Claude.Arguments,
-		ClineArguments:       resolved.Config.Cline.Arguments,
-		ProjectConfig:        resolved.Config,
-		Degradations:         resolved.Resolution.Degradations,
-		Warnings:             append(warnings, resolved.Warnings...),
-		DefaultCodexHomeSet:  resolved.DefaultCodexHomeSet,
-		DefaultClaudeHomeSet: resolved.DefaultClaudeHomeSet,
-		DefaultClineHomeSet:  resolved.DefaultClineHomeSet,
-		HostHome:             host.HomeDir,
+		Plan:          resolved.Resolution.Plan,
+		Image:         resolved.Config.Common.Image,
+		Options:       resolved.Options,
+		ProjectConfig: resolved.Config,
+		Degradations:  resolved.Resolution.Degradations,
+		Warnings:      append(warnings, resolved.Warnings...),
+		DefaultRoles:  defaultRoles(resolved.Defaults),
+		HostHome:      host.HomeDir,
 	}, nil
+}
+
+// defaultRoles lists the mount roles this host's default configuration provides.
+func defaultRoles(defaults projectenv.ProjectConfig) []projectenv.MountRole {
+	roles := make([]projectenv.MountRole, 0, len(defaults.Common.Mounts))
+	for _, mount := range defaults.Common.Mounts {
+		roles = append(roles, mount.Role)
+	}
+	return roles
 }
 
 // GenerateDefaultConfig builds the complete default project configuration for a project that has no

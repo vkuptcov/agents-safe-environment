@@ -84,7 +84,7 @@ func DiscoverAll(sources Sources) (Set, error) {
 	if err != nil {
 		return Set{}, err
 	}
-	return mergeSets(codex, claude, cline)
+	return Merge(codex, claude, cline)
 }
 
 type clineSettingsFile struct {
@@ -99,38 +99,14 @@ type clineServerEntry struct {
 // discoverCline reads Cline's global MCP settings. Only the trusted host file is read; repository-level Cline
 // configuration never widens host loopback access.
 func discoverCline(path string) (Set, error) {
-	if strings.TrimSpace(path) == "" {
-		return Set{}, nil
-	}
-	data, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return Set{}, nil
-	}
-	if err != nil {
-		return Set{}, fmt.Errorf("read Cline MCP settings %q: %w", path, err)
-	}
 	var decoded clineSettingsFile
-	if err := json.Unmarshal(data, &decoded); err != nil {
-		return Set{}, fmt.Errorf("parse Cline MCP settings %q: %w", path, err)
+	if found, err := readOptionalJSON(path, "Cline MCP settings", &decoded); err != nil || !found {
+		return Set{}, err
 	}
-	names := make([]string, 0, len(decoded.MCPServers))
-	for name := range decoded.MCPServers {
-		names = append(names, name)
-	}
-	slices.Sort(names)
-	endpoints := make([]Endpoint, 0, len(names))
-	for _, name := range names {
-		entry := decoded.MCPServers[name]
+	return selectServers("cline:", decoded.MCPServers, func(entry clineServerEntry) (string, *bool) {
 		enabled := !entry.Disabled
-		endpoint, selected, err := selectRemoteEndpoint("mcpServers."+name, "cline:"+name, entry.URL, &enabled)
-		if err != nil {
-			return Set{}, err
-		}
-		if selected {
-			endpoints = append(endpoints, endpoint)
-		}
-	}
-	return mergeSets(Set{Endpoints: endpoints})
+		return entry.URL, &enabled
+	})
 }
 
 // OllamaName is the banner and collision name of the forwarded host Ollama endpoint.
@@ -140,11 +116,6 @@ const OllamaName = "ollama"
 // host is not selected because it is already reachable through ordinary container egress.
 func OllamaEndpoint(rawURL string) (Endpoint, bool, error) {
 	return selectRemoteEndpoint("ollama.url", OllamaName, rawURL, nil)
-}
-
-// Merge forms one canonical endpoint set, sharing identical destinations and rejecting listener collisions.
-func Merge(sets ...Set) (Set, error) {
-	return mergeSets(sets...)
 }
 
 type claudeConfigFile struct {
@@ -161,36 +132,50 @@ type claudeServerEntry struct {
 }
 
 func discoverClaude(path, projectRoot string) (Set, error) {
-	if strings.TrimSpace(path) == "" {
-		return Set{}, nil
-	}
-	data, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return Set{}, nil
-	}
-	if err != nil {
-		return Set{}, fmt.Errorf("read Claude configuration %q: %w", path, err)
-	}
 	var decoded claudeConfigFile
-	if err := json.Unmarshal(data, &decoded); err != nil {
-		return Set{}, fmt.Errorf("parse Claude configuration %q: %w", path, err)
+	if found, err := readOptionalJSON(path, "Claude configuration", &decoded); err != nil || !found {
+		return Set{}, err
 	}
-
-	user, err := selectClaudeServers("user", decoded.MCPServers)
+	user, err := selectServers("claude:user:", decoded.MCPServers, claudeServerURL)
 	if err != nil {
 		return Set{}, err
 	}
 	local := Set{}
 	if project, found := decoded.Projects[projectRoot]; found {
-		local, err = selectClaudeServers("local", project.MCPServers)
+		local, err = selectServers("claude:local:", project.MCPServers, claudeServerURL)
 		if err != nil {
 			return Set{}, err
 		}
 	}
-	return mergeSets(user, local)
+	return Merge(user, local)
 }
 
-func selectClaudeServers(scope string, servers map[string]claudeServerEntry) (Set, error) {
+func claudeServerURL(entry claudeServerEntry) (string, *bool) {
+	return entry.URL, nil
+}
+
+// readOptionalJSON decodes one trusted product file. An empty path or an absent file reports not found, which is
+// a user with no MCP servers rather than a broken launch.
+func readOptionalJSON(path, label string, value any) (bool, error) {
+	if strings.TrimSpace(path) == "" {
+		return false, nil
+	}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read %s %q: %w", label, path, err)
+	}
+	if err := json.Unmarshal(data, value); err != nil {
+		return false, fmt.Errorf("parse %s %q: %w", label, path, err)
+	}
+	return true, nil
+}
+
+// selectServers turns one JSON mcpServers map into an endpoint set, in name order so diagnostics are stable.
+// Each display name is the server name behind qualifier.
+func selectServers[E any](qualifier string, servers map[string]E, entry func(E) (string, *bool)) (Set, error) {
 	names := make([]string, 0, len(servers))
 	for name := range servers {
 		names = append(names, name)
@@ -198,10 +183,8 @@ func selectClaudeServers(scope string, servers map[string]claudeServerEntry) (Se
 	slices.Sort(names)
 	endpoints := make([]Endpoint, 0, len(names))
 	for _, name := range names {
-		qualified := "claude:" + scope + ":" + name
-		endpoint, selected, err := selectRemoteEndpoint(
-			"mcpServers."+name, qualified, servers[name].URL, nil,
-		)
+		rawURL, enabled := entry(servers[name])
+		endpoint, selected, err := selectRemoteEndpoint("mcpServers."+name, qualifier+name, rawURL, enabled)
 		if err != nil {
 			return Set{}, err
 		}
@@ -209,7 +192,7 @@ func selectClaudeServers(scope string, servers map[string]claudeServerEntry) (Se
 			endpoints = append(endpoints, endpoint)
 		}
 	}
-	return mergeSets(Set{Endpoints: endpoints})
+	return Merge(Set{Endpoints: endpoints})
 }
 
 func qualifyNames(set *Set, prefix string) {

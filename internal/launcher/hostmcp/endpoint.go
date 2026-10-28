@@ -109,9 +109,10 @@ func compareEndpoints(first, second Endpoint) int {
 	return first.Port - second.Port
 }
 
-// mergeSets forms one canonical endpoint set from independently parsed product configurations.
-// Identical destinations share one relay endpoint and retain every source-qualified server name.
-func mergeSets(sets ...Set) (Set, error) {
+// Merge forms one canonical endpoint set from independently parsed product configurations or the Ollama
+// endpoint. Identical destinations share one relay endpoint and retain every source-qualified server name;
+// listener collisions are rejected.
+func Merge(sets ...Set) (Set, error) {
 	byAddress := make(map[string]*Endpoint)
 	order := make([]*Endpoint, 0)
 	for _, set := range sets {

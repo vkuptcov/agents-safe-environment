@@ -122,23 +122,20 @@ type DependencyCacheConfig struct {
 	Source string              `toml:"source"`
 }
 
-// CodexConfig contains command-time defaults for codex-safe.
-type CodexConfig struct {
+// ProductConfig contains command-time defaults for one product launcher section.
+type ProductConfig struct {
 	Arguments     []string `toml:"arguments"`
 	OllamaEnabled bool     `toml:"ollama_enabled"`
 }
+
+// CodexConfig contains command-time defaults for codex-safe.
+type CodexConfig = ProductConfig
 
 // ClaudeConfig contains command-time defaults for claude-safe.
-type ClaudeConfig struct {
-	Arguments     []string `toml:"arguments"`
-	OllamaEnabled bool     `toml:"ollama_enabled"`
-}
+type ClaudeConfig = ProductConfig
 
 // ClineConfig contains command-time defaults for cline-safe.
-type ClineConfig struct {
-	Arguments     []string `toml:"arguments"`
-	OllamaEnabled bool     `toml:"ollama_enabled"`
-}
+type ClineConfig = ProductConfig
 
 // AgentsConfig contains command-time defaults for agents-safe.
 type AgentsConfig struct {
@@ -179,7 +176,7 @@ const (
 // ResolveOllamaRequest reports whether one launch of product requests the Ollama forward and, when it does, the
 // configured URL. An explicit CLI override wins, then an on/off mode, then the product's own key.
 func ResolveOllamaRequest(config ProjectConfig, product Product, override *bool) (string, bool) {
-	requested := false
+	requested := config.Product(product).OllamaEnabled
 	switch {
 	case override != nil:
 		requested = *override
@@ -187,8 +184,6 @@ func ResolveOllamaRequest(config ProjectConfig, product Product, override *bool)
 		requested = true
 	case config.Ollama.Mode == OllamaModeOff:
 		requested = false
-	default:
-		requested = config.OllamaEnabled(product)
 	}
 	if !requested {
 		return "", false
@@ -196,19 +191,19 @@ func ResolveOllamaRequest(config ProjectConfig, product Product, override *bool)
 	return config.Ollama.URL, true
 }
 
-// OllamaEnabled returns the product's resolved ollama_enabled key.
-func (config ProjectConfig) OllamaEnabled(product Product) bool {
+// Product returns the launcher section of product. agents-safe has no configured argv.
+func (config ProjectConfig) Product(product Product) ProductConfig {
 	switch product {
 	case ProductCodex:
-		return config.Codex.OllamaEnabled
+		return config.Codex
 	case ProductClaude:
-		return config.Claude.OllamaEnabled
+		return config.Claude
 	case ProductCline:
-		return config.Cline.OllamaEnabled
+		return config.Cline
 	case ProductAgents:
-		return config.Agents.OllamaEnabled
+		return ProductConfig{OllamaEnabled: config.Agents.OllamaEnabled}
 	default:
-		return false
+		return ProductConfig{}
 	}
 }
 
@@ -222,12 +217,12 @@ type MountConfig struct {
 }
 
 type configOverlay struct {
-	Common *commonOverlay `toml:"common"`
-	Codex  *codexOverlay  `toml:"codex"`
-	Claude *claudeOverlay `toml:"claude"`
-	Cline  *clineOverlay  `toml:"cline"`
-	Agents *agentsOverlay `toml:"agents"`
-	Ollama *ollamaOverlay `toml:"ollama"`
+	Common *commonOverlay  `toml:"common"`
+	Codex  *productOverlay `toml:"codex"`
+	Claude *productOverlay `toml:"claude"`
+	Cline  *productOverlay `toml:"cline"`
+	Agents *agentsOverlay  `toml:"agents"`
+	Ollama *ollamaOverlay  `toml:"ollama"`
 }
 
 type commonOverlay struct {
@@ -241,17 +236,7 @@ type commonOverlay struct {
 	DependencyCaches  *[]DependencyCacheConfig `toml:"dependency_caches"`
 }
 
-type codexOverlay struct {
-	Arguments     *[]string `toml:"arguments"`
-	OllamaEnabled *bool     `toml:"ollama_enabled"`
-}
-
-type claudeOverlay struct {
-	Arguments     *[]string `toml:"arguments"`
-	OllamaEnabled *bool     `toml:"ollama_enabled"`
-}
-
-type clineOverlay struct {
+type productOverlay struct {
 	Arguments     *[]string `toml:"arguments"`
 	OllamaEnabled *bool     `toml:"ollama_enabled"`
 }
@@ -478,19 +463,11 @@ func Validate(config ProjectConfig) error {
 	if config.Common.Image == "" || strings.TrimSpace(config.Common.Image) != config.Common.Image {
 		return errors.New("common.image must be a non-empty trimmed image reference")
 	}
-	for index, arg := range config.Codex.Arguments {
-		if arg == "" || strings.TrimSpace(arg) != arg || strings.ContainsAny(arg, "\x00\n\r") {
-			return fmt.Errorf("codex.arguments[%d] is not a safe argv element", index)
-		}
-	}
-	for index, arg := range config.Claude.Arguments {
-		if arg == "" || strings.TrimSpace(arg) != arg || strings.ContainsAny(arg, "\x00\n\r") {
-			return fmt.Errorf("claude.arguments[%d] is not a safe argv element", index)
-		}
-	}
-	for index, arg := range config.Cline.Arguments {
-		if arg == "" || strings.TrimSpace(arg) != arg || strings.ContainsAny(arg, "\x00\n\r") {
-			return fmt.Errorf("cline.arguments[%d] is not a safe argv element", index)
+	for _, product := range []Product{ProductCodex, ProductClaude, ProductCline} {
+		for index, arg := range config.Product(product).Arguments {
+			if arg == "" || strings.TrimSpace(arg) != arg || strings.ContainsAny(arg, "\x00\n\r") {
+				return fmt.Errorf("%s.arguments[%d] is not a safe argv element", product, index)
+			}
 		}
 	}
 	if err := validateOllama(config.Ollama); err != nil {
@@ -555,28 +532,9 @@ func applyOverlay(config *ProjectConfig, overlay configOverlay) {
 			config.Common.DependencyCaches = append([]DependencyCacheConfig(nil), (*overlay.Common.DependencyCaches)...)
 		}
 	}
-	if overlay.Codex != nil && overlay.Codex.Arguments != nil {
-		config.Codex.Arguments = append([]string(nil), (*overlay.Codex.Arguments)...)
-	}
-	if overlay.Claude != nil && overlay.Claude.Arguments != nil {
-		config.Claude.Arguments = append([]string(nil), (*overlay.Claude.Arguments)...)
-	}
-	if overlay.Cline != nil && overlay.Cline.Arguments != nil {
-		config.Cline.Arguments = append([]string(nil), (*overlay.Cline.Arguments)...)
-	}
-	applyOllamaOverlay(config, overlay)
-}
-
-func applyOllamaOverlay(config *ProjectConfig, overlay configOverlay) {
-	if overlay.Codex != nil && overlay.Codex.OllamaEnabled != nil {
-		config.Codex.OllamaEnabled = *overlay.Codex.OllamaEnabled
-	}
-	if overlay.Claude != nil && overlay.Claude.OllamaEnabled != nil {
-		config.Claude.OllamaEnabled = *overlay.Claude.OllamaEnabled
-	}
-	if overlay.Cline != nil && overlay.Cline.OllamaEnabled != nil {
-		config.Cline.OllamaEnabled = *overlay.Cline.OllamaEnabled
-	}
+	applyProductOverlay(&config.Codex, overlay.Codex)
+	applyProductOverlay(&config.Claude, overlay.Claude)
+	applyProductOverlay(&config.Cline, overlay.Cline)
 	if overlay.Agents != nil && overlay.Agents.OllamaEnabled != nil {
 		config.Agents.OllamaEnabled = *overlay.Agents.OllamaEnabled
 	}
@@ -585,6 +543,18 @@ func applyOllamaOverlay(config *ProjectConfig, overlay configOverlay) {
 	}
 	if overlay.Ollama != nil && overlay.Ollama.URL != nil {
 		config.Ollama.URL = *overlay.Ollama.URL
+	}
+}
+
+func applyProductOverlay(config *ProductConfig, overlay *productOverlay) {
+	if overlay == nil {
+		return
+	}
+	if overlay.Arguments != nil {
+		config.Arguments = append([]string(nil), (*overlay.Arguments)...)
+	}
+	if overlay.OllamaEnabled != nil {
+		config.OllamaEnabled = *overlay.OllamaEnabled
 	}
 }
 

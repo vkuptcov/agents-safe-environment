@@ -28,6 +28,11 @@ mkdir -p "$HOME"
 
 curl -fsSL "$registry/cline/latest" -o "$work/cline.json"
 version="$(jq -er --arg package "$package" '.optionalDependencies[$package]' "$work/cline.json")"
+installed="$installation_root/bin/cline"
+if [ -x "$installed" ] && [ "$("$installed" --version 2>/dev/null)" = "$version" ]; then
+    echo "Cline $version is already installed"
+    exit 0
+fi
 curl -fsSL "$registry/@cline%2Fcli-linux-$arch/$version" -o "$work/platform.json"
 tarball="$(jq -er '.dist.tarball' "$work/platform.json")"
 integrity="$(jq -er '.dist.integrity' "$work/platform.json")"

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 
 	"github.com/spf13/pflag"
 
@@ -34,29 +35,25 @@ type Dependencies struct {
 
 // ResolvedConfig is the resolver output shared by command assembly and container launch.
 type ResolvedConfig struct {
-	Plan            launchplan.Plan
-	Image           string
-	Options         launchplan.Options
-	CodexArguments  []string
-	ClaudeArguments []string
-	ClineArguments  []string
-	// ProjectConfig is the fully layered configuration; Run reads the [ollama] policy from it.
+	Plan    launchplan.Plan
+	Image   string
+	Options launchplan.Options
+	// ProjectConfig is the fully layered configuration; Run reads the product section and [ollama] from it.
 	ProjectConfig projectenv.ProjectConfig
 	Degradations  []launchplan.Degradation
 	// Warnings are operator-facing notices surfaced before launch (for example a uv config override that
 	// automatic discovery skipped for safety). They are distinct from role Degradations.
-	Warnings             []string
-	DefaultCodexHomeSet  bool
-	DefaultClaudeHomeSet bool
-	DefaultClineHomeSet  bool
-	HostHome             string
+	Warnings []string
+	// DefaultRoles are the mount roles present in this host's default configuration.
+	DefaultRoles []projectenv.MountRole
+	HostHome     string
 }
 
 // Config describes one launcher binary's identity and command policy.
 type Config struct {
 	// Name is the program name used in the flag set and diagnostics.
 	Name string
-	// Product selects which ollama_enabled key applies when [ollama] mode is auto.
+	// Product selects the project-config section whose arguments and ollama_enabled key this launcher uses.
 	Product projectenv.Product
 	// DefaultImage is the container image used when --image is not given.
 	DefaultImage string
@@ -68,15 +65,8 @@ type Config struct {
 	// BuildCommand combines a product's configured arguments and post-flag invocation arguments. It runs only after
 	// project resolution because agents-safe must preserve its pre-discovery missing-command usage error.
 	BuildCommand func(configuredArgs, invocationArgs []string) []string
-	// SelectArguments chooses this product's configured argv from the shared resolved project config.
-	// It is nil for agents-safe, whose invocation is already the complete command.
-	SelectArguments func(ResolvedConfig) []string
-	// WarnWhenCodexHomeAbsent selects codex-safe's warning when no default Codex home exists on this host.
-	WarnWhenCodexHomeAbsent bool
-	// WarnWhenClaudeHomeAbsent selects claude-safe's warning when no complete default Claude state exists.
-	WarnWhenClaudeHomeAbsent bool
-	// WarnWhenClineHomeAbsent selects cline-safe's warning when no default ~/.cline exists.
-	WarnWhenClineHomeAbsent bool
+	// StateRole is the product's host state role; the launcher warns when the host has no default for it.
+	StateRole projectenv.MountRole
 }
 
 // Run parses args, validates config-independent usage, resolves project config, builds the command, and launches it.
@@ -155,11 +145,7 @@ func Run(ctx context.Context, cfg Config, args []string, stdout, stderr io.Write
 	printDegradationWarnings(cfg, resolved, stderr)
 	command := invocation
 	if cfg.BuildCommand != nil {
-		configured := resolved.CodexArguments
-		if cfg.SelectArguments != nil {
-			configured = cfg.SelectArguments(resolved)
-		}
-		command = cfg.BuildCommand(configured, invocation)
+		command = cfg.BuildCommand(resolved.ProjectConfig.Product(cfg.Product).Arguments, invocation)
 	}
 	if dependencies.NewLauncher == nil {
 		fmt.Fprintf(stderr, "%s: launcher dependency is not configured\n", cfg.Name)
@@ -183,14 +169,8 @@ func Run(ctx context.Context, cfg Config, args []string, stdout, stderr io.Write
 
 func printDegradationWarnings(cfg Config, resolved ResolvedConfig, stderr io.Writer) {
 	degradations := resolved.Degradations
-	if cfg.WarnWhenCodexHomeAbsent && !resolved.DefaultCodexHomeSet {
-		degradations = launchplan.AppendCodexHomeAbsentDegradation(degradations)
-	}
-	if cfg.WarnWhenClaudeHomeAbsent && !resolved.DefaultClaudeHomeSet {
-		degradations = launchplan.AppendClaudeHomeAbsentDegradation(degradations)
-	}
-	if cfg.WarnWhenClineHomeAbsent && !resolved.DefaultClineHomeSet {
-		degradations = launchplan.AppendClineHomeAbsentDegradation(degradations)
+	if cfg.StateRole != "" && !slices.Contains(resolved.DefaultRoles, cfg.StateRole) {
+		degradations = launchplan.AppendAbsentDegradation(degradations, cfg.StateRole)
 	}
 	for _, degradation := range degradations {
 		fmt.Fprintf(stderr, "%s: warning: %s\n", cfg.Name, launchplan.DegradationMessage(degradation.Role))
@@ -210,4 +190,36 @@ func errorExitCode(err error) int {
 		}
 	}
 	return 1
+}
+
+// RunUpdate runs a product's `update` subcommand. It accepts no arguments besides --help, needs neither Git nor
+// Sysbox, and propagates the maintenance container's exit code.
+func RunUpdate(
+	ctx context.Context,
+	name string,
+	usage string,
+	image string,
+	args []string,
+	stdout io.Writer,
+	stderr io.Writer,
+	update func(context.Context, string, io.Writer, io.Writer) error,
+) int {
+	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
+		fmt.Fprintln(stdout, usage)
+		return 0
+	}
+	if len(args) != 0 {
+		fmt.Fprintf(stderr, "%s update: arguments are not supported\n", name)
+		fmt.Fprintln(stderr, usage)
+		return 2
+	}
+	if update == nil {
+		fmt.Fprintf(stderr, "%s update: updater dependency is not configured\n", name)
+		return 1
+	}
+	if err := update(ctx, image, stdout, stderr); err != nil {
+		fmt.Fprintf(stderr, "%s update: %v\n", name, err)
+		return errorExitCode(err)
+	}
+	return 0
 }

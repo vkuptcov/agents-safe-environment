@@ -87,7 +87,7 @@ func TestRunUpdatePreservesContainerExitCode(t *testing.T) {
 	t.Parallel()
 	exit := run(context.Background(), []string{"update"}, io.Discard, io.Discard, commandDependencies{
 		update: func(context.Context, string, io.Writer, io.Writer) error {
-			return clineUpdateExitError{code: 23}
+			return clitest.ExitError{Code: 23}
 		},
 	})
 	if exit != 23 {
@@ -110,21 +110,15 @@ func TestRunForwardsUpdateAfterSeparatorToCline(t *testing.T) {
 	}
 }
 
-type clineUpdateExitError struct{ code int }
-
-func (err clineUpdateExitError) Error() string { return "update failed" }
-func (err clineUpdateExitError) ExitCode() int { return err.code }
-
 func clineDependencies(productLauncher cli.Launcher) cli.Dependencies {
 	return cli.Dependencies{
 		Discover: func(context.Context, string) (gitproject.Project, error) { return gitproject.Project{}, nil },
 		ResolveConfig: func(gitproject.Project, string, launchplan.Overrides) (cli.ResolvedConfig, error) {
 			return cli.ResolvedConfig{
-				Plan:           launchplan.Plan{},
-				Image:          "image",
-				ClineArguments: []string{"--plan"},
+				Plan:  launchplan.Plan{},
+				Image: "image",
 				ProjectConfig: projectenv.ProjectConfig{
-					Cline:  projectenv.ClineConfig{OllamaEnabled: true},
+					Cline:  projectenv.ClineConfig{Arguments: []string{"--plan"}, OllamaEnabled: true},
 					Ollama: projectenv.OllamaConfig{Mode: projectenv.OllamaModeAuto, URL: projectenv.DefaultOllamaURL},
 				},
 			}, nil

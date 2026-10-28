@@ -22,13 +22,10 @@ type HostEnvironment struct {
 
 // ResolvedProjectConfig is the complete configuration and physical mount contract for one invocation.
 type ResolvedProjectConfig struct {
-	Config               projectenv.ProjectConfig
-	Defaults             projectenv.ProjectConfig
-	Resolution           launchplan.Resolution
-	Options              launchplan.Options
-	DefaultCodexHomeSet  bool
-	DefaultClaudeHomeSet bool
-	DefaultClineHomeSet  bool
+	Config     projectenv.ProjectConfig
+	Defaults   projectenv.ProjectConfig
+	Resolution launchplan.Resolution
+	Options    launchplan.Options
 	// Warnings are operator-facing notices about the config layers, such as a config.toml value
 	// shadowing a different common.toml value. They apply to every launch path.
 	Warnings []string
@@ -93,9 +90,6 @@ func ResolveProjectConfig(
 	if err != nil {
 		return ResolvedProjectConfig{}, err
 	}
-	_, defaultCodexHomeSet := findRole(defaults.Common.Mounts, projectenv.RoleCodexHome)
-	_, defaultClaudeHomeSet := findRole(defaults.Common.Mounts, projectenv.RoleClaudeHome)
-	_, defaultClineHomeSet := findRole(defaults.Common.Mounts, projectenv.RoleClineState)
 	return ResolvedProjectConfig{
 		Config:     config,
 		Defaults:   defaults,
@@ -106,20 +100,8 @@ func ResolveProjectConfig(
 			UseHostPythonVenv: config.Common.UseHostPythonVenv,
 			KeepContainer:     config.Common.KeepContainer,
 		},
-		DefaultCodexHomeSet:  defaultCodexHomeSet,
-		DefaultClaudeHomeSet: defaultClaudeHomeSet,
-		DefaultClineHomeSet:  defaultClineHomeSet,
-		Warnings:             warnings,
+		Warnings: warnings,
 	}, nil
-}
-
-func findRole(mounts []projectenv.MountConfig, role projectenv.MountRole) (projectenv.MountConfig, bool) {
-	for _, mount := range mounts {
-		if mount.Role == role {
-			return mount, true
-		}
-	}
-	return projectenv.MountConfig{}, false
 }
 
 // DefaultProjectConfig returns the full typed snapshot generated for one project and host environment.

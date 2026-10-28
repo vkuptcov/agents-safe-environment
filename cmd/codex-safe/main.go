@@ -3,8 +3,6 @@ package main
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"io"
 	"os"
 
@@ -55,8 +53,8 @@ func config() cli.Config {
 		Usage:        usage,
 		// The product always runs the volume-backed Codex executable. Arguments after -- are Codex
 		// arguments, never a standalone executable, so no arbitrary command reaches the container.
-		BuildCommand:            launcher.CodexCommand,
-		WarnWhenCodexHomeAbsent: true,
+		BuildCommand: launcher.CodexCommand,
+		StateRole:    projectenv.RoleCodexHome,
 	}
 }
 
@@ -85,44 +83,7 @@ func run(
 	dependencies commandDependencies,
 ) int {
 	if len(args) > 0 && args[0] == "update" {
-		return runUpdate(ctx, args[1:], stdout, stderr, dependencies.update)
+		return cli.RunUpdate(ctx, "codex-safe", updateUsage, defaultImage, args[1:], stdout, stderr, dependencies.update)
 	}
 	return cli.Run(ctx, config(), args, stdout, stderr, dependencies.launch)
-}
-
-func runUpdate(
-	ctx context.Context,
-	args []string,
-	stdout io.Writer,
-	stderr io.Writer,
-	update func(context.Context, string, io.Writer, io.Writer) error,
-) int {
-	for _, arg := range args {
-		if len(args) == 1 && (arg == "--help" || arg == "-h") {
-			fmt.Fprintln(stdout, updateUsage)
-			return 0
-		}
-	}
-	if len(args) != 0 {
-		fmt.Fprintln(stderr, "codex-safe update: arguments are not supported")
-		fmt.Fprintln(stderr, updateUsage)
-		return 2
-	}
-	if update == nil {
-		fmt.Fprintln(stderr, "codex-safe update: updater dependency is not configured")
-		return 1
-	}
-	if err := update(ctx, defaultImage, stdout, stderr); err != nil {
-		fmt.Fprintf(stderr, "codex-safe update: %v\n", err)
-		return commandExitCode(err)
-	}
-	return 0
-}
-
-func commandExitCode(err error) int {
-	var exitError interface{ ExitCode() int }
-	if errors.As(err, &exitError) && exitError.ExitCode() >= 0 {
-		return exitError.ExitCode()
-	}
-	return 1
 }

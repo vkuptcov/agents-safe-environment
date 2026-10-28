@@ -9,16 +9,14 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher"
+	"github.com/vkuptcov/agents-safe-environment/internal/launcher/projectenv"
 )
 
 // writeOllamaCommonConfig points the tracked common.toml at a host loopback stand-in for Ollama.
 func writeOllamaCommonConfig(t *testing.T, worktree, port, mode string) {
 	t.Helper()
-	directory := filepath.Join(worktree, ".agents-safe")
-	require.NoError(t, os.MkdirAll(directory, 0o755), "the project config directory must exist")
-	config := fmt.Sprintf("[ollama]\nmode = %q\nurl = \"http://127.0.0.1:%s\"\n", mode, port)
-	require.NoError(t, os.WriteFile(filepath.Join(directory, "common.toml"), []byte(config), 0o600),
-		"common.toml must be written")
+	writeFile(t, filepath.Join(worktree, projectenv.Directory, projectenv.CommonConfigName),
+		fmt.Sprintf("[ollama]\nmode = %q\nurl = \"http://127.0.0.1:%s\"\n", mode, port))
 }
 
 func requireClineSmoke(t *testing.T, fixture *smokeFixture) {

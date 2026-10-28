@@ -12,6 +12,7 @@ import (
 	"github.com/vkuptcov/agents-safe-environment/internal/gitproject"
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher"
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher/launchplan"
+	"github.com/vkuptcov/agents-safe-environment/internal/launcher/projectenv"
 	"github.com/vkuptcov/agents-safe-environment/internal/testutil/clitest"
 )
 
@@ -119,9 +120,11 @@ func claudeDependencies(productLauncher cli.Launcher) cli.Dependencies {
 		Discover: func(context.Context, string) (gitproject.Project, error) { return gitproject.Project{}, nil },
 		ResolveConfig: func(gitproject.Project, string, launchplan.Overrides) (cli.ResolvedConfig, error) {
 			return cli.ResolvedConfig{
-				Plan:            launchplan.Plan{},
-				Image:           "image",
-				ClaudeArguments: []string{"--permission-mode", "auto", "--model", "opus"},
+				Plan:  launchplan.Plan{},
+				Image: "image",
+				ProjectConfig: projectenv.ProjectConfig{Claude: projectenv.ClaudeConfig{
+					Arguments: []string{"--permission-mode", "auto", "--model", "opus"},
+				}},
 			}, nil
 		},
 		NewLauncher: func(string) (cli.Launcher, error) { return productLauncher, nil },

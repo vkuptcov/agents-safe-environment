@@ -184,26 +184,10 @@ func DegradationMessage(role projectenv.MountRole) string {
 	}
 }
 
-// AppendCodexHomeAbsentDegradation inserts a synthetic codex_home degradation into an already-ordered
-// degradation list at its canonical position. codex-safe reports it when the host never had a Codex
-// home, a condition Resolve does not treat as a degradation because no default codex_home was omitted.
-func AppendCodexHomeAbsentDegradation(degradations []Degradation) []Degradation {
-	return appendAbsentDegradation(degradations, projectenv.RoleCodexHome)
-}
-
-// AppendClaudeHomeAbsentDegradation inserts a synthetic claude_home degradation when the host had
-// no complete default Claude state for claude-safe to mount.
-func AppendClaudeHomeAbsentDegradation(degradations []Degradation) []Degradation {
-	return appendAbsentDegradation(degradations, projectenv.RoleClaudeHome)
-}
-
-// AppendClineHomeAbsentDegradation inserts a synthetic cline_state degradation when the host had no
-// ~/.cline directory for cline-safe to mount.
-func AppendClineHomeAbsentDegradation(degradations []Degradation) []Degradation {
-	return appendAbsentDegradation(degradations, projectenv.RoleClineState)
-}
-
-func appendAbsentDegradation(degradations []Degradation, role projectenv.MountRole) []Degradation {
+// AppendAbsentDegradation inserts a synthetic degradation for role into an already-ordered degradation list at
+// its canonical position. A product launcher reports its own state role this way when the host never had that
+// state, a condition Resolve does not treat as a degradation because no default role was omitted.
+func AppendAbsentDegradation(degradations []Degradation, role projectenv.MountRole) []Degradation {
 	rank := degradableRank(role)
 	result := make([]Degradation, 0, len(degradations)+1)
 	inserted := false

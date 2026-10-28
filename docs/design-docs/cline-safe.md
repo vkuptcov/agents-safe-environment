@@ -170,6 +170,9 @@ with the volume read-write. The updater:
 3. downloads that tarball and verifies it against the registry's `dist.integrity` SHA-512;
 4. extracts the binary into a staging directory inside the volume and atomically replaces `bin/cline`.
 
+When the installed binary already reports the pinned version, the updater stops after step 1 without downloading
+the tarball.
+
 Neither `npm` nor the Node wrapper is installed; the image needs no new package. This layout and the self-contained
 binary were observed in Cline 3.0.74. If a release stops shipping a self-contained binary, the work returns to design
 rather than adding `npm` to the image, because that is a new dependency. Every session sets

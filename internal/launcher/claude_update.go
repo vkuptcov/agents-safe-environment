@@ -2,7 +2,6 @@ package launcher
 
 import (
 	"context"
-	"fmt"
 	"io"
 
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher/dockercli"
@@ -17,23 +16,8 @@ func UpdateClaude(ctx context.Context, image string, stdout, stderr io.Writer) e
 	return updateClaude(ctx, client, image, stdout, stderr)
 }
 
-func updateClaude(
-	ctx context.Context,
-	client *dockercli.Client,
-	image string,
-	stdout io.Writer,
-	stderr io.Writer,
-) error {
-	request := dockercli.CreateRequest{
-		Image:      image,
-		Entrypoint: claudeUpdateEntrypoint,
-		Volumes: []dockercli.VolumeMount{{
-			Source: ClaudeInstallationVolume,
-			Target: ClaudeInstallationRoot,
-		}},
-	}
-	if err := client.RunAttached(ctx, request, nil, stdout, stderr); err != nil {
-		return fmt.Errorf("update Claude Code: %w", err)
-	}
-	return nil
+func updateClaude(ctx context.Context, client *dockercli.Client, image string, stdout, stderr io.Writer) error {
+	return updateInstallation(ctx, client, image, installation{
+		product: "Claude Code", volume: ClaudeInstallationVolume, root: ClaudeInstallationRoot, entrypoint: claudeUpdateEntrypoint,
+	}, stdout, stderr)
 }

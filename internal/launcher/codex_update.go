@@ -2,7 +2,6 @@ package launcher
 
 import (
 	"context"
-	"fmt"
 	"io"
 
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher/dockercli"
@@ -19,23 +18,8 @@ func UpdateCodex(ctx context.Context, image string, stdout, stderr io.Writer) er
 	return updateCodex(ctx, client, image, stdout, stderr)
 }
 
-func updateCodex(
-	ctx context.Context,
-	client *dockercli.Client,
-	image string,
-	stdout io.Writer,
-	stderr io.Writer,
-) error {
-	request := dockercli.CreateRequest{
-		Image:      image,
-		Entrypoint: codexUpdateEntrypoint,
-		Volumes: []dockercli.VolumeMount{{
-			Source: CodexInstallationVolume,
-			Target: CodexInstallationRoot,
-		}},
-	}
-	if err := client.RunAttached(ctx, request, nil, stdout, stderr); err != nil {
-		return fmt.Errorf("update Codex: %w", err)
-	}
-	return nil
+func updateCodex(ctx context.Context, client *dockercli.Client, image string, stdout, stderr io.Writer) error {
+	return updateInstallation(ctx, client, image, installation{
+		product: "Codex", volume: CodexInstallationVolume, root: CodexInstallationRoot, entrypoint: codexUpdateEntrypoint,
+	}, stdout, stderr)
 }

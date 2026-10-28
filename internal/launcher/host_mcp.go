@@ -73,12 +73,17 @@ func (forwarding hostMCPPlan) ollamaLabel() string {
 	return forwarding.ollama
 }
 
-// removeCandidate discards a generation this attempt allocated and then did not use.
-func (forwarding hostMCPPlan) removeCandidate() error {
+// removeCandidate discards a generation this attempt allocated and then did not use, after which the attempt
+// no longer owns a candidate.
+func (forwarding *hostMCPPlan) removeCandidate() error {
 	if !forwarding.candidate {
 		return nil
 	}
-	return forwarding.channel.Remove()
+	if err := forwarding.channel.Remove(); err != nil {
+		return err
+	}
+	forwarding.candidate = false
+	return nil
 }
 
 // cleanupCandidate unwinds a candidate this attempt allocated but did not hand off: it stops the
@@ -321,7 +326,6 @@ func (attempt *launchAttempt) discardHostMCPCandidate(ctx context.Context) error
 	if err := attempt.cleanupCandidate(ctx); err != nil {
 		return err
 	}
-	attempt.hostMCP.candidate = false
 	attempt.hostMCP.sidecarStarted = false
 	return nil
 }
@@ -366,7 +370,6 @@ func (attempt *launchAttempt) reuseHostMCP(ctx context.Context, inspection docke
 		if err := attempt.hostMCP.removeCandidate(); err != nil {
 			return err
 		}
-		attempt.hostMCP.candidate = false
 		return nil
 	}
 	if attempt.forceExec && attempt.ollamaMismatch(inspection) {
@@ -385,7 +388,6 @@ func (attempt *launchAttempt) reuseHostMCP(ctx context.Context, inspection docke
 		if err := attempt.hostMCP.removeCandidate(); err != nil {
 			return err
 		}
-		attempt.hostMCP.candidate = false
 		return nil
 	}
 
@@ -451,7 +453,6 @@ func (attempt *launchAttempt) adoptChannelAndEnsureSidecar(
 		return "", err
 	}
 	attempt.hostMCP.channel = channel
-	attempt.hostMCP.candidate = false
 
 	imageID := inspection.Image
 	if imageID == "" {

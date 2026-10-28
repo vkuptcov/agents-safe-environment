@@ -255,3 +255,7 @@ Done when: smoke tests pass (or the blocker is reported) and `make check-docs` p
   - concurrent `cline-safe update` runs share the fixed `bin/.cline.new` staging name;
   - `AGENTS_SAFE_NPM_REGISTRY` is undocumented in `cline-safe.md`;
   - `--force-exec` usage text does not mention that it also bypasses the Ollama check.
+- 2026-10-28: `/simplify` pass: one `ProductConfig` section type with `ProjectConfig.Product`; `cli.Config.StateRole`
+  and `ResolvedConfig.DefaultRoles` replace per-product argv fields, `SelectArguments`, and home-absent flags (the
+  plan's `WarnWhenClineHomeAbsent` no longer exists); shared `cli.RunUpdate` and `updateInstallation`; shared JSON
+  MCP discovery; the updater skips an already-installed version.

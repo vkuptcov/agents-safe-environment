@@ -155,11 +155,11 @@ func TestRunOrdersSyntheticCodexHomeWarningWithDegradations(t *testing.T) {
 	t.Parallel()
 	stderr := new(bytes.Buffer)
 	config := testConfig()
-	config.WarnWhenCodexHomeAbsent = true
+	config.StateRole = projectenv.RoleCodexHome
 	deps := dependenciesFor(&clitest.RecordingLauncher{})
 	deps.ResolveConfig = func(gitproject.Project, string, launchplan.Overrides) (cli.ResolvedConfig, error) {
 		resolved := testResolvedConfig()
-		resolved.DefaultCodexHomeSet = false
+		resolved.DefaultRoles = nil
 		resolved.Degradations = []launchplan.Degradation{{Role: "personal_skills"}}
 		return resolved, nil
 	}
@@ -178,11 +178,11 @@ func TestRunOrdersSyntheticClaudeHomeWarningWithDegradations(t *testing.T) {
 	t.Parallel()
 	stderr := new(bytes.Buffer)
 	config := testConfig()
-	config.WarnWhenClaudeHomeAbsent = true
+	config.StateRole = projectenv.RoleClaudeHome
 	deps := dependenciesFor(&clitest.RecordingLauncher{})
 	deps.ResolveConfig = func(gitproject.Project, string, launchplan.Overrides) (cli.ResolvedConfig, error) {
 		resolved := testResolvedConfig()
-		resolved.DefaultClaudeHomeSet = false
+		resolved.DefaultRoles = nil
 		resolved.Degradations = []launchplan.Degradation{{Role: "personal_skills"}}
 		return resolved, nil
 	}
@@ -257,6 +257,7 @@ func TestRunPropagatesCommandExitCode(t *testing.T) {
 func testConfig() cli.Config {
 	return cli.Config{
 		Name:         "test-safe",
+		Product:      projectenv.ProductCodex,
 		DefaultImage: "default:image",
 		Usage:        "usage",
 		ValidateInvocation: func(args []string) error {
@@ -273,14 +274,14 @@ func testConfig() cli.Config {
 
 func testResolvedConfig() cli.ResolvedConfig {
 	return cli.ResolvedConfig{
-		Plan:                 launchplan.Plan{ProjectRoot: "/project", WorkingDir: "/project"},
-		Image:                "resolved:image",
-		Options:              launchplan.Options{NoHostMCP: true},
-		CodexArguments:       []string{"configured"},
-		DefaultCodexHomeSet:  true,
-		DefaultClaudeHomeSet: true,
-		DefaultClineHomeSet:  true,
-		HostHome:             "/home/test",
+		Plan:          launchplan.Plan{ProjectRoot: "/project", WorkingDir: "/project"},
+		Image:         "resolved:image",
+		Options:       launchplan.Options{NoHostMCP: true},
+		ProjectConfig: projectenv.ProjectConfig{Codex: projectenv.CodexConfig{Arguments: []string{"configured"}}},
+		DefaultRoles: []projectenv.MountRole{
+			projectenv.RoleCodexHome, projectenv.RoleClaudeHome, projectenv.RoleClineState,
+		},
+		HostHome: "/home/test",
 	}
 }
 
@@ -300,11 +301,11 @@ func TestRunOrdersSyntheticClineHomeWarningWithDegradations(t *testing.T) {
 	t.Parallel()
 	stderr := new(bytes.Buffer)
 	config := testConfig()
-	config.WarnWhenClineHomeAbsent = true
+	config.StateRole = projectenv.RoleClineState
 	deps := dependenciesFor(&clitest.RecordingLauncher{})
 	deps.ResolveConfig = func(gitproject.Project, string, launchplan.Overrides) (cli.ResolvedConfig, error) {
 		resolved := testResolvedConfig()
-		resolved.DefaultClineHomeSet = false
+		resolved.DefaultRoles = nil
 		resolved.Degradations = []launchplan.Degradation{{Role: "personal_skills"}}
 		return resolved, nil
 	}

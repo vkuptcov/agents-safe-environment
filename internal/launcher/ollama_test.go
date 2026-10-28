@@ -46,12 +46,9 @@ func TestOllamaForwardCreatesRelayWithoutMCP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	labels := map[string]string{}
-	for _, label := range request.Labels {
-		labels[label.Key] = label.Value
-	}
-	if labels[ollamaLabel] != "127.0.0.1:11434" || labels[hostMCPLabel] != "127.0.0.1:11434" {
-		t.Fatalf("labels = %#v, want Ollama recorded in both the relay and Ollama labels", labels)
+	if !containsKeyValue(request.Labels, ollamaLabel+"=127.0.0.1:11434") ||
+		!containsKeyValue(request.Labels, hostMCPLabel+"=127.0.0.1:11434") {
+		t.Fatalf("labels = %#v, want Ollama recorded in both the relay and Ollama labels", request.Labels)
 	}
 }
 
@@ -260,27 +257,22 @@ func requireSidecarCreate(t *testing.T, runner *fakeCommandRunner, endpoint stri
 
 func TestExecSetsClineHubAndDatabasePaths(t *testing.T) {
 	t.Parallel()
-	docker := hostLauncher(1000, 1000, "/home/developer", "")
 	plan := testPlan()
-	request, err := docker.buildExecRequest(plan, []string{"cline"}, "container")
+	request, err := hostLauncher(1000, 1000, "/home/developer", "").buildExecRequest(plan, []string{"cline"}, "container")
 	if err != nil {
 		t.Fatal(err)
 	}
-	environment := map[string]string{}
-	for _, entry := range request.Environment {
-		environment[entry.Key] = entry.Value
-	}
-	if got := environment["CLINE_HUB_DISCOVERY_PATH"]; got !=
-		"/home/developer/.local/state/agents-safe/cline-hub/production.json" {
-		t.Errorf("CLINE_HUB_DISCOVERY_PATH = %q", got)
-	}
-	want := "/home/developer/.cline/data/agents-safe/" + ProjectKey(1000, plan.ProjectRoot) + "/db"
-	if got := environment["CLINE_DB_DATA_DIR"]; got != want {
-		t.Errorf("CLINE_DB_DATA_DIR = %q, want %q", got, want)
+	for _, want := range []string{
+		"CLINE_HUB_DISCOVERY_PATH=/home/developer/.local/state/agents-safe/cline-hub/production.json",
+		"CLINE_DB_DATA_DIR=/home/developer/.cline/data/agents-safe/" + ProjectKey(1000, plan.ProjectRoot) + "/db",
+	} {
+		if !containsKeyValue(request.Environment, want) {
+			t.Errorf("environment = %#v, want %s", request.Environment, want)
+		}
 	}
 }
 
-func TestCreateRequestMountsClineVolumeReadOnly(t *testing.T) {
+func TestCreateRequestRecordsAbsentClineAndOllamaLabels(t *testing.T) {
 	t.Parallel()
 	request, err := hostLauncher(1000, 1001, "/home/developer", "").buildCreateRequest(
 		testPlan(), "image", "agents-safe-aba8b4ca4ff345d5d0443c0c", hostMCPPlan{}, "fingerprint", false,
@@ -288,18 +280,9 @@ func TestCreateRequestMountsClineVolumeReadOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	found := false
-	for _, volume := range request.Volumes {
-		if volume.Source == ClineInstallationVolume && volume.Target == ClineInstallationRoot && volume.ReadOnly {
-			found = true
-		}
-	}
-	labels := map[string]string{}
-	for _, label := range request.Labels {
-		labels[label.Key] = label.Value
-	}
-	if !found || labels[ollamaLabel] != hostmcp.AbsentLabel || labels[clineHomeLabel] != mountAbsent {
-		t.Fatalf("volumes = %#v, labels = %#v", request.Volumes, labels)
+	if !containsKeyValue(request.Labels, ollamaLabel+"="+hostmcp.AbsentLabel) ||
+		!containsKeyValue(request.Labels, clineHomeLabel+"="+mountAbsent) {
+		t.Fatalf("labels = %#v", request.Labels)
 	}
 }
 

@@ -12,6 +12,7 @@ import (
 	"github.com/vkuptcov/agents-safe-environment/internal/gitproject"
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher"
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher/launchplan"
+	"github.com/vkuptcov/agents-safe-environment/internal/launcher/projectenv"
 	"github.com/vkuptcov/agents-safe-environment/internal/testutil/clitest"
 )
 
@@ -127,9 +128,11 @@ func codexDependencies(launcher cli.Launcher) cli.Dependencies {
 		Discover: func(context.Context, string) (gitproject.Project, error) { return gitproject.Project{}, nil },
 		ResolveConfig: func(gitproject.Project, string, launchplan.Overrides) (cli.ResolvedConfig, error) {
 			return cli.ResolvedConfig{
-				Plan:           launchplan.Plan{},
-				Image:          "image",
-				CodexArguments: []string{"--sandbox", "danger-full-access", "--model", "gpt-5"},
+				Plan:  launchplan.Plan{},
+				Image: "image",
+				ProjectConfig: projectenv.ProjectConfig{Codex: projectenv.CodexConfig{
+					Arguments: []string{"--sandbox", "danger-full-access", "--model", "gpt-5"},
+				}},
 			}, nil
 		},
 		NewLauncher: func(string) (cli.Launcher, error) { return launcher, nil },

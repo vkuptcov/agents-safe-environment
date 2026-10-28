@@ -266,7 +266,6 @@ func (attempt *launchAttempt) validateRunningFingerprint(inspection dockercli.Co
 			containerName: attempt.containerName,
 			containerID:   inspection.ID,
 			requested:     attempt.hostMCP.ollama,
-			recorded:      recordedOllama(inspection),
 			persistent:    !inspection.State.Running && !inspection.HostConfig.AutoRemove,
 		}
 	}
@@ -289,33 +288,23 @@ func (attempt *launchAttempt) fingerprintMismatch(inspection dockercli.Container
 // ollamaMismatch reports whether this launch requests an Ollama forward the container does not provide. Reuse
 // is asymmetric: a container with a forward serves a launch that requests none, but never the reverse.
 func (attempt *launchAttempt) ollamaMismatch(inspection dockercli.ContainerInspection) bool {
-	return attempt.hostMCP.ollama != "" && recordedOllama(inspection) != attempt.hostMCP.ollama
+	return attempt.hostMCP.ollama != "" && forwardedOllama(inspection) != attempt.hostMCP.ollama
 }
 
-// forwardedOllama returns the Ollama address the container actually forwards, or empty when it forwards none.
-// Reuse banners follow it rather than the launch's request, so they never claim or hide a forward.
+// forwardedOllama returns the Ollama address the container actually forwards, or empty when it forwards none,
+// including a container created before the label existed. Reuse banners follow it rather than the launch's
+// request, so they never claim or hide a forward.
 func forwardedOllama(inspection dockercli.ContainerInspection) string {
-	if recorded := recordedOllama(inspection); recorded != hostmcp.AbsentLabel {
+	if recorded := inspection.Config.Labels[ollamaLabel]; recorded != hostmcp.AbsentLabel {
 		return recorded
 	}
 	return ""
-}
-
-// recordedOllama returns the container's recorded Ollama address; a container created before the label
-// existed provides no forward.
-func recordedOllama(inspection dockercli.ContainerInspection) string {
-	recorded := inspection.Config.Labels[ollamaLabel]
-	if recorded == "" {
-		return hostmcp.AbsentLabel
-	}
-	return recorded
 }
 
 type ollamaMismatchError struct {
 	containerName string
 	containerID   string
 	requested     string
-	recorded      string
 	// persistent marks a stopped container Docker will not remove; restarting it never adds the forward.
 	persistent bool
 }
@@ -324,18 +313,18 @@ func (err *ollamaMismatchError) Error() string {
 	if err.persistent {
 		return fmt.Sprintf(
 			"stopped persistent session container %q (ID %q) lacks the host Ollama forward %s this launch "+
-				"requests (it records %q) and restarting it never adds one; `docker rm %s` discards it so this "+
+				"requests, and restarting it never adds one; `docker rm %s` discards it so this "+
 				"launch creates a new one, and [ollama] mode = \"on\" in .agents-safe/common.toml makes every "+
 				"later session carry the forward; --force-exec executes without it",
-			err.containerName, err.containerID, err.requested, err.recorded, err.containerName,
+			err.containerName, err.containerID, err.requested, err.containerName,
 		)
 	}
 	return fmt.Sprintf(
-		"managed session container %q (ID %q) lacks the host Ollama forward %s this launch requests "+
-			"(it records %q); finish the active session before retrying, set [ollama] mode = \"on\" in "+
+		"managed session container %q (ID %q) lacks the host Ollama forward %s this launch requests; "+
+			"finish the active session before retrying, set [ollama] mode = \"on\" in "+
 			".agents-safe/common.toml so every product creates the session with it, or pass --force-exec "+
 			"to execute without it",
-		err.containerName, err.containerID, err.requested, err.recorded,
+		err.containerName, err.containerID, err.requested,
 	)
 }
 
