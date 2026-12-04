@@ -27,8 +27,8 @@ func TestConfigBuildsConfiguredClineCommand(t *testing.T) {
 	if !reflect.DeepEqual(recording.Command, want) {
 		t.Fatalf("command = %#v, want %#v", recording.Command, want)
 	}
-	if !recording.Options.ForceExec || recording.Options.OllamaURL != projectenv.DefaultOllamaURL {
-		t.Fatalf("options = %#v, want ForceExec and the default Ollama request", recording.Options)
+	if !recording.Options.ForceExec {
+		t.Fatalf("options = %#v, want ForceExec", recording.Options)
 	}
 }
 

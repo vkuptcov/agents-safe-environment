@@ -297,7 +297,7 @@ docker_storage = "project"
 	if withoutFlags.Resolution.Plan.DockerStorage.Mode != projectenv.DockerStorageProject {
 		t.Fatal("TOML storage ignored")
 	}
-	if withoutFlags.Config.Common.Image != "configured:image" || !withoutFlags.Options.NoHostMCP ||
+	if withoutFlags.Config.Common.Image != "configured:image" || !withoutFlags.Options.NoHostPorts ||
 		!withoutFlags.Options.UseHostPythonVenv || !withoutFlags.Options.KeepContainer || withoutFlags.Options.ImageOverride {
 		t.Fatalf("file resolution = %#v", withoutFlags)
 	}
@@ -312,7 +312,7 @@ docker_storage = "project"
 	if withFlags.Resolution.Plan.DockerStorage.Mode != projectenv.DockerStorageShared {
 		t.Fatal("CLI storage ignored")
 	}
-	if withFlags.Config.Common.Image != "flag:image" || withFlags.Options.NoHostMCP || withFlags.Options.UseHostPythonVenv ||
+	if withFlags.Config.Common.Image != "flag:image" || withFlags.Options.NoHostPorts || withFlags.Options.UseHostPythonVenv ||
 		withFlags.Options.KeepContainer || !withFlags.Options.ImageOverride {
 		t.Fatalf("explicit resolution = %#v", withFlags)
 	}

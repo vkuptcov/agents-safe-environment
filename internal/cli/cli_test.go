@@ -84,7 +84,7 @@ func TestRunResolvesExplicitFlagsBeforeLaunch(t *testing.T) {
 	if !reflect.DeepEqual(launcher.Command, []string{"configured", "cmd"}) {
 		t.Fatalf("command = %#v", launcher.Command)
 	}
-	if launcher.Image != "resolved:image" || !launcher.Options.NoHostMCP || !launcher.Options.ForceExec {
+	if launcher.Image != "resolved:image" || !launcher.Options.NoHostPorts || !launcher.Options.ForceExec {
 		t.Fatalf("launch = image %q, options %#v", launcher.Image, launcher.Options)
 	}
 }
@@ -276,7 +276,7 @@ func testResolvedConfig() cli.ResolvedConfig {
 	return cli.ResolvedConfig{
 		Plan:          launchplan.Plan{ProjectRoot: "/project", WorkingDir: "/project"},
 		Image:         "resolved:image",
-		Options:       launchplan.Options{NoHostMCP: true},
+		Options:       launchplan.Options{NoHostPorts: true},
 		ProjectConfig: projectenv.ProjectConfig{Codex: projectenv.CodexConfig{Arguments: []string{"configured"}}},
 		DefaultRoles: []projectenv.MountRole{
 			projectenv.RoleCodexHome, projectenv.RoleClaudeHome, projectenv.RoleClineState,
@@ -317,44 +317,5 @@ func TestRunOrdersSyntheticClineHomeWarningWithDegradations(t *testing.T) {
 	personal := strings.Index(got, "personal skills")
 	if cline < 0 || personal < 0 || cline > personal {
 		t.Fatalf("warnings = %q, want cline_state before personal_skills", got)
-	}
-}
-
-func TestRunOllamaEnabledFlag(t *testing.T) {
-	t.Parallel()
-	const url = "http://127.0.0.1:11434"
-	tests := []struct {
-		name    string
-		product projectenv.Product
-		args    []string
-		want    string
-	}{
-		{name: "cline default", product: projectenv.ProductCline, args: []string{"cmd"}, want: url},
-		{name: "codex default", product: projectenv.ProductCodex, args: []string{"cmd"}},
-		{name: "codex flag", product: projectenv.ProductCodex, args: []string{"--ollama-enabled", "cmd"}, want: url},
-		{name: "cline flag off", product: projectenv.ProductCline, args: []string{"--ollama-enabled=false", "cmd"}},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			launcher := &clitest.RecordingLauncher{}
-			config := testConfig()
-			config.Product = test.product
-			deps := dependenciesFor(launcher)
-			deps.ResolveConfig = func(gitproject.Project, string, launchplan.Overrides) (cli.ResolvedConfig, error) {
-				resolved := testResolvedConfig()
-				resolved.ProjectConfig = projectenv.ProjectConfig{
-					Cline:  projectenv.ClineConfig{OllamaEnabled: true},
-					Ollama: projectenv.OllamaConfig{Mode: projectenv.OllamaModeAuto, URL: url},
-				}
-				return resolved, nil
-			}
-			if exit := cli.Run(context.Background(), config, test.args, new(bytes.Buffer), new(bytes.Buffer), deps); exit != 0 {
-				t.Fatalf("Run() = %d", exit)
-			}
-			if launcher.Options.OllamaURL != test.want {
-				t.Fatalf("OllamaURL = %q, want %q", launcher.Options.OllamaURL, test.want)
-			}
-		})
 	}
 }

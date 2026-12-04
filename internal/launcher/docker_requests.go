@@ -77,11 +77,9 @@ func (docker *DockerLauncher) buildCreateRequest(
 			{Key: claudeConfigLabel, Value: mountRoleLabel(plan, projectenv.RoleClaudeConfig)},
 			{Key: clineHomeLabel, Value: mountRoleLabel(plan, projectenv.RoleClineState)},
 			{Key: personalSkillsLabel, Value: mountRoleLabel(plan, projectenv.RolePersonalSkills)},
-			// The full relay set (MCP plus Ollama) is recorded so reuse and restart rebuild exactly the relay
-			// this container was created with, whatever the reusing launch requests.
+			// The merged relay set is recorded so reuse and restart rebuild exactly the relay this container was
+			// created with, whatever the reusing launch resolves.
 			{Key: hostMCPLabel, Value: forwarding.set.Label()},
-			// Compared asymmetrically on reuse; it is deliberately not a fingerprint input.
-			{Key: ollamaLabel, Value: forwarding.ollamaLabel()},
 			{Key: goBuildCacheLabel, Value: dependencyCacheLabel(plan, projectenv.DependencyCacheGoBuild)},
 			{Key: goModulesCacheLabel, Value: dependencyCacheLabel(plan, projectenv.DependencyCacheGoModules)},
 			{Key: uvCacheLabel, Value: dependencyCacheLabel(plan, projectenv.DependencyCacheUV)},

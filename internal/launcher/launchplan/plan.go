@@ -22,15 +22,19 @@ type Options struct {
 	// ImageOverride records explicit --image intent. Its value is independent of the selected image:
 	// supplying the default reference still deliberately bypasses project-environment discovery.
 	ImageOverride bool
-	// NoHostMCP skips host MCP discovery entirely: no config.toml read, no forwarders, no mount, and
-	// no relay. It selects creation-time state and so cannot narrow a session that already forwards.
-	NoHostMCP bool
+	// NoHostPorts disables every host forward: no product MCP configuration read, no port endpoint, no
+	// forwarders, no mount, and no relay. It selects creation-time state and so cannot narrow a session
+	// that already forwards.
+	NoHostPorts bool
+	// HostPorts are the host loopback ports resolved from configuration; each becomes a relay endpoint. The
+	// zero value forwards no port.
+	HostPorts []projectenv.HostPort
+	// HostPortsBuiltin reports that HostPorts is the built-in default rather than a [host_ports] section. The
+	// launcher then drops the port instead of failing when it cannot be forwarded.
+	HostPortsBuiltin bool
 	// UseHostPythonVenv exposes project-local host Python virtual environments instead of masking them.
 	// It selects creation-time state and must match for active-container reuse.
 	UseHostPythonVenv bool
-	// OllamaURL is the configured host Ollama URL this launch requests to forward; empty requests nothing.
-	// Unlike the fields above it is not a fingerprint input: reuse compares it with the container's own record.
-	OllamaURL string
 	// KeepContainer creates the session container without Docker's automatic removal, so it persists
 	// after idle shutdown and a later launch restarts it. It selects creation-time behavior only:
 	// whether an existing container persists is read from its own Docker state, not from this option.

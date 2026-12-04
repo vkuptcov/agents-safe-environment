@@ -86,6 +86,7 @@ func ResolveProjectConfig(
 	if overrides.KeepContainerOverride {
 		config.Common.KeepContainer = overrides.KeepContainer
 	}
+	hostPorts, hostPortsBuiltin := projectenv.ResolveHostPorts(config)
 	resolution, err := launchplan.ResolveWithHostHome(project, defaults, config, host.HomeDir)
 	if err != nil {
 		return ResolvedProjectConfig{}, err
@@ -96,7 +97,9 @@ func ResolveProjectConfig(
 		Resolution: resolution,
 		Options: launchplan.Options{
 			ImageOverride:     overrides.ImageOverride,
-			NoHostMCP:         config.Common.NoHostPorts,
+			NoHostPorts:       config.Common.NoHostPorts,
+			HostPorts:         hostPorts,
+			HostPortsBuiltin:  hostPortsBuiltin,
 			UseHostPythonVenv: config.Common.UseHostPythonVenv,
 			KeepContainer:     config.Common.KeepContainer,
 		},

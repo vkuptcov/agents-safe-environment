@@ -282,3 +282,16 @@ func TestCreateRequestCarriesKeepContainer(t *testing.T) {
 		t.Fatal("KeepContainer = true, want default auto-removal")
 	}
 }
+
+func TestCreateRequestRecordsAbsentClineLabel(t *testing.T) {
+	t.Parallel()
+	request, err := hostLauncher(1000, 1001, "/home/developer", "").buildCreateRequest(
+		testPlan(), "image", "agents-safe-aba8b4ca4ff345d5d0443c0c", hostMCPPlan{}, "fingerprint", false,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !containsKeyValue(request.Labels, clineHomeLabel+"="+mountAbsent) {
+		t.Fatalf("labels = %#v", request.Labels)
+	}
+}

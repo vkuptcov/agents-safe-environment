@@ -13,6 +13,7 @@ import (
 
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher/dockercli"
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher/launchplan"
+	"github.com/vkuptcov/agents-safe-environment/internal/launcher/projectenv"
 	"github.com/vkuptcov/agents-safe-environment/internal/terminal"
 )
 
@@ -59,10 +60,12 @@ type launchAttempt struct {
 	imageOverride bool
 	containerName string
 	projectKey    string
-	// noHostMCP skips product MCP discovery for this launch. It does not affect the Ollama forward.
-	noHostMCP bool
-	// ollamaURL is the configured host Ollama URL this launch requests; empty requests nothing.
-	ollamaURL string
+	// noHostPorts disables every host forward for this launch, discovered MCP endpoints included.
+	noHostPorts bool
+	// hostPorts are the configured host loopback ports; hostPortsBuiltin marks the built-in default, which is
+	// best-effort rather than a requirement.
+	hostPorts        []projectenv.HostPort
+	hostPortsBuiltin bool
 	// forceExec permits reuse when only the immutable creation fingerprint differs. Whether a given
 	// running container is being force-adopted is derived from its inspection, so no per-inspection
 	// state is retained across the polled fingerprint predicate.
@@ -140,17 +143,18 @@ func (docker *DockerLauncher) Launch(
 		return errors.New("container image is required")
 	}
 	attempt := &launchAttempt{
-		docker:        docker,
-		cli:           dockercli.New(docker.DockerBinary, docker.CommandRunner),
-		plan:          plan,
-		image:         image,
-		imageOverride: options.ImageOverride,
-		containerName: ProjectContainerName(docker.HostUID, plan.ProjectRoot),
-		projectKey:    ProjectKey(docker.HostUID, plan.ProjectRoot),
-		noHostMCP:     options.NoHostMCP,
-		ollamaURL:     options.OllamaURL,
-		forceExec:     options.ForceExec,
-		keepContainer: options.KeepContainer,
+		docker:           docker,
+		cli:              dockercli.New(docker.DockerBinary, docker.CommandRunner),
+		plan:             plan,
+		image:            image,
+		imageOverride:    options.ImageOverride,
+		containerName:    ProjectContainerName(docker.HostUID, plan.ProjectRoot),
+		projectKey:       ProjectKey(docker.HostUID, plan.ProjectRoot),
+		noHostPorts:      options.NoHostPorts,
+		hostPorts:        options.HostPorts,
+		hostPortsBuiltin: options.HostPortsBuiltin,
+		forceExec:        options.ForceExec,
+		keepContainer:    options.KeepContainer,
 	}
 	// Discovery runs during preflight, before a container is created or reused, and its channel must
 	// exist before either container because it is a bind mount.
@@ -158,7 +162,7 @@ func (docker *DockerLauncher) Launch(
 		return err
 	}
 	fingerprint, err := creationFingerprint(
-		plan, image, options.ImageOverride, options.NoHostMCP, options.UseHostPythonVenv, attempt.hostMCP.mcp,
+		plan, image, options.ImageOverride, options.NoHostPorts, options.UseHostPythonVenv, attempt.hostMCP.set,
 	)
 	if err != nil {
 		return err

@@ -10,6 +10,7 @@ import (
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher/dockercli"
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher/hostmcp"
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher/launchplan"
+	"github.com/vkuptcov/agents-safe-environment/internal/launcher/projectenv"
 )
 
 func TestReuseHostMCPSkipsReconciliationForForcedFingerprintMismatch(t *testing.T) {
@@ -230,10 +231,10 @@ func TestPlanHostMCPWithNoHostMCPPerformsNoConfigRead(t *testing.T) {
 	t.Parallel()
 	codexHome := writeCodexHome(t, "this is not valid TOML [[[")
 	attempt := &launchAttempt{
-		docker:     hostLauncher(1000, 1000, "/home/developer", ""),
-		plan:       testPlanWithHostMCP(codexHome),
-		projectKey: "key",
-		noHostMCP:  true,
+		docker:      hostLauncher(1000, 1000, "/home/developer", ""),
+		plan:        testPlanWithHostMCP(codexHome),
+		projectKey:  "key",
+		noHostPorts: true,
 	}
 	if err := attempt.planHostMCP(); err != nil {
 		t.Fatalf("--no-host-mcp must skip discovery entirely, but got %v", err)
@@ -295,4 +296,31 @@ func writeCodexHome(t *testing.T, config string) string {
 		t.Fatalf("write config: %v", err)
 	}
 	return dir
+}
+
+func TestClineMCPSourceThroughAbsorbedBind(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	settings := filepath.Join(home, ".cline", "data", "settings")
+	if err := os.MkdirAll(settings, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(settings, "cline_mcp_settings.json"),
+		[]byte(`{"mcpServers":{"idea":{"url":"http://127.0.0.1:64342/stream"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// The cline_state role was absorbed into an explicit bind of the whole home directory.
+	plan := testPlanWithHostMCP(writeCodexHome(t, ""))
+	homeBind := launchplan.BindMount{Source: home, Target: "/home/developer"}
+	plan.Mounts = append(plan.Mounts, homeBind)
+	plan.Provenance = append(plan.Provenance, launchplan.MountProvenance{
+		Mount: homeBind, Roles: []projectenv.MountRole{projectenv.RoleAdditional, projectenv.RoleClineState},
+	})
+	attempt := &launchAttempt{docker: hostLauncher(1000, 1000, "/home/developer", ""), plan: plan, projectKey: "key"}
+	if err := attempt.planHostMCP(); err != nil {
+		t.Fatal(err)
+	}
+	if got := attempt.hostMCP.set.Label(); got != "127.0.0.1:64342" {
+		t.Fatalf("MCP set = %q, want the Cline endpoint read through the absorbed bind", got)
+	}
 }
