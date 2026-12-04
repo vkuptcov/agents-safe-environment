@@ -8,6 +8,7 @@ None.
 
 ## Review
 
+- [Host Port Forwarding](review/2026-12-04-host-port-forwarding-exec-plan.md)
 - [cline-safe with Host Ollama](review/2026-10-28-cline-safe-ollama-exec-plan.md)
 - [Host Access to Session Services](review/2026-09-25-session-service-access-exec-plan.md)
 - [Config-less Launch Cache Parity](review/2026-07-24-config-less-launch-cache-parity-exec-plan.md)

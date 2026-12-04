@@ -1,6 +1,6 @@
 # Host Port Forwarding Execution Plan
 
-Status: active
+Status: in review
 Created: 2026-12-04
 Design: [Host Port Forwarding](../../design-docs/host-port-forwarding.md)
 Scope:
@@ -78,7 +78,7 @@ Failure modes the design implies that are easy to miss. Each one has a test in t
 ### Task 1: hostmcp primitives
 
 Purpose: Give the launcher the port endpoint, a neutral collision message, and a channel pre-check.
-Status: to be done
+Status: done
 Done when: `go test ./internal/launcher/hostmcp/` passes with the new tests.
 
 Files: `internal/launcher/hostmcp/endpoint.go`, `channel.go`, new `ports_test.go`; existing tests that assert the
@@ -110,7 +110,7 @@ Tasks:
 ### Task 2: projectenv configuration
 
 Purpose: Parse, layer, validate, and resolve `[host_ports]` and the renamed switch.
-Status: to be done
+Status: done
 Done when: `go test ./internal/launcher/projectenv/ ./internal/launcher/` passes with the new tests.
 
 Files: `internal/launcher/projectenv/config.go`, new `host_ports_test.go`; `internal/launcher/project_config.go`
@@ -149,7 +149,7 @@ Tasks:
 ### Task 3: launcher switch-over
 
 Purpose: Forward the resolved ports through the relay and remove Ollama-specific launch and reuse behaviour.
-Status: to be done
+Status: done
 Done when: `go test ./internal/... ./cmd/...` passes and no launcher code reads an Ollama request.
 
 Files: `internal/launcher/launchplan/plan.go`, `internal/launcher/project_config.go`, `launcher.go`, `host_mcp.go`,
@@ -200,7 +200,7 @@ Tasks:
 ### Task 4: CLI surface and removal of the Ollama configuration
 
 Purpose: Rename the public switch and delete every remaining Ollama-specific name.
-Status: to be done
+Status: done
 Done when: `go test ./...` passes and the Done Criteria grep holds.
 
 Files: `internal/cli/cli.go`, `internal/launchcli/`, `internal/launcher/project_config.go`,
@@ -225,7 +225,7 @@ Tasks:
 ### Task 5: remaining review findings
 
 Purpose: Close F-006, F-009, and F-010 of the implementation review.
-Status: to be done
+Status: done
 Done when: the three findings have a fix and a response in the review report.
 
 Tasks:
@@ -241,7 +241,7 @@ Tasks:
 ### Task 6: documentation
 
 Purpose: Make every current document describe the implemented contract.
-Status: to be done
+Status: done
 Done when: `make check-docs` passes and no current doc mentions `[ollama]`, `ollama_enabled`, `--ollama-enabled`,
 `agents-safe.ollama`, or `--no-host-mcp` as current behaviour.
 
@@ -262,7 +262,7 @@ Tasks:
 ### Task 7: smoke tests and gates
 
 Purpose: Prove the whole change against the repository gates.
-Status: to be done
+Status: done
 Done when: every Validation Gate below has a recorded result.
 
 Tasks:
@@ -274,7 +274,7 @@ Tasks:
 ### Task 8: review and fixes
 
 Purpose: Review the finished branch and fix what the review finds.
-Status: to be done
+Status: done
 Done when: the implementation review report has no open P1 or P2 finding.
 
 Tasks:
@@ -314,3 +314,21 @@ Tasks:
 ## Progress Notes
 
 - 2026-12-04: plan created after the design was approved and reviewed by Codex.
+- 2026-12-04: Tasks 1 to 7 implemented, one commit each (`f96c37f`, `6bbc212`, `fbe8398`, `9d520b9`, `ef52f68`,
+  `cc7abfa`, `2ed5055`).
+- 2026-12-04: Task 8. Reviewed by Claude Code and by Codex (`gpt-6-astra`); the report is
+  `docs/reviews/feature-review/2026-12-04-host-port-forwarding-implementation-review.md`. Five findings fixed in
+  `b01f222` and `d3b3c8a`; two rejected with a documented boundary. The report has no open P1 or P2 finding.
+- 2026-12-04: Validation Gates on the final tree:
+  - `gofmt -l cmd internal tests`: no output.
+  - `go vet ./...`: exit 0.
+  - `make lint`: `0 issues.`
+  - `make test`: exit 0.
+  - `make check-docs`: pass.
+  - `go -C tests/smoke vet ./...`: exit 0.
+  - `bash -n container/cline-safe-update`: exit 0.
+  - `grep -rni "ollama" --include=*.go cmd internal`: non-test code has only `BuiltinHostPortName`.
+  - `make test-smoke-go`: not run. Environment blocker: this host has no `sysbox-runc` runtime. The rewritten
+    smoke tests compile but were never executed; run them on a Sysbox host before the merge.
+- 2026-12-04: Open for the owner: the design narrows the invariant "the built-in port never makes a launch fail"
+  to the two cases of section 5 (review finding F-001).
