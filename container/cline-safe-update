@@ -21,7 +21,8 @@ esac
 package="@cline/cli-linux-$arch"
 
 work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT INT TERM
+staged=""
+trap 'rm -rf "$work"; [ -z "$staged" ] || rm -f "$staged"' EXIT INT TERM
 export HOME="$work/home"
 mkdir -p "$HOME"
 
@@ -53,8 +54,10 @@ fi
 
 tar -xzf "$work/platform.tgz" -C "$work" package/bin/cline
 mkdir -p "$installation_root/bin"
-staged="$installation_root/bin/.cline.new"
+# The staging name is unique, so two updates running at once never validate or publish each other's file.
+staged="$(mktemp "$installation_root/bin/.cline.new.XXXXXX")"
 install -m 0755 "$work/package/bin/cline" "$staged"
 "$staged" --version >/dev/null
 mv -f "$staged" "$installation_root/bin/cline"
+staged=""
 echo "Installed Cline $version"

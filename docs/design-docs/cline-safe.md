@@ -196,6 +196,9 @@ created by an older launcher becomes incompatible once, through the normal misma
 - Cline's `--worktree` creates worktrees under `~/.cline/worktrees/`, outside the mounted project; it is not handled.
 - Cline's hub daemon and `--zen` background sessions are not session-lifetime leases.
 - Host `CLINE_DIR` is not honored.
+- The hub discovery path is not reserved. A configured bind mount that covers
+  `<home>/.local/state/agents-safe/cline-hub` makes the hub files host-backed and shared by every session with that
+  mount. Such a mount is the developer's decision.
 
 ## Test Plan
 

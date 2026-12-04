@@ -212,6 +212,11 @@ The built-in port, used when neither file has a `[host_ports]` section:
 Both decisions are made while the set is resolved, before the fingerprint is computed. A launch from a terminal
 without a channel therefore creates and joins sessions that forward nothing.
 
+The no-channel decision checks what can be checked without creating anything: `XDG_RUNTIME_DIR` and the socket
+path length. A failure after that check is a launch error, as for any forwarded endpoint: an I/O error while the
+channel directory is created, or a relay sidecar that does not start. An empty `[host_ports]` section or
+`--no-host-ports` turns the built-in port off.
+
 An omitted `host_mcp_channel` mount role disables ports together with MCP servers, with the existing warning.
 
 ## Invariants
@@ -221,7 +226,9 @@ An omitted `host_mcp_channel` mount role disables ports together with MCP server
 - The forwarded set of a session does not change after the container is created.
 - A launch that creates a session, or joins one with a matching fingerprint, prints its non-empty forwarded set
   before the command starts.
-- The built-in port never makes a launch fail.
+- The built-in port never makes a launch fail for the two reasons of
+  [section 5](#5-explicit-requests-and-the-built-in-default): a host without a usable channel directory, and a
+  listener collision with an MCP endpoint.
 
 ## Boundaries and Non-Goals
 

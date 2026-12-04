@@ -159,12 +159,15 @@ untouched when its cache identity changes.
 
 `TestSysboxHostMCPForwardsLoopbackServer` and `TestSysboxHostMCPNoHostPortsMakesSentinelUnreachable` prove the relay
 path for a discovered MCP server and that `--no-host-ports` forwards nothing. The host-port tests prove the neutral
-`[host_ports]` forward: `TestSysboxClineStateHubAndHostPort` shows a stub host server answering inside the container at
-both `127.0.0.1` and `localhost` and records the Cline state and hub isolation; `TestSysboxClineJoinsSessionsOfEveryLauncher`
-shows `codex-safe`, `cline-safe`, and `agents-safe` joining each other's sessions in either order with the same
-container ID; `TestSysboxHostPortsNoHostPortsMakesConfiguredPortUnreachable` shows the switch also silences a configured
-port; `TestSysboxHostPortsBuiltinOllamaPort` shows the built-in `ollama = 11434` default and skips when the host
-already uses port 11434 or has no `XDG_RUNTIME_DIR`.
+`[host_ports]` forward:
+
+- `TestSysboxClineStateHubAndHostPort`: a stub host server answers inside the container at both `127.0.0.1` and
+  `localhost`; the test also records the Cline state and hub isolation.
+- `TestSysboxClineSharesSessionsWithOtherLaunchers`: `codex-safe`, `cline-safe`, and `agents-safe` enter each
+  other's sessions in either order with the same container ID.
+- `TestSysboxHostPortsNoHostPortsMakesConfiguredPortUnreachable`: the switch also silences a configured port.
+- `TestSysboxHostPortsBuiltinOllamaPort`: the built-in `ollama = 11434` default works. The test skips when the host
+  already uses port 11434 or has no `XDG_RUNTIME_DIR`.
 
 Every other scenario is not about forwarding. The shared fixture therefore writes an explicit empty `[host_ports]`
 section into the tracked `.agents-safe/common.toml` of each checkout, which cancels the built-in port and keeps those

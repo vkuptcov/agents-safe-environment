@@ -64,7 +64,8 @@ After:
 ```text
 cd /home/alex/sources/app-feature
 codex-safe
-Forwarding host endpoints: idea -> 127.0.0.1:64342
+Forwarding host endpoints: codex:idea -> 127.0.0.1:64342
+Forwarding host endpoints: host_ports:ollama -> localhost:11434
 
 openaiDeveloperDocs  works, unchanged.
 idea                 works: the container's 127.0.0.1:64342 reaches the IDE on the host.
@@ -626,8 +627,9 @@ Reuse uses the labels differently, and the distinction matters:
 - `agents-safe.launch-config` is compared. Its canonical input includes `no_host_ports` and the sorted `host:port`
   endpoint list defined by [Project Launcher Configuration](project-launcher-configuration.md#4-parameter-classes-and-active-containers).
 - `agents-safe.host-mcp` carries the full sorted relay list (MCP endpoints plus the `[host_ports]` entries), or the
-  literal `absent`. It is not a reuse predicate, but reuse and restart always rebuild a dead or removed sidecar from
-  this record, never from the reusing launch's resolution.
+  literal `absent`. It is not an independent reuse predicate. A matching reuse rebuilds a dead or removed sidecar
+  from the launch's own set, which equals this record. A forced restart of a stopped session with a fingerprint
+  mismatch rebuilds it from this record. A forced join of a running session with a mismatch leaves the relay alone.
 - `agents-safe.host-mcp-channel` is read, never compared. It carries the absolute generation directory of the running
   container. A reusing launcher has already created its own candidate directory, which necessarily differs; it adopts
   the label's directory and removes its candidate.
@@ -666,7 +668,7 @@ Because it widens the security boundary, a non-empty set is always printed befor
 place the launcher prints an image override:
 
 ```text
-Forwarding host endpoints: idea -> 127.0.0.1:64342
+Forwarding host endpoints: codex:idea -> 127.0.0.1:64342
 ```
 
 Each line names the configured server or host port and its endpoint. Two names sharing an endpoint are listed on one

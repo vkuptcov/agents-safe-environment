@@ -3,6 +3,7 @@ package smoke_test
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -76,11 +77,12 @@ func TestSysboxClineStateHubAndHostPort(t *testing.T) {
 	requireHostOwnership(t, clineHome)
 }
 
-// TestSysboxClineJoinsSessionsOfEveryLauncher proves the one-set contract: any product launcher joins a
-// session created by any other, in either order, with no per-product configuration. A session created by
-// codex-safe or cline-safe is kept, so the next launch restarts that same container; one created by agents-safe
-// is held live, so the next launch joins it while it runs.
-func TestSysboxClineJoinsSessionsOfEveryLauncher(t *testing.T) {
+// TestSysboxClineSharesSessionsWithOtherLaunchers proves the one-set contract for cline-safe, codex-safe, and
+// agents-safe: each enters a session another one created, in either order, with no per-product configuration.
+// A session created by codex-safe or cline-safe is kept, so the next launch restarts that same container; one
+// created by agents-safe is held live, so the next launch joins it while it runs. Every command must exit
+// cleanly and print output, so a launch that fails before it executes cannot pass.
+func TestSysboxClineSharesSessionsWithOtherLaunchers(t *testing.T) {
 	if os.Getenv(goSmokeEnv) != "1" {
 		t.Skipf("set %s=1 to run the real Sysbox Cline test", goSmokeEnv)
 	}
@@ -102,24 +104,30 @@ func TestSysboxClineJoinsSessionsOfEveryLauncher(t *testing.T) {
 
 			var creatorID string
 			var release func()
-			if testCase.creator == "agents-safe" {
+			live := testCase.creator == "agents-safe"
+			if live {
 				marker := filepath.Join(fixture.project.worktree, "creator.release")
 				hold := fixture.launcher.start(fixture.project.worktree, "bash", "-c", waitScript, "bash", marker)
 				fixture.docker.waitForContainer()
 				creatorID = fixture.docker.inspectContainer().ID
 				release = func() { fixture.release(marker, hold, "agents-safe creator hold") }
 			} else {
-				// doctor may report missing credentials and exit nonzero; the session exists either way.
 				created := fixture.launcher.startBinaryWithFlags(fixture.launcher.binaryNamed(testCase.creator),
-					fixture.project.worktree, true, []string{"--keep-container"}, true, nil, creatorCommand(testCase.creator)...)
-				created.waitDone(t, testCase.creator+" creator")
+					fixture.project.worktree, true, []string{"--keep-container"}, true, nil, launcherCommand(testCase.creator)...)
+				created.requireExit(t, testCase.creator+" creator")
 				creatorID = fixture.docker.waitForContainerStop().ID
 				release = func() {}
 			}
 
 			joined := fixture.launcher.startBinary(fixture.launcher.binaryNamed(testCase.joiner),
-				fixture.project.worktree, true, nil, creatorCommand(testCase.joiner)...)
-			joined.waitDone(t, testCase.joiner+" joiner")
+				fixture.project.worktree, true, nil, launcherCommand(testCase.joiner)...)
+			joined.requireExit(t, testCase.joiner+" joiner")
+			require.NotEmpty(t, strings.TrimSpace(joined.stdout.String()),
+				"%s must run its command in the shared session\n%s", testCase.joiner, joined.diagnostics())
+			if !live {
+				require.Contains(t, joined.stderr.String(), "restarting persistent session container",
+					"%s must restart the kept session\n%s", testCase.joiner, joined.diagnostics())
+			}
 			inspection := fixture.docker.inspectContainer()
 			require.Equal(t, creatorID, inspection.ID,
 				"%s must join the container %s created, not replace it\n%s", testCase.joiner, testCase.creator, joined.diagnostics())
@@ -142,14 +150,13 @@ func (launcher *launcherHarness) binaryNamed(name string) string {
 	}
 }
 
-// creatorCommand is a short command each launcher accepts after the separator.
-func creatorCommand(name string) []string {
+// launcherCommand is a short command each launcher accepts after the separator. It needs no credentials,
+// exits zero, and prints one line.
+func launcherCommand(name string) []string {
 	switch name {
-	case "codex-safe":
-		return []string{"doctor"}
-	case "cline-safe":
+	case "codex-safe", "cline-safe":
 		return []string{"--version"}
 	default:
-		return []string{"bash", "-c", "true"}
+		return []string{"bash", "-c", "echo joined"}
 	}
 }
