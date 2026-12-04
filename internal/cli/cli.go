@@ -76,8 +76,8 @@ func Run(ctx context.Context, cfg Config, args []string, stdout, stderr io.Write
 	flags.SetInterspersed(false)
 	projectPath := flags.String("project", ".", "Git project path")
 	image := flags.String("image", cfg.DefaultImage, "container image")
-	noHostMCP := flags.Bool("no-host-mcp", false,
-		"disable host MCP forwarding: no product config read, no forwarders, no relay, no mount")
+	noHostPorts := flags.Bool("no-host-ports", false,
+		"disable host forwarding: no product config read, no ports, no relay, no mount")
 	useHostPythonVenv := flags.Bool("use-host-python-venv", false,
 		"use project-local host Python virtual environments instead of masking them")
 	keepContainer := flags.Bool("keep-container", false,
@@ -116,8 +116,8 @@ func Run(ctx context.Context, cfg Config, args []string, stdout, stderr io.Write
 		DockerStorageOverride:     flags.Changed("docker-storage"),
 		Image:                     *image,
 		ImageOverride:             flags.Changed("image"),
-		NoHostMCP:                 *noHostMCP,
-		NoHostMCPOverride:         flags.Changed("no-host-mcp"),
+		NoHostPorts:               *noHostPorts,
+		NoHostPortsOverride:       flags.Changed("no-host-ports"),
 		UseHostPythonVenv:         *useHostPythonVenv,
 		UseHostPythonVenvOverride: flags.Changed("use-host-python-venv"),
 		KeepContainer:             *keepContainer,

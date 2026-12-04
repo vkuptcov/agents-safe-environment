@@ -74,8 +74,8 @@ func ResolveProjectConfig(
 	if overrides.ImageOverride {
 		config.Common.Image = overrides.Image
 	}
-	if overrides.NoHostMCPOverride {
-		config.Common.NoHostPorts = overrides.NoHostMCP
+	if overrides.NoHostPortsOverride {
+		config.Common.NoHostPorts = overrides.NoHostPorts
 	}
 	if overrides.UseHostPythonVenvOverride {
 		config.Common.UseHostPythonVenv = overrides.UseHostPythonVenv
@@ -206,9 +206,6 @@ func DefaultProjectConfig(
 		},
 		Codex:  projectenv.CodexConfig{Arguments: append([]string(nil), codexDefaultSandboxArgs...)},
 		Claude: projectenv.ClaudeConfig{Arguments: append([]string(nil), claudeDefaultPermissionArgs...)},
-		// Cline is the product that drives a local model by default; every other product opts in.
-		Cline:  projectenv.ClineConfig{OllamaEnabled: true},
-		Ollama: projectenv.OllamaConfig{Mode: projectenv.OllamaModeAuto, URL: projectenv.DefaultOllamaURL},
 	}
 	if err := projectenv.Validate(config); err != nil {
 		return projectenv.ProjectConfig{}, fmt.Errorf("validate generated project configuration: %w", err)

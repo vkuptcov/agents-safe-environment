@@ -303,7 +303,7 @@ docker_storage = "project"
 	}
 
 	withFlags, err := ResolveProjectConfig(project, host, "default:image", launchplan.Overrides{
-		Image: "flag:image", ImageOverride: true, NoHostMCPOverride: true, UseHostPythonVenvOverride: true,
+		Image: "flag:image", ImageOverride: true, NoHostPortsOverride: true, UseHostPythonVenvOverride: true,
 		KeepContainerOverride: true, DockerStorage: "shared", DockerStorageOverride: true,
 	}, nil)
 	if err != nil {

@@ -118,8 +118,7 @@ func clineDependencies(productLauncher cli.Launcher) cli.Dependencies {
 				Plan:  launchplan.Plan{},
 				Image: "image",
 				ProjectConfig: projectenv.ProjectConfig{
-					Cline:  projectenv.ClineConfig{Arguments: []string{"--plan"}, OllamaEnabled: true},
-					Ollama: projectenv.OllamaConfig{Mode: projectenv.OllamaModeAuto, URL: projectenv.DefaultOllamaURL},
+					Cline: projectenv.ClineConfig{Arguments: []string{"--plan"}},
 				},
 			}, nil
 		},

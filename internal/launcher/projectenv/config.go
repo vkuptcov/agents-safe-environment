@@ -6,7 +6,6 @@ import (
 	"io"
 	"io/fs"
 	"maps"
-	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -45,7 +44,6 @@ type ProjectConfig struct {
 	Claude ClaudeConfig `toml:"claude"`
 	Cline  ClineConfig  `toml:"cline"`
 	Agents AgentsConfig `toml:"agents"`
-	Ollama OllamaConfig `toml:"ollama"`
 	// HostPorts maps a name to a host loopback port. A nil map means no layer had the section, so the built-in
 	// default applies; a non-nil map, empty or not, means a section was present.
 	HostPorts map[string]int `toml:"host_ports,omitempty"`
@@ -128,8 +126,7 @@ type DependencyCacheConfig struct {
 
 // ProductConfig contains command-time defaults for one product launcher section.
 type ProductConfig struct {
-	Arguments     []string `toml:"arguments"`
-	OllamaEnabled bool     `toml:"ollama_enabled"`
+	Arguments []string `toml:"arguments"`
 }
 
 // CodexConfig contains command-time defaults for codex-safe.
@@ -141,59 +138,17 @@ type ClaudeConfig = ProductConfig
 // ClineConfig contains command-time defaults for cline-safe.
 type ClineConfig = ProductConfig
 
-// AgentsConfig contains command-time defaults for agents-safe.
-type AgentsConfig struct {
-	OllamaEnabled bool `toml:"ollama_enabled"`
-}
+// AgentsConfig reserves a typed section for future agents-safe defaults.
+type AgentsConfig struct{}
 
-// OllamaMode selects which launches request the host Ollama forward.
-type OllamaMode string
-
-const (
-	// OllamaModeOn requests the forward for every launch.
-	OllamaModeOn OllamaMode = "on"
-	// OllamaModeOff never requests the forward.
-	OllamaModeOff OllamaMode = "off"
-	// OllamaModeAuto lets the launching product's ollama_enabled key decide.
-	OllamaModeAuto OllamaMode = "auto"
-)
-
-// DefaultOllamaURL is the address a default host Ollama listens on.
-const DefaultOllamaURL = "http://127.0.0.1:11434"
-
-// OllamaConfig is the portable [ollama] section: one host endpoint and the policy that requests it.
-type OllamaConfig struct {
-	Mode OllamaMode `toml:"mode"`
-	URL  string     `toml:"url"`
-}
-
-// Product names the launcher whose ollama_enabled key applies in auto mode.
+// Product names the launcher whose configured arguments apply.
 type Product string
 
 const (
 	ProductCodex  Product = "codex"
 	ProductClaude Product = "claude"
 	ProductCline  Product = "cline"
-	ProductAgents Product = "agents"
 )
-
-// ResolveOllamaRequest reports whether one launch of product requests the Ollama forward and, when it does, the
-// configured URL. An explicit CLI override wins, then an on/off mode, then the product's own key.
-func ResolveOllamaRequest(config ProjectConfig, product Product, override *bool) (string, bool) {
-	requested := config.Product(product).OllamaEnabled
-	switch {
-	case override != nil:
-		requested = *override
-	case config.Ollama.Mode == OllamaModeOn:
-		requested = true
-	case config.Ollama.Mode == OllamaModeOff:
-		requested = false
-	}
-	if !requested {
-		return "", false
-	}
-	return config.Ollama.URL, true
-}
 
 // HostPort is one resolved host loopback port and the name that says what it is for.
 type HostPort struct {
@@ -250,8 +205,6 @@ func (config ProjectConfig) Product(product Product) ProductConfig {
 		return config.Claude
 	case ProductCline:
 		return config.Cline
-	case ProductAgents:
-		return ProductConfig{OllamaEnabled: config.Agents.OllamaEnabled}
 	default:
 		return ProductConfig{}
 	}
@@ -272,7 +225,6 @@ type configOverlay struct {
 	Claude *productOverlay `toml:"claude"`
 	Cline  *productOverlay `toml:"cline"`
 	Agents *agentsOverlay  `toml:"agents"`
-	Ollama *ollamaOverlay  `toml:"ollama"`
 	// HostPorts presence is decided from TOML metadata, because an empty table may decode to a nil map.
 	HostPorts map[string]int `toml:"host_ports"`
 }
@@ -290,18 +242,10 @@ type commonOverlay struct {
 }
 
 type productOverlay struct {
-	Arguments     *[]string `toml:"arguments"`
-	OllamaEnabled *bool     `toml:"ollama_enabled"`
+	Arguments *[]string `toml:"arguments"`
 }
 
-type agentsOverlay struct {
-	OllamaEnabled *bool `toml:"ollama_enabled"`
-}
-
-type ollamaOverlay struct {
-	Mode *OllamaMode `toml:"mode"`
-	URL  *string     `toml:"url"`
-}
+type agentsOverlay struct{}
 
 // ConfigFileExists reports whether projectRoot carries a persisted local config.toml. It applies the same
 // presence test as LoadLayers, so callers can decide whether to seed config-less defaults (for example
@@ -495,9 +439,8 @@ func EncodeCommon(config ProjectConfig, writer io.Writer) error {
 		Claude ClaudeConfig         `toml:"claude"`
 		Cline  ClineConfig          `toml:"cline"`
 		Agents AgentsConfig         `toml:"agents"`
-		Ollama OllamaConfig         `toml:"ollama"`
 	}{
-		config.Common.PortableCommonConfig, config.Codex, config.Claude, config.Cline, config.Agents, config.Ollama,
+		config.Common.PortableCommonConfig, config.Codex, config.Claude, config.Cline, config.Agents,
 	}, writer)
 }
 
@@ -534,9 +477,6 @@ func Validate(config ProjectConfig) error {
 				return fmt.Errorf("%s.arguments[%d] is not a safe argv element", product, index)
 			}
 		}
-	}
-	if err := validateOllama(config.Ollama); err != nil {
-		return err
 	}
 	if err := validateHostPorts(config.HostPorts); err != nil {
 		return err
@@ -610,15 +550,6 @@ func applyOverlay(config *ProjectConfig, overlay configOverlay, hostPortsDefined
 	applyProductOverlay(&config.Codex, overlay.Codex)
 	applyProductOverlay(&config.Claude, overlay.Claude)
 	applyProductOverlay(&config.Cline, overlay.Cline)
-	if overlay.Agents != nil && overlay.Agents.OllamaEnabled != nil {
-		config.Agents.OllamaEnabled = *overlay.Agents.OllamaEnabled
-	}
-	if overlay.Ollama != nil && overlay.Ollama.Mode != nil {
-		config.Ollama.Mode = *overlay.Ollama.Mode
-	}
-	if overlay.Ollama != nil && overlay.Ollama.URL != nil {
-		config.Ollama.URL = *overlay.Ollama.URL
-	}
 }
 
 func applyProductOverlay(config *ProductConfig, overlay *productOverlay) {
@@ -628,35 +559,6 @@ func applyProductOverlay(config *ProductConfig, overlay *productOverlay) {
 	if overlay.Arguments != nil {
 		config.Arguments = append([]string(nil), (*overlay.Arguments)...)
 	}
-	if overlay.OllamaEnabled != nil {
-		config.OllamaEnabled = *overlay.OllamaEnabled
-	}
-}
-
-// validateOllama checks the [ollama] section. The URL's port is validated for every host, before the launcher
-// decides whether a loopback host needs forwarding, so a malformed non-loopback URL still fails preflight.
-func validateOllama(ollama OllamaConfig) error {
-	switch ollama.Mode {
-	case OllamaModeOn, OllamaModeOff, OllamaModeAuto:
-	default:
-		return fmt.Errorf("ollama.mode must be on, off, or auto; got %q", ollama.Mode)
-	}
-	parsed, err := url.Parse(ollama.URL)
-	if err != nil {
-		return fmt.Errorf("ollama.url is unparsable: %w", err)
-	}
-	if parsed.Scheme != "http" && parsed.Scheme != "https" {
-		return fmt.Errorf("ollama.url %q must use http or https", ollama.URL)
-	}
-	if parsed.Hostname() == "" {
-		return fmt.Errorf("ollama.url %q must name a host", ollama.URL)
-	}
-	if raw := parsed.Port(); raw != "" {
-		if port, err := strconv.Atoi(raw); err != nil || port < 1 || port > 65535 {
-			return fmt.Errorf("ollama.url %q has an invalid port", ollama.URL)
-		}
-	}
-	return nil
 }
 
 func cloneConfig(config ProjectConfig) ProjectConfig {

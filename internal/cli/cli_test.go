@@ -38,7 +38,7 @@ func TestRunResolvesExplicitFlagsBeforeLaunch(t *testing.T) {
 	var gotDefaultImage string
 	var gotHostHome string
 	exit := cli.Run(context.Background(), testConfig(),
-		[]string{"--project", "/project/nested", "--image", "override:image", "--no-host-mcp=false",
+		[]string{"--project", "/project/nested", "--image", "override:image", "--no-host-ports=false",
 			"--use-host-python-venv", "--keep-container", "--docker-storage=shared", "--force-exec", "cmd"},
 		new(bytes.Buffer), new(bytes.Buffer), cli.Dependencies{
 			Discover: func(_ context.Context, path string) (gitproject.Project, error) {
@@ -68,7 +68,7 @@ func TestRunResolvesExplicitFlagsBeforeLaunch(t *testing.T) {
 		t.Fatalf("Run() = %d", exit)
 	}
 	if want := (launchplan.Overrides{
-		Image: "override:image", ImageOverride: true, NoHostMCPOverride: true,
+		Image: "override:image", ImageOverride: true, NoHostPortsOverride: true,
 		UseHostPythonVenv: true, UseHostPythonVenvOverride: true,
 		KeepContainer: true, KeepContainerOverride: true,
 		DockerStorage: "shared", DockerStorageOverride: true,
@@ -317,5 +317,20 @@ func TestRunOrdersSyntheticClineHomeWarningWithDegradations(t *testing.T) {
 	personal := strings.Index(got, "personal skills")
 	if cline < 0 || personal < 0 || cline > personal {
 		t.Fatalf("warnings = %q, want cline_state before personal_skills", got)
+	}
+}
+
+func TestRunRejectsRemovedFlags(t *testing.T) {
+	t.Parallel()
+	for _, flag := range []string{"--no-host-mcp", "--ollama-enabled", "--ollama-enabled=false"} {
+		t.Run(flag, func(t *testing.T) {
+			t.Parallel()
+			stderr := new(bytes.Buffer)
+			exit := cli.Run(context.Background(), testConfig(), []string{flag, "cmd"}, new(bytes.Buffer), stderr,
+				clitest.PanicDependencies())
+			if exit != 2 || !strings.Contains(stderr.String(), "unknown flag") {
+				t.Fatalf("exit = %d, stderr = %q, want exit 2 with unknown flag", exit, stderr.String())
+			}
+		})
 	}
 }

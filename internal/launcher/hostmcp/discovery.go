@@ -109,15 +109,6 @@ func discoverCline(path string) (Set, error) {
 	})
 }
 
-// OllamaName is the banner and collision name of the forwarded host Ollama endpoint.
-const OllamaName = "ollama"
-
-// OllamaEndpoint selects the configured Ollama URL under the same loopback rules as MCP URLs. A non-loopback
-// host is not selected because it is already reachable through ordinary container egress.
-func OllamaEndpoint(rawURL string) (Endpoint, bool, error) {
-	return selectRemoteEndpoint("ollama.url", OllamaName, rawURL, nil)
-}
-
 type claudeConfigFile struct {
 	MCPServers map[string]claudeServerEntry          `json:"mcpServers"`
 	Projects   map[string]claudeProjectConfiguration `json:"projects"`

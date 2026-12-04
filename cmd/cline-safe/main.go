@@ -16,17 +16,14 @@ import (
 const defaultImage = "agents-safe-mvp:local"
 
 const usage = `Usage: cline-safe update
-       cline-safe [--project PATH] [--image REF] [--no-host-mcp] [--ollama-enabled[=BOOL]] [--use-host-python-venv] [--keep-container] [--docker-storage MODE] [--force-exec] [-- CLINE ARG...]
+       cline-safe [--project PATH] [--image REF] [--no-host-ports] [--use-host-python-venv] [--keep-container] [--docker-storage MODE] [--force-exec] [-- CLINE ARG...]
 
 Run the Cline CLI for the current Git project inside the shared ephemeral Sysbox container.
 Arguments after -- are forwarded to Cline; the launcher never runs another executable.
 
 The update command updates the Linux Cline installation shared by managed containers.
 
-  --no-host-mcp  Do not forward host MCP servers into the container. By default eligible loopback
-                 servers from Codex, Claude, and Cline host configuration use one confined relay.
-  --ollama-enabled[=BOOL] Request (or with =false, refuse) the host Ollama forward for this launch,
-                 overriding [ollama] mode. cline-safe requests it by default.
+  --no-host-ports  Disable host forwarding: no product config read, no ports, no relay, no mount.
   --use-host-python-venv Expose project-local host Python virtual environments instead of masking them.
   --docker-storage MODE  Nested Docker storage: branch (default), project, or shared.
   --keep-container Keep the session container after it stops; the next launch restarts it instead of creating a new one.

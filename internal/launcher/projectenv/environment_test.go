@@ -31,7 +31,6 @@ func TestInitializeCreatesTypedLocalFilesWithoutTouchingRootIgnore(t *testing.T)
 		Common: CommonConfig{
 			PortableCommonConfig: PortableCommonConfig{DockerStorage: DockerStorageShared, Image: "other:image"},
 		},
-		Ollama: OllamaConfig{Mode: OllamaModeOff, URL: "http://127.0.0.1:1"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -255,7 +254,5 @@ func initializationConfig(t *testing.T) ProjectConfig {
 			PortableCommonConfig: PortableCommonConfig{DockerStorage: DockerStorageBranch, Image: "test:image"},
 			HostCommonConfig:     HostCommonConfig{Mounts: []MountConfig{{Role: RoleAdditional, Source: source, Target: source}}},
 		},
-		Cline:  ClineConfig{OllamaEnabled: true},
-		Ollama: OllamaConfig{Mode: OllamaModeAuto, URL: DefaultOllamaURL},
 	}
 }

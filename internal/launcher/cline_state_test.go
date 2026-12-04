@@ -39,7 +39,7 @@ func TestResolveHostEnvironmentClineHome(t *testing.T) {
 	}
 }
 
-func TestDefaultProjectConfigClineStateAndOllamaDefaults(t *testing.T) {
+func TestDefaultProjectConfigClineState(t *testing.T) {
 	t.Parallel()
 	project, host := clineTestProject(t)
 	config, err := DefaultProjectConfig(project, host, "test:image")
@@ -55,15 +55,6 @@ func TestDefaultProjectConfigClineStateAndOllamaDefaults(t *testing.T) {
 	mount := config.Common.Mounts[index]
 	if mount.Source != host.ClineHome || mount.Target != filepath.Join(host.HomeDir, ".cline") || mount.ReadOnly {
 		t.Fatalf("cline_state mount = %#v", mount)
-	}
-	if config.Ollama != (projectenv.OllamaConfig{Mode: projectenv.OllamaModeAuto, URL: projectenv.DefaultOllamaURL}) {
-		t.Errorf("ollama = %#v, want auto with the default URL", config.Ollama)
-	}
-	if !config.Cline.OllamaEnabled || config.Codex.OllamaEnabled || config.Claude.OllamaEnabled ||
-		config.Agents.OllamaEnabled {
-		t.Errorf("product Ollama defaults = cline %t codex %t claude %t agents %t, want only cline",
-			config.Cline.OllamaEnabled, config.Codex.OllamaEnabled, config.Claude.OllamaEnabled,
-			config.Agents.OllamaEnabled)
 	}
 }
 
@@ -114,8 +105,7 @@ func TestResolveExistingConfigWithoutNewSections(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resolved.Config.Ollama.Mode != projectenv.OllamaModeAuto || resolved.Config.Ollama.URL != projectenv.DefaultOllamaURL ||
-		!resolved.Config.Cline.OllamaEnabled {
+	if resolved.Config.Common.Image != "old:image" || len(resolved.Config.Cline.Arguments) != 0 {
 		t.Fatalf("resolved = %#v", resolved.Config)
 	}
 }

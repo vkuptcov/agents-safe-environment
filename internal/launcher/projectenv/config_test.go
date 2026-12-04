@@ -264,8 +264,6 @@ func typedDefaults(t *testing.T) ProjectConfig {
 		},
 		Codex:  CodexConfig{Arguments: []string{"--sandbox", "danger-full-access"}},
 		Claude: ClaudeConfig{Arguments: []string{"--permission-mode", "auto"}},
-		Cline:  ClineConfig{OllamaEnabled: true},
-		Ollama: OllamaConfig{Mode: OllamaModeAuto, URL: DefaultOllamaURL},
 	}
 }
 
@@ -497,4 +495,66 @@ func writeLayer(t *testing.T, root string, name string, content string) {
 func loadConfig(root string, defaults ProjectConfig) (ProjectConfig, error) {
 	config, _, err := LoadLayers(root, defaults)
 	return config, err
+}
+
+func TestLoadClineSection(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	writeConfig(t, root, "[cline]\narguments = [\"--plan\"]\n")
+	config, err := loadConfig(root, typedDefaults(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(config.Cline.Arguments, []string{"--plan"}) {
+		t.Errorf("cline.arguments = %#v, want --plan", config.Cline.Arguments)
+	}
+}
+
+func TestLoadRejectsUnsafeClineArgument(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	writeConfig(t, root, "[cline]\narguments = [\"line\\nbreak\"]\n")
+	_, err := loadConfig(root, typedDefaults(t))
+	if err == nil || !strings.Contains(err.Error(), "cline.arguments") {
+		t.Fatalf("Load() error = %v, want cline.arguments", err)
+	}
+}
+
+func TestEncodeCommonIncludesCline(t *testing.T) {
+	t.Parallel()
+	defaults := typedDefaults(t)
+	defaults.Cline.Arguments = []string{"--plan"}
+	var encoded bytes.Buffer
+	if err := EncodeCommon(defaults, &encoded); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(encoded.String(), "[cline]") {
+		t.Errorf("EncodeCommon() = %q, want [cline]", encoded.String())
+	}
+	root := t.TempDir()
+	writeLayer(t, root, CommonConfigName, encoded.String())
+	if _, err := loadConfig(root, typedDefaults(t)); err != nil {
+		t.Fatalf("encoded common.toml must load: %v", err)
+	}
+}
+
+func TestLoadRejectsRemovedOllamaSettings(t *testing.T) {
+	t.Parallel()
+	tests := map[string]string{
+		"ollama section":        "[ollama]\nmode = \"on\"\n",
+		"cline ollama_enabled":  "[cline]\nollama_enabled = true\n",
+		"codex ollama_enabled":  "[codex]\nollama_enabled = true\n",
+		"agents ollama_enabled": "[agents]\nollama_enabled = true\n",
+	}
+	for name, content := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			writeConfig(t, root, content)
+			_, err := loadConfig(root, typedDefaults(t))
+			if err == nil || !strings.Contains(err.Error(), "contains unknown setting") {
+				t.Fatalf("Load() error = %v, want unknown setting", err)
+			}
+		})
+	}
 }

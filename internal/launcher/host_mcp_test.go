@@ -225,7 +225,7 @@ func TestBuildCreateRequestAddsHostMCPForANonEmptySet(t *testing.T) {
 	}
 }
 
-// planHostMCP with --no-host-mcp must not read config.toml at all: a malformed one that would fail
+// planHostMCP with --no-host-ports must not read config.toml at all: a malformed one that would fail
 // discovery is proof the read never happened.
 func TestPlanHostMCPWithNoHostMCPPerformsNoConfigRead(t *testing.T) {
 	t.Parallel()
@@ -237,10 +237,10 @@ func TestPlanHostMCPWithNoHostMCPPerformsNoConfigRead(t *testing.T) {
 		noHostPorts: true,
 	}
 	if err := attempt.planHostMCP(); err != nil {
-		t.Fatalf("--no-host-mcp must skip discovery entirely, but got %v", err)
+		t.Fatalf("--no-host-ports must skip discovery entirely, but got %v", err)
 	}
 	if !attempt.hostMCP.set.Empty() {
-		t.Fatal("--no-host-mcp must resolve an empty set")
+		t.Fatal("--no-host-ports must resolve an empty set")
 	}
 }
 

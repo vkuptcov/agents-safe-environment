@@ -42,14 +42,14 @@ type Options struct {
 }
 
 // Overrides records only launcher flags explicitly present in argv. The resolver applies these after loading the
-// project file, preserving a configured false value when --no-host-mcp is omitted.
+// project file, preserving a configured false value when --no-host-ports is omitted.
 type Overrides struct {
 	DockerStorage             string
 	DockerStorageOverride     bool
 	Image                     string
 	ImageOverride             bool
-	NoHostMCP                 bool
-	NoHostMCPOverride         bool
+	NoHostPorts               bool
+	NoHostPortsOverride       bool
 	UseHostPythonVenv         bool
 	UseHostPythonVenvOverride bool
 	KeepContainer             bool
