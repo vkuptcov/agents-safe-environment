@@ -157,6 +157,20 @@ failures, cold-session reuse, and host ownership. `TestSysboxConcurrentUVCacheWo
 write one cache concurrently without a launcher lock; `TestSysboxUVCacheConfigMismatch` proves a live session is left
 untouched when its cache identity changes.
 
+`TestSysboxHostMCPForwardsLoopbackServer` and `TestSysboxHostMCPNoHostPortsMakesSentinelUnreachable` prove the relay
+path for a discovered MCP server and that `--no-host-ports` forwards nothing. The host-port tests prove the neutral
+`[host_ports]` forward: `TestSysboxClineStateHubAndHostPort` shows a stub host server answering inside the container at
+both `127.0.0.1` and `localhost` and records the Cline state and hub isolation; `TestSysboxClineJoinsSessionsOfEveryLauncher`
+shows `codex-safe`, `cline-safe`, and `agents-safe` joining each other's sessions in either order with the same
+container ID; `TestSysboxHostPortsNoHostPortsMakesConfiguredPortUnreachable` shows the switch also silences a configured
+port; `TestSysboxHostPortsBuiltinOllamaPort` shows the built-in `ollama = 11434` default and skips when the host
+already uses port 11434 or has no `XDG_RUNTIME_DIR`.
+
+Every other scenario is not about forwarding. The shared fixture therefore writes an explicit empty `[host_ports]`
+section into the tracked `.agents-safe/common.toml` of each checkout, which cancels the built-in port and keeps those
+scenarios on the zero-relay path. Forwarding tests overwrite that file with `writeHostPortsConfig`, and a test that
+creates its own worktree writes the empty section there too.
+
 ## Probe synchronization
 
 Long-running probes communicate through files in the temporary linked worktree. That directory is visible to both

@@ -197,7 +197,7 @@ func TestSysboxConfiguredMount(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(external, "input"), []byte("from-host\n"), 0o600),
 		"configured mount input must be written")
 	contextPath := filepath.Join(fixture.project.worktree, projectenv.Directory)
-	require.NoError(t, os.Mkdir(contextPath, 0o755), "project environment directory must be created")
+	require.NoError(t, os.MkdirAll(contextPath, 0o755), "project environment directory must be created")
 	project, err := gitproject.Discover(t.Context(), fixture.project.worktree)
 	require.NoError(t, err, "fixture Git project must be discoverable")
 	config, err := launcher.DefaultProjectConfig(project, launcher.HostEnvironment{

@@ -1,23 +1,16 @@
 package smoke_test
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher"
-	"github.com/vkuptcov/agents-safe-environment/internal/launcher/projectenv"
 )
 
-// writeOllamaCommonConfig points the tracked common.toml at a host loopback stand-in for Ollama.
-func writeOllamaCommonConfig(t *testing.T, worktree, port, mode string) {
-	t.Helper()
-	writeFile(t, filepath.Join(worktree, projectenv.Directory, projectenv.CommonConfigName),
-		fmt.Sprintf("[ollama]\nmode = %q\nurl = \"http://127.0.0.1:%s\"\n", mode, port))
-}
+// hostPortName is the [host_ports] name the Cline tests give the stub host server.
+const hostPortName = "llm"
 
 func requireClineSmoke(t *testing.T, fixture *smokeFixture) {
 	t.Helper()
@@ -26,10 +19,10 @@ func requireClineSmoke(t *testing.T, fixture *smokeFixture) {
 	}
 }
 
-// TestSysboxClineStateHubAndOllama proves the Cline product boundary on a real Sysbox host: the managed
-// binary runs from its read-only volume, the requested Ollama endpoint answers at the same loopback
-// address, and the container hub keeps its discovery record and databases away from host Cline's.
-func TestSysboxClineStateHubAndOllama(t *testing.T) {
+// TestSysboxClineStateHubAndHostPort proves the Cline product boundary on a real Sysbox host: the managed
+// binary runs from its read-only volume, a [host_ports] stub server answers at 127.0.0.1 and localhost, and
+// the container hub keeps its discovery record and databases away from host Cline's.
+func TestSysboxClineStateHubAndHostPort(t *testing.T) {
 	if os.Getenv(goSmokeEnv) != "1" {
 		t.Skipf("set %s=1 to run the real Sysbox Cline test", goSmokeEnv)
 	}
@@ -37,30 +30,35 @@ func TestSysboxClineStateHubAndOllama(t *testing.T) {
 	requireClineSmoke(t, fixture)
 	clineHome := filepath.Join(fixture.project.hostHome, ".cline")
 	require.NoError(t, os.MkdirAll(clineHome, 0o755), "temporary Cline state must be created")
-	ollama := newHostMCPSentinel(t)
-	writeOllamaCommonConfig(t, fixture.project.worktree, ollama.port(), "auto")
+	stub := newHostMCPSentinel(t)
+	writeHostPortsConfig(t, fixture.project.worktree, hostPortName+" = "+stub.port())
 	t.Cleanup(func() { fixture.removeHostMCPSidecars() })
 
-	report := filepath.Join(fixture.project.worktree, "ollama.report")
-	ready := filepath.Join(fixture.project.worktree, "ollama.ready")
-	release := filepath.Join(fixture.project.worktree, "ollama.release")
-	hold := fixture.launcher.startBinaryWithFlags(fixture.launcher.agentsBinary, fixture.project.worktree, true,
-		[]string{"--ollama-enabled"}, true, nil,
-		"bash", "-c", probeMCP(ollama.port()), "bash", report, ready, release)
+	report := filepath.Join(fixture.project.worktree, "host-port.report")
+	ready := filepath.Join(fixture.project.worktree, "host-port.ready")
+	release := filepath.Join(fixture.project.worktree, "host-port.release")
+	hold := fixture.launcher.start(fixture.project.worktree,
+		"bash", "-c", probeLoopbackNames(stub.port(), "127.0.0.1", "localhost"), "bash", report, ready, release)
 	fixture.waitForFile(ready, hold)
-	require.Equal(t, ollama.response, parseReport(t, report)["result"],
-		"the container must reach host Ollama at the address its URL names")
+	observed := parseReport(t, report)
+	require.Equal(t, stub.response, observed["127.0.0.1"],
+		"the container must reach the host port at http://127.0.0.1:<port>")
+	require.Equal(t, stub.response, observed["localhost"],
+		"the container must reach the host port at http://localhost:<port>")
 
 	inspection := fixture.docker.inspectContainer()
 	requireMount(t, inspection, clineHome, clineHome, true)
 	requireVolumeMount(t, inspection, launcher.ClineInstallationVolume, launcher.ClineInstallationRoot, false)
-	require.Equal(t, "127.0.0.1:"+ollama.port(), inspection.Config.Labels["agents-safe.ollama"])
+	require.Contains(t, inspection.Config.Labels["agents-safe.host-mcp"], "localhost:"+stub.port(),
+		"the session label must record the forwarded port")
+	require.NotContains(t, inspection.Config.Labels, "agents-safe."+"ollama", "the product-specific forward label no longer exists")
 	require.Equal(t, clineHome, inspection.Config.Labels["agents-safe.cline-home"])
 
 	version := fixture.launcher.startBinary(fixture.launcher.clineBinary, fixture.project.worktree, true, nil, "--version")
 	version.requireExit(t, "cline-safe version")
 	require.Regexp(t, `\d+\.\d+\.\d+`, version.stdout.String(), "cline-safe must run the managed Cline binary")
-	require.Contains(t, version.stderr.String(), "Forwarding host Ollama endpoint: 127.0.0.1:"+ollama.port())
+	require.Contains(t, version.stderr.String(),
+		"Forwarding host endpoints: host_ports:"+hostPortName+" -> localhost:"+stub.port())
 	require.Equal(t, inspection.ID, fixture.docker.inspectContainer().ID, "cline-safe must reuse the held session")
 
 	hub := fixture.launcher.startBinary(fixture.launcher.clineBinary, fixture.project.worktree, true, nil,
@@ -74,40 +72,85 @@ func TestSysboxClineStateHubAndOllama(t *testing.T) {
 	_, err = os.Stat(filepath.Join(clineHome, "data", "db"))
 	require.True(t, os.IsNotExist(err), "the container hub must not open host Cline databases: %v", err)
 
-	fixture.release(release, hold, "Ollama hold command")
+	fixture.release(release, hold, "host-port hold command")
 	fixture.docker.waitForContainerRemoval()
 	requireHostOwnership(t, clineHome)
 }
 
-// TestSysboxClineRefusesSessionWithoutOllama proves asymmetric reuse: cline-safe will not join a session
-// created without the Ollama forward, and mode = "on" makes every launch order work.
-func TestSysboxClineRefusesSessionWithoutOllama(t *testing.T) {
+// TestSysboxClineJoinsSessionsOfEveryLauncher proves the one-set contract: any product launcher joins a
+// session created by any other, in either order, with no per-product configuration. A session created by
+// codex-safe or cline-safe is kept, so the next launch restarts that same container; one created by agents-safe
+// is held live, so the next launch joins it while it runs.
+func TestSysboxClineJoinsSessionsOfEveryLauncher(t *testing.T) {
 	if os.Getenv(goSmokeEnv) != "1" {
 		t.Skipf("set %s=1 to run the real Sysbox Cline test", goSmokeEnv)
 	}
-	fixture := newSmokeFixture(t)
-	requireClineSmoke(t, fixture)
-	ollama := newHostMCPSentinel(t)
-	writeOllamaCommonConfig(t, fixture.project.worktree, ollama.port(), "auto")
-	t.Cleanup(func() { fixture.removeHostMCPSidecars() })
+	for _, testCase := range []struct{ creator, joiner string }{
+		{"codex-safe", "cline-safe"},
+		{"agents-safe", "cline-safe"},
+		{"cline-safe", "codex-safe"},
+		{"cline-safe", "agents-safe"},
+	} {
+		t.Run(testCase.creator+" then "+testCase.joiner, func(t *testing.T) {
+			fixture := newSmokeFixture(t)
+			requireClineSmoke(t, fixture)
+			if _, err := os.Stat(fixture.launcher.productBinary); err != nil {
+				t.Skip("bin/codex-safe is missing; run make build first")
+			}
+			stub := newHostMCPSentinel(t)
+			writeHostPortsConfig(t, fixture.project.worktree, hostPortName+" = "+stub.port())
+			t.Cleanup(func() { fixture.removeHostMCPSidecars() })
 
-	firstRelease := filepath.Join(fixture.project.worktree, "first.release")
-	first := fixture.launcher.start(fixture.project.worktree, "bash", "-c", waitScript, "bash", firstRelease)
-	fixture.docker.waitForContainer()
-	refused := fixture.launcher.startBinary(fixture.launcher.clineBinary, fixture.project.worktree, true, nil, "--version")
-	refused.waitDone(t, "refused cline-safe")
-	require.Error(t, refused.err, "cline-safe must refuse a session without the Ollama forward")
-	require.Contains(t, refused.stderr.String(), `mode = "on"`, "the refusal must name the fix")
-	fixture.release(firstRelease, first, "session without Ollama")
-	fixture.docker.waitForContainerRemoval()
+			var creatorID string
+			var release func()
+			if testCase.creator == "agents-safe" {
+				marker := filepath.Join(fixture.project.worktree, "creator.release")
+				hold := fixture.launcher.start(fixture.project.worktree, "bash", "-c", waitScript, "bash", marker)
+				fixture.docker.waitForContainer()
+				creatorID = fixture.docker.inspectContainer().ID
+				release = func() { fixture.release(marker, hold, "agents-safe creator hold") }
+			} else {
+				// doctor may report missing credentials and exit nonzero; the session exists either way.
+				created := fixture.launcher.startBinaryWithFlags(fixture.launcher.binaryNamed(testCase.creator),
+					fixture.project.worktree, true, []string{"--keep-container"}, true, nil, creatorCommand(testCase.creator)...)
+				created.waitDone(t, testCase.creator+" creator")
+				creatorID = fixture.docker.waitForContainerStop().ID
+				release = func() {}
+			}
 
-	writeOllamaCommonConfig(t, fixture.project.worktree, ollama.port(), "on")
-	secondRelease := filepath.Join(fixture.project.worktree, "second.release")
-	second := fixture.launcher.start(fixture.project.worktree, "bash", "-c", waitScript, "bash", secondRelease)
-	fixture.docker.waitForContainer()
-	joined := fixture.launcher.startBinary(fixture.launcher.clineBinary, fixture.project.worktree, true, nil, "--version")
-	joined.requireExit(t, "cline-safe joining a mode = on session")
-	require.True(t, strings.TrimSpace(joined.stdout.String()) != "", "cline-safe must print its version")
-	fixture.release(secondRelease, second, "session with Ollama")
-	fixture.docker.waitForContainerRemoval()
+			joined := fixture.launcher.startBinary(fixture.launcher.binaryNamed(testCase.joiner),
+				fixture.project.worktree, true, nil, creatorCommand(testCase.joiner)...)
+			joined.waitDone(t, testCase.joiner+" joiner")
+			inspection := fixture.docker.inspectContainer()
+			require.Equal(t, creatorID, inspection.ID,
+				"%s must join the container %s created, not replace it\n%s", testCase.joiner, testCase.creator, joined.diagnostics())
+			require.Contains(t, inspection.Config.Labels["agents-safe.host-mcp"], "localhost:"+stub.port(),
+				"the shared session must carry the one forwarded set")
+			release()
+		})
+	}
+}
+
+// binaryNamed maps a launcher name to its built binary.
+func (launcher *launcherHarness) binaryNamed(name string) string {
+	switch name {
+	case "codex-safe":
+		return launcher.productBinary
+	case "cline-safe":
+		return launcher.clineBinary
+	default:
+		return launcher.agentsBinary
+	}
+}
+
+// creatorCommand is a short command each launcher accepts after the separator.
+func creatorCommand(name string) []string {
+	switch name {
+	case "codex-safe":
+		return []string{"doctor"}
+	case "cline-safe":
+		return []string{"--version"}
+	default:
+		return []string{"bash", "-c", "true"}
+	}
 }

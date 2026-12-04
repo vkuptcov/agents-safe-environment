@@ -253,7 +253,7 @@ func TestSysboxGoProjectImageWithoutCaches(t *testing.T) {
 	fixture := newSmokeFixture(t)
 	cleanupProjectImage(t, fixture)
 	contextPath := filepath.Join(fixture.project.worktree, projectenv.Directory)
-	require.NoError(t, os.Mkdir(contextPath, 0o755), "project environment directory must be created")
+	require.NoError(t, os.MkdirAll(contextPath, 0o755), "project environment directory must be created")
 	dockerfile := "ARG AGENTS_SAFE_BASE=" + goSmokeImage + "\n" +
 		"FROM golang:1.26.0-bookworm@sha256:2a0ba12e116687098780d3ce700f9ce3cb340783779646aafbabed748fa6677c AS go-toolchain\n" +
 		"FROM ${AGENTS_SAFE_BASE}\n" +
@@ -279,7 +279,7 @@ func TestSysboxGoProjectImageWithoutCaches(t *testing.T) {
 func writeGoCacheProjectEnvironment(t *testing.T, fixture *smokeFixture, buildCache, moduleCache string) {
 	t.Helper()
 	contextPath := filepath.Join(fixture.project.worktree, projectenv.Directory)
-	require.NoError(t, os.Mkdir(contextPath, 0o755), "project environment directory must be created")
+	require.NoError(t, os.MkdirAll(contextPath, 0o755), "project environment directory must be created")
 	writeGoCacheConfig(t, fixture, buildCache, moduleCache)
 
 	dockerfile := "ARG AGENTS_SAFE_BASE=" + goSmokeImage + "\n" +
@@ -312,10 +312,12 @@ func writeDependencyCacheConfigAt(
 	t.Helper()
 	contextPath := filepath.Join(worktree, projectenv.Directory)
 	if _, err := os.Stat(contextPath); os.IsNotExist(err) {
-		require.NoError(t, os.Mkdir(contextPath, 0o755), "project environment directory must be created")
+		require.NoError(t, os.MkdirAll(contextPath, 0o755), "project environment directory must be created")
 	} else {
 		require.NoError(t, err, "project environment directory must be inspectable")
 	}
+	// A worktree created by a test has no common.toml yet; keep the zero-relay path the other scenarios assume.
+	writeHostPortsConfig(t, worktree)
 	project, err := gitproject.Discover(t.Context(), worktree)
 	require.NoError(t, err, "fixture Git project must be discoverable")
 	config, err := launcher.DefaultProjectConfig(project, launcher.HostEnvironment{
