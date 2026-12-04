@@ -324,3 +324,84 @@ func TestClineMCPSourceThroughAbsorbedBind(t *testing.T) {
 		t.Fatalf("MCP set = %q, want the Cline endpoint read through the absorbed bind", got)
 	}
 }
+
+func TestHostMCPSourcesTranslatesRolesThroughCarryingBind(t *testing.T) {
+	t.Parallel()
+	const hostHome = "/home/dev"
+	ancestor := launchplan.BindMount{Source: "/data/agents", Target: "/data/agents"}
+	tests := []struct {
+		name       string
+		provenance []launchplan.MountProvenance
+		check      func(hostmcp.Sources) (got, want string)
+	}{
+		{
+			name: "codex_home direct",
+			provenance: []launchplan.MountProvenance{{
+				Mount: launchplan.BindMount{Source: "/data/agents/codex", Target: "/home/dev/.codex"},
+				Roles: []projectenv.MountRole{projectenv.RoleCodexHome},
+			}},
+			check: func(s hostmcp.Sources) (string, string) { return s.CodexHome, "/data/agents/codex" },
+		},
+		{
+			name: "codex_home absorbed by ancestor",
+			provenance: []launchplan.MountProvenance{{
+				Mount: launchplan.BindMount{Source: "/data/agents", Target: "/home/dev"},
+				Roles: []projectenv.MountRole{projectenv.RoleCodexHome},
+			}},
+			check: func(s hostmcp.Sources) (string, string) { return s.CodexHome, "/data/agents/.codex" },
+		},
+		{
+			name: "claude_config direct",
+			provenance: []launchplan.MountProvenance{{
+				Mount: launchplan.BindMount{Source: "/data/claude.json", Target: "/home/dev/.claude.json"},
+				Roles: []projectenv.MountRole{projectenv.RoleClaudeConfig},
+			}},
+			check: func(s hostmcp.Sources) (string, string) { return s.ClaudeConfigFile, "/data/claude.json" },
+		},
+		{
+			name: "claude_config absorbed by ancestor",
+			provenance: []launchplan.MountProvenance{{
+				Mount: ancestor,
+				Roles: []projectenv.MountRole{projectenv.RoleClaudeConfig},
+			}},
+			check: func(s hostmcp.Sources) (string, string) { return s.ClaudeConfigFile, "" },
+		},
+		{
+			name: "claude_config absorbed by home bind",
+			provenance: []launchplan.MountProvenance{{
+				Mount: launchplan.BindMount{Source: "/data/agents", Target: "/home/dev"},
+				Roles: []projectenv.MountRole{projectenv.RoleClaudeConfig},
+			}},
+			check: func(s hostmcp.Sources) (string, string) { return s.ClaudeConfigFile, "/data/agents/.claude.json" },
+		},
+		{
+			name: "claude_home direct",
+			provenance: []launchplan.MountProvenance{{
+				Mount: launchplan.BindMount{Source: "/data/claude", Target: "/home/dev/.claude"},
+				Roles: []projectenv.MountRole{projectenv.RoleClaudeHome},
+			}},
+			check: func(s hostmcp.Sources) (string, string) { return s.ClaudeConfigFile, "/data/claude/.claude.json" },
+		},
+		{
+			name: "claude_home absorbed by ancestor",
+			provenance: []launchplan.MountProvenance{{
+				Mount: launchplan.BindMount{Source: "/data/agents", Target: "/home/dev"},
+				Roles: []projectenv.MountRole{projectenv.RoleClaudeHome},
+			}},
+			check: func(s hostmcp.Sources) (string, string) {
+				return s.ClaudeConfigFile, "/data/agents/.claude/.claude.json"
+			},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			docker := testDocker(&fakeCommandRunner{})
+			docker.HostHome = hostHome
+			attempt := &launchAttempt{docker: docker, plan: launchplan.Plan{Provenance: test.provenance}}
+			if got, want := test.check(attempt.hostMCPSources()); got != want {
+				t.Fatalf("source = %q, want %q", got, want)
+			}
+		})
+	}
+}

@@ -175,24 +175,37 @@ func (attempt *launchAttempt) warnBuiltinHostPort(cause error) {
 
 // hostMCPSources locates the trusted product configurations through the binds this launch resolved.
 func (attempt *launchAttempt) hostMCPSources() hostmcp.Sources {
+	hostHome := attempt.docker.HostHome
 	sources := hostmcp.Sources{ProjectRoot: attempt.plan.ProjectRoot}
-	if mount, found := attempt.plan.MountForRole(projectenv.RoleCodexHome); found {
-		sources.CodexHome = mount.Source
+	sources.CodexHome, _ = attempt.hostPathForRole(projectenv.RoleCodexHome, containerCodexHome(hostHome))
+	if path, found := attempt.hostPathForRole(projectenv.RoleClaudeConfig, filepath.Join(hostHome, ".claude.json")); found {
+		sources.ClaudeConfigFile = path
+	} else if path, found := attempt.hostPathForRole(
+		projectenv.RoleClaudeHome, filepath.Join(containerClaudeConfigDir(hostHome), ".claude.json"),
+	); found {
+		sources.ClaudeConfigFile = path
 	}
-	if mount, found := attempt.plan.MountForRole(projectenv.RoleClaudeConfig); found {
-		sources.ClaudeConfigFile = mount.Source
-	} else if mount, found := attempt.plan.MountForRole(projectenv.RoleClaudeHome); found {
-		sources.ClaudeConfigFile = filepath.Join(mount.Source, ".claude.json")
-	}
-	if mount, found := attempt.plan.MountForRole(projectenv.RoleClineState); found {
-		// Normalization may absorb cline_state into an ancestor bind, so the host path is the fixed container
-		// path translated through whichever bind carries the role.
-		settings := filepath.Join(containerClineHome(attempt.docker.HostHome), "data", "settings", "cline_mcp_settings.json")
-		if relative, err := filepath.Rel(mount.Target, settings); err == nil && filepath.IsLocal(relative) {
-			sources.ClineMCPSettings = filepath.Join(mount.Source, relative)
-		}
-	}
+	sources.ClineMCPSettings, _ = attempt.hostPathForRole(
+		projectenv.RoleClineState,
+		filepath.Join(containerClineHome(hostHome), "data", "settings", "cline_mcp_settings.json"),
+	)
 	return sources
+}
+
+// hostPathForRole maps a fixed container path to its host path through the bind that carries the role.
+// Normalization may absorb a role into an ancestor bind, so the bind's source is not the role's own directory;
+// the container path is made relative to the bind's target and joined to its source. It reports false when the
+// role is absent or the path lies outside the carrying bind.
+func (attempt *launchAttempt) hostPathForRole(role projectenv.MountRole, containerPath string) (string, bool) {
+	mount, found := attempt.plan.MountForRole(role)
+	if !found {
+		return "", false
+	}
+	relative, err := filepath.Rel(mount.Target, containerPath)
+	if err != nil || !filepath.IsLocal(relative) {
+		return "", false
+	}
+	return filepath.Join(mount.Source, relative), true
 }
 
 // allocateHostMCPCandidate performs the first host-side mutation for a cold forwarding session.

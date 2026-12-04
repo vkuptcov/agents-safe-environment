@@ -8,8 +8,7 @@ set -euo pipefail
 umask 022
 
 installation_root="/opt/agents-safe/cline"
-# A mirror of the public npm registry may be selected; the integrity check applies either way.
-registry="${AGENTS_SAFE_NPM_REGISTRY:-https://registry.npmjs.org}"
+registry="https://registry.npmjs.org"
 
 case "$(uname -m)" in
     x86_64) arch="x64" ;;
