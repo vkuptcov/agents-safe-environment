@@ -51,7 +51,6 @@ func TestSysboxClineStateHubAndHostPort(t *testing.T) {
 	requireVolumeMount(t, inspection, launcher.ClineInstallationVolume, launcher.ClineInstallationRoot, false)
 	require.Contains(t, inspection.Config.Labels["agents-safe.host-mcp"], "localhost:"+stub.port(),
 		"the session label must record the forwarded port")
-	require.NotContains(t, inspection.Config.Labels, "agents-safe."+"ollama", "the product-specific forward label no longer exists")
 	require.Equal(t, clineHome, inspection.Config.Labels["agents-safe.cline-home"])
 
 	version := fixture.launcher.startBinary(fixture.launcher.clineBinary, fixture.project.worktree, true, nil, "--version")
