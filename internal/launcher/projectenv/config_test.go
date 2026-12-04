@@ -38,7 +38,7 @@ arguments = ["--model", "opus"]
 	if config.Common.DockerStorage != DockerStorageBranch {
 		t.Error("omitted DockerStorage must retain branch default")
 	}
-	if config.Common.NoHostMCP {
+	if config.Common.NoHostPorts {
 		t.Error("no_host_mcp = true, want explicit false")
 	}
 	if !config.Common.UseHostPythonVenv {
@@ -253,7 +253,7 @@ func typedDefaults(t *testing.T) ProjectConfig {
 			PortableCommonConfig: PortableCommonConfig{
 				DockerStorage: DockerStorageBranch,
 				Image:         "default:image",
-				NoHostMCP:     true,
+				NoHostPorts:   true,
 			},
 			HostCommonConfig: HostCommonConfig{
 				Mounts: []MountConfig{{Role: RoleAdditional, Source: source, Target: source}},
@@ -374,7 +374,7 @@ arguments = ["--model", "sonnet"]
 	var want []string
 	for _, key := range []string{
 		"claude.arguments", "codex.arguments", "common.docker_storage", "common.image", "common.keep_container",
-		"common.no_host_mcp", "common.use_host_python_venv",
+		"common.no_host_ports", "common.use_host_python_venv",
 	} {
 		want = append(want, `config.toml overrides common.toml for "`+key+`"`)
 	}

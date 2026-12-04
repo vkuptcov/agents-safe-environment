@@ -75,7 +75,7 @@ func ResolveProjectConfig(
 		config.Common.Image = overrides.Image
 	}
 	if overrides.NoHostMCPOverride {
-		config.Common.NoHostMCP = overrides.NoHostMCP
+		config.Common.NoHostPorts = overrides.NoHostMCP
 	}
 	if overrides.UseHostPythonVenvOverride {
 		config.Common.UseHostPythonVenv = overrides.UseHostPythonVenv
@@ -96,7 +96,7 @@ func ResolveProjectConfig(
 		Resolution: resolution,
 		Options: launchplan.Options{
 			ImageOverride:     overrides.ImageOverride,
-			NoHostMCP:         config.Common.NoHostMCP,
+			NoHostMCP:         config.Common.NoHostPorts,
 			UseHostPythonVenv: config.Common.UseHostPythonVenv,
 			KeepContainer:     config.Common.KeepContainer,
 		},

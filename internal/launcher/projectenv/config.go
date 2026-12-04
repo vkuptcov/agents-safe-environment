@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -45,6 +46,9 @@ type ProjectConfig struct {
 	Cline  ClineConfig  `toml:"cline"`
 	Agents AgentsConfig `toml:"agents"`
 	Ollama OllamaConfig `toml:"ollama"`
+	// HostPorts maps a name to a host loopback port. A nil map means no layer had the section, so the built-in
+	// default applies; a non-nil map, empty or not, means a section was present.
+	HostPorts map[string]int `toml:"host_ports,omitempty"`
 }
 
 // CommonConfig contains settings that affect every public launcher. Its two embedded halves are the single
@@ -59,7 +63,7 @@ type CommonConfig struct {
 type PortableCommonConfig struct {
 	DockerStorage     DockerStorageMode `toml:"docker_storage"`
 	Image             string            `toml:"image"`
-	NoHostMCP         bool              `toml:"no_host_mcp"`
+	NoHostPorts       bool              `toml:"no_host_ports"`
 	UseHostPythonVenv bool              `toml:"use_host_python_venv"`
 	KeepContainer     bool              `toml:"keep_container"`
 }
@@ -191,6 +195,52 @@ func ResolveOllamaRequest(config ProjectConfig, product Product, override *bool)
 	return config.Ollama.URL, true
 }
 
+// HostPort is one resolved host loopback port and the name that says what it is for.
+type HostPort struct {
+	Name string
+	Port int
+}
+
+// The built-in host port applies when no configuration layer has a [host_ports] section.
+const (
+	BuiltinHostPortName = "ollama"
+	BuiltinHostPort     = 11434
+)
+
+// ResolveHostPorts returns the host ports to forward, sorted by name. builtin reports that no layer had a
+// [host_ports] section and the built-in default was used.
+func ResolveHostPorts(config ProjectConfig) (ports []HostPort, builtin bool) {
+	if config.HostPorts == nil {
+		return []HostPort{{Name: BuiltinHostPortName, Port: BuiltinHostPort}}, true
+	}
+	ports = make([]HostPort, 0, len(config.HostPorts))
+	for _, name := range slices.Sorted(maps.Keys(config.HostPorts)) {
+		ports = append(ports, HostPort{Name: name, Port: config.HostPorts[name]})
+	}
+	return ports, false
+}
+
+// validateHostPorts checks names, ports, and port uniqueness of a [host_ports] section.
+func validateHostPorts(hostPorts map[string]int) error {
+	owners := make(map[int]string, len(hostPorts))
+	for _, name := range slices.Sorted(maps.Keys(hostPorts)) {
+		port := hostPorts[name]
+		if name == "" || strings.IndexFunc(name, func(r rune) bool {
+			return (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '_'
+		}) >= 0 {
+			return fmt.Errorf("host_ports name %q must use lowercase letters, digits, and _", name)
+		}
+		if port < 1 || port > 65535 {
+			return fmt.Errorf("host_ports.%s must be a port from 1 to 65535; got %d", name, port)
+		}
+		if other, found := owners[port]; found {
+			return fmt.Errorf("host_ports.%s and host_ports.%s use the same port %d", other, name, port)
+		}
+		owners[port] = name
+	}
+	return nil
+}
+
 // Product returns the launcher section of product. agents-safe has no configured argv.
 func (config ProjectConfig) Product(product Product) ProductConfig {
 	switch product {
@@ -223,12 +273,15 @@ type configOverlay struct {
 	Cline  *productOverlay `toml:"cline"`
 	Agents *agentsOverlay  `toml:"agents"`
 	Ollama *ollamaOverlay  `toml:"ollama"`
+	// HostPorts presence is decided from TOML metadata, because an empty table may decode to a nil map.
+	HostPorts map[string]int `toml:"host_ports"`
 }
 
 type commonOverlay struct {
 	DockerStorage     *DockerStorageMode       `toml:"docker_storage"`
 	Image             *string                  `toml:"image"`
-	NoHostMCP         *bool                    `toml:"no_host_mcp"`
+	NoHostPorts       *bool                    `toml:"no_host_ports"`
+	NoHostMCP         *bool                    `toml:"no_host_mcp"` // silent alias of no_host_ports
 	UseHostPythonVenv *bool                    `toml:"use_host_python_venv"`
 	KeepContainer     *bool                    `toml:"keep_container"`
 	Mounts            *[]MountConfig           `toml:"mounts"`
@@ -361,7 +414,11 @@ func decodeLayer(projectRoot string, layer configLayer, config *ProjectConfig) (
 			}
 		}
 	}
-	applyOverlay(config, overlay)
+	if metadata.IsDefined("common", "no_host_mcp") && metadata.IsDefined("common", "no_host_ports") {
+		return nil, fmt.Errorf("project launcher config %q sets both common.no_host_mcp and common.no_host_ports; "+
+			"use common.no_host_ports", path)
+	}
+	applyOverlay(config, overlay, metadata.IsDefined("host_ports"))
 	if err := Validate(*config); err != nil {
 		return nil, fmt.Errorf("validate project launcher config %q: %w", path, err)
 	}
@@ -371,7 +428,15 @@ func decodeLayer(projectRoot string, layer configLayer, config *ProjectConfig) (
 	}
 	values := make(map[string]any)
 	for table, entries := range tables {
+		if table == "host_ports" {
+			// The whole section is one value: layers replace it, never merge it.
+			values[table] = entries
+			continue
+		}
 		for key, value := range entries {
+			if table == "common" && key == "no_host_mcp" {
+				key = "no_host_ports"
+			}
 			values[table+"."+key] = value
 		}
 	}
@@ -473,6 +538,9 @@ func Validate(config ProjectConfig) error {
 	if err := validateOllama(config.Ollama); err != nil {
 		return err
 	}
+	if err := validateHostPorts(config.HostPorts); err != nil {
+		return err
+	}
 	for index, mount := range config.Common.Mounts {
 		if err := validateMount(index, mount); err != nil {
 			return err
@@ -504,7 +572,11 @@ func Validate(config ProjectConfig) error {
 	return nil
 }
 
-func applyOverlay(config *ProjectConfig, overlay configOverlay) {
+func applyOverlay(config *ProjectConfig, overlay configOverlay, hostPortsDefined bool) {
+	if hostPortsDefined {
+		config.HostPorts = make(map[string]int, len(overlay.HostPorts))
+		maps.Copy(config.HostPorts, overlay.HostPorts)
+	}
 	if overlay.Common != nil {
 		if overlay.Common.DockerStorage != nil {
 			config.Common.DockerStorage = *overlay.Common.DockerStorage
@@ -513,7 +585,10 @@ func applyOverlay(config *ProjectConfig, overlay configOverlay) {
 			config.Common.Image = *overlay.Common.Image
 		}
 		if overlay.Common.NoHostMCP != nil {
-			config.Common.NoHostMCP = *overlay.Common.NoHostMCP
+			config.Common.NoHostPorts = *overlay.Common.NoHostMCP
+		}
+		if overlay.Common.NoHostPorts != nil {
+			config.Common.NoHostPorts = *overlay.Common.NoHostPorts
 		}
 		if overlay.Common.UseHostPythonVenv != nil {
 			config.Common.UseHostPythonVenv = *overlay.Common.UseHostPythonVenv
@@ -591,6 +666,9 @@ func cloneConfig(config ProjectConfig) ProjectConfig {
 	config.Codex.Arguments = append([]string(nil), config.Codex.Arguments...)
 	config.Claude.Arguments = append([]string(nil), config.Claude.Arguments...)
 	config.Cline.Arguments = append([]string(nil), config.Cline.Arguments...)
+	if config.HostPorts != nil {
+		config.HostPorts = maps.Clone(config.HostPorts)
+	}
 	return config
 }
 
