@@ -24,7 +24,7 @@ validate the result, and launch with the resolved values.
 
 This gives the user two things immediately:
 
-- visibility: the project file shows the image, mount plan, host-MCP choice, and launcher-specific arguments;
+- visibility: the project file shows the image, mount plan, host-forwarding choice, and launcher-specific arguments;
 - persistence: editing a value once replaces the need to pass the same flag on every invocation;
 - sharing: a value committed in `common.toml` applies to every worktree of the project without re-initialization.
 
@@ -45,17 +45,16 @@ resolution begins.
 | --- | --- | --- |
 | Bootstrap | `--project .` | Discover the Git worktree from the current directory. |
 | Common | `image = "agents-safe-mvp:local"` | Base or direct session image. |
-| Common | `no_host_mcp = false` | Forward eligible host MCP servers. |
+| Common | `no_host_ports = false` | Forward eligible host MCP servers and host ports. |
 | Common | `use_host_python_venv = false` | Mask discovered project-local Python virtual environments. |
 | Common | `docker_storage = "branch"` | Nested Docker named-volume scope: `branch`, `project`, or `shared`. |
 | Common | `keep_container = false` | Remove the session container after idle shutdown; `true` keeps and restarts it. |
 | Common | resolved logical mount snapshot | Complete project/Git topology and available host integrations. |
 | Codex | `arguments = ['--sandbox', 'danger-full-access']` | Use the Sysbox container as the sandbox boundary. |
 | Claude | `arguments = ['--permission-mode', 'auto']` | Delegate permission decisions to Claude Code's automatic mode. |
-| Cline | `arguments = []`, `ollama_enabled = true` | Run Cline as is and request the host Ollama forward. |
-| Codex, Claude, Agents | `ollama_enabled = false` | Request the Ollama forward only when configured. |
+| Cline | `arguments = []` | Run Cline as is. |
 | Agents | no default argv | Require a command on every `agents-safe` invocation. |
-| Ollama | `mode = "auto"`, `url = "http://127.0.0.1:11434"` | Let each product's key decide; default host Ollama. |
+| Host ports | no section: `ollama = 11434` | Forward host Ollama; see [the design](host-port-forwarding.md). |
 
 ### Resolution Order
 
@@ -108,7 +107,7 @@ For this repository, `agents-safe init` generates the tracked `common.toml`:
 [common]
 docker_storage = "branch"
 image = "agents-safe-mvp:local"
-no_host_mcp = false
+no_host_ports = false
 use_host_python_venv = false
 keep_container = false
 
@@ -117,6 +116,9 @@ arguments = ["--sandbox", "danger-full-access"]
 
 [claude]
 arguments = ["--permission-mode", "auto"]
+
+[cline]
+arguments = []
 
 [agents]
 ```
@@ -223,7 +225,8 @@ but a host-path change requires the user to update the file rather than silently
 ```
 
 `Dockerfile.sample` is an embedded text resource. `common.toml` is the TOML serialization of the portable typed
-defaults: every `[common]` scalar plus the `[codex]`, `[claude]`, and `[agents]` sections. `config.toml` is the TOML
+defaults: every `[common]` scalar plus the `[codex]`, `[claude]`, `[cline]`, and `[agents]` sections.
+It never contains `[host_ports]`. `config.toml` is the TOML
 serialization of only the host-specific lists: `common.mounts`, the discovered `common.dependency_caches`, and
 `common.tmpfs_mounts` when set; init never writes portable keys into it, so a new worktree cannot shadow the shared values by default. Each file is created only when missing; an
 existing `common.toml` (for example one checked out from Git) is never rewritten. The two files are handled
@@ -254,40 +257,24 @@ type ProjectConfig struct {
 	Claude ClaudeConfig `toml:"claude"`
 	Cline  ClineConfig  `toml:"cline"`
 	Agents AgentsConfig `toml:"agents"`
-	Ollama OllamaConfig `toml:"ollama"`
+	// HostPorts maps a name to a host loopback port. A nil map means no layer had the section.
+	HostPorts map[string]int `toml:"host_ports,omitempty"`
 }
 
 type CommonConfig struct {
- DockerStorage     DockerStorageMode       `toml:"docker_storage"`
-	Image     string        `toml:"image"`
-	NoHostMCP bool          `toml:"no_host_mcp"`
-	Mounts    []MountConfig `toml:"mounts"`
+	DockerStorage DockerStorageMode `toml:"docker_storage"`
+	Image         string            `toml:"image"`
+	NoHostPorts   bool              `toml:"no_host_ports"`
+	Mounts        []MountConfig     `toml:"mounts"`
 }
 
-type CodexConfig struct {
-	Arguments     []string `toml:"arguments"`
-	OllamaEnabled bool     `toml:"ollama_enabled"`
+// CodexConfig, ClaudeConfig, and ClineConfig share one shape.
+type ProductConfig struct {
+	Arguments []string `toml:"arguments"`
 }
 
-type ClaudeConfig struct {
-	Arguments     []string `toml:"arguments"`
-	OllamaEnabled bool     `toml:"ollama_enabled"`
-}
-
-type ClineConfig struct {
-	Arguments     []string `toml:"arguments"`
-	OllamaEnabled bool     `toml:"ollama_enabled"`
-}
-
-type AgentsConfig struct {
-	OllamaEnabled bool `toml:"ollama_enabled"`
-}
-
-// OllamaConfig is portable: mode is on, off, or auto; url is http or https with a valid port.
-type OllamaConfig struct {
-	Mode OllamaMode `toml:"mode"`
-	URL  string     `toml:"url"`
-}
+// AgentsConfig is an empty reserved section.
+type AgentsConfig struct{}
 
 type MountRole string
 
@@ -300,10 +287,30 @@ type MountConfig struct {
 }
 ```
 
-`CommonConfig` applies to all launchers. `CodexConfig` and `ClaudeConfig` contain their product's default argv.
-`AgentsConfig` is empty until `agents-safe` has launcher-specific defaults. `MountRole` gives role constants and
-downstream launch-plan APIs one shared domain type. `MountConfig.Comment` is serialized documentation and does not
-affect Docker arguments.
+`CommonConfig` applies to all launchers. `CodexConfig`, `ClaudeConfig`, and `ClineConfig` contain their product's
+default argv.
+`AgentsConfig` is an empty reserved section until `agents-safe` has launcher-specific defaults. `MountRole` gives role
+constants and downstream launch-plan APIs one shared domain type. `MountConfig.Comment` is serialized documentation and
+does not affect Docker arguments.
+
+`[host_ports]` is a table of `name = port` entries, valid in `common.toml` and in `config.toml`:
+
+```toml
+[host_ports]
+ollama = 11434
+stratallm = 4000
+```
+
+- Absent section: with no section in either file, the built-in set is `ollama = 11434`.
+- Layering: a section in `config.toml` replaces the section of `common.toml` completely. Entries are not merged by
+  name, and a present section replaces the built-in set.
+- Generated files: `agents-safe init` writes the section into neither file.
+- Validation: names use lowercase letters, digits, and `_`; ports run from 1 to 65535; two names for one port fail.
+- Fingerprint: the ports join the discovered MCP endpoints in `host_mcp_endpoints`.
+
+`common.no_host_ports` turns off every host forward, MCP servers and ports alike. `common.no_host_mcp` remains
+accepted in either file as a silent alias; a file that sets both keys fails validation. Forwarding, the built-in
+port, and the switch are owned by [Host Port Forwarding](host-port-forwarding.md).
 
 The implemented Go and uv cache contract of [Host-Backed Dependency Caches](host-backed-dependency-caches.md) extends
 `CommonConfig` and increments the creation-time fingerprint schema to version 2:
@@ -317,7 +324,7 @@ type CommonConfig struct {
 type PortableCommonConfig struct {
 	DockerStorage     DockerStorageMode `toml:"docker_storage"`
 	Image             string            `toml:"image"`
-	NoHostMCP         bool              `toml:"no_host_mcp"`
+	NoHostPorts       bool              `toml:"no_host_ports"`
 	UseHostPythonVenv bool              `toml:"use_host_python_venv"`
 	KeepContainer     bool              `toml:"keep_container"`
 }
@@ -410,7 +417,7 @@ resolved config and are emitted on every launch path, not only config-less ones:
 
 Warnings are sorted by key. Identical duplicate values and keys present in only one file produce no warning. The
 warning compares decoded values generically for every key, never TOML bytes, and does not affect the creation-time fingerprint: only the resolved config is
-fingerprinted, so schema version 8 is unchanged.
+fingerprinted, so the schema version is unchanged.
 
 Within each overlay:
 
@@ -444,16 +451,16 @@ The creation-time fingerprint is the SHA-256 digest of one versioned canonical s
 
 | Field | Canonical value |
 | --- | --- |
-| `schema_version` | Integer `8`; incremented whenever encoding or implicit creation behavior changes. |
+| `schema_version` | Integer `9`; incremented whenever encoding or implicit creation behavior changes. |
 | `image_reference` | Resolved requested image reference, before resolving or building an immutable image ID. |
 | `image_override` | Explicit `--image` bypasses the project Dockerfile, even when its reference is unchanged. |
 | `mounts` | Ordered physical binds with validated `source`, absolute `target`, and `read_only`. |
-| `no_host_mcp` | Resolved boolean after defaults, TOML, and explicit CLI overrides. |
+| `no_host_ports` | Resolved boolean after defaults, TOML, and explicit CLI overrides. |
 | `use_host_python_venv` | Resolved host-virtual-environment policy after TOML and explicit CLI overrides. |
 | `docker_storage` | Resolved scope: `branch`, `project`, or `shared`; default `branch`. |
 | `docker_storage_volume` | Deterministic named volume derived from project and optional branch identity. |
 | `keep_container` | Not a fingerprint field: persistence is read from the container, never compared. |
-| `host_mcp_endpoints` | Eligible endpoints as canonical `host:port` strings, sorted by host and then port. |
+| `host_mcp_endpoints` | Merged MCP and host-port endpoints as `host:port`, sorted by host and then port. |
 
 The host-backed dependency-cache implementation increments `schema_version` to `2` and appends one field after
 `host_mcp_endpoints`:
@@ -493,10 +500,9 @@ unaffected project's creation contract is unchanged.
 | --- | --- |
 | `tmpfs_mounts` | Ordered target/mode/owned entries from config, proactive root reservation, and `pyvenv.cfg` discovery. |
 
-Schema version 9 adds the implicit read-only `agents-safe-cline` volume and the optional `cline_state` role. The
-requested Ollama forward is deliberately not a field: it is recorded in the `agents-safe.ollama` label and compared
-asymmetrically, as [Safe Cline Integration](cline-safe.md#6-asymmetric-reuse) defines. The `host_mcp_endpoints`
-field keeps only discovered MCP endpoints.
+Schema version 9 adds the implicit read-only `agents-safe-cline` volume and the optional `cline_state` role, renames
+the `no_host_mcp` input to `no_host_ports`, and makes `host_mcp_endpoints` hold the merged set of discovered MCP
+endpoints and `[host_ports]` entries. See [Host Port Forwarding](host-port-forwarding.md#4-session-reuse).
 
 Schema version 8 adds persistent nested Docker scope and named-volume identity; schema 7 introduced endpoint-local
 `route_localnet`. Older saved sessions require recreation to gain the storage mount; force reuse keeps their original
@@ -516,7 +522,7 @@ plan; a linked plan also always contains the selected active-GitDir override.
 `mounts` uses the exact deterministic order passed to Docker after alias and nesting normalization. It excludes the
 materialized `host_mcp_channel` bind because that bind has a random generation-directory source;
 `host_mcp_endpoints` captures whether the channel is needed and what it forwards. Endpoint server names are excluded:
-multiple names selecting the same canonical address do not change container capabilities. `no_host_mcp` remains a
+multiple names selecting the same canonical address do not change container capabilities. `no_host_ports` remains a
 separate field so disabled discovery and enabled discovery with no eligible endpoints have distinct fingerprints.
 
 The canonical structure is encoded from ordered structs and slices, never maps or TOML bytes. The
@@ -527,7 +533,7 @@ The following values are deliberately excluded:
 - configured and invocation command argv, including Codex sandbox and Claude permission arguments;
 - the invocation working directory, which every `docker exec` supplies independently;
 - built image IDs, Dockerfile contents, and mutable-tag resolution results;
-- host-MCP server names, random channel-generation paths, and sidecar container/image identities;
+- host-MCP server names, host-port names, random channel-generation paths, and sidecar container/image identities;
 - one-time host materialization state for the unconditional worktree registry source;
 - separate project-identity, host-UID, ownership, and manager-protocol fields, which are validated independently
   before the fingerprint; project paths still appear naturally in the normalized mount entries.
@@ -560,13 +566,12 @@ canonical fingerprint structure, and both owning design docs in one change.
 
 After file layering, only explicitly supplied launcher flags override the config. In particular:
 
-- an omitted `--no-host-mcp` preserves `common.no_host_mcp`;
-- `--no-host-mcp` sets it to `true` for one invocation;
-- `--no-host-mcp=false` sets it to `false` for one invocation;
+- an omitted `--no-host-ports` preserves `common.no_host_ports`;
+- `--no-host-ports` sets it to `true` for one invocation;
+- `--no-host-ports=false` sets it to `false` for one invocation;
+- no flag sets a host port: the `[host_ports]` section is the only source;
 - an omitted `--image` preserves `common.image` and does not set explicit-image intent;
 - an explicit `--image` replaces the image and bypasses `.agents-safe/Dockerfile` for that invocation;
-- `--ollama-enabled[=BOOL]` decides the Ollama request for one invocation, ahead of `ollama.mode` and the product's
-  `ollama_enabled` key.
 
 `codex.arguments` is default argv in native Codex form. Invocation arguments are combined using the
 [Codex command policy](agents-safe.md#codex-executable-and-process): when invocation arguments explicitly select a
@@ -668,7 +673,7 @@ ancestor exposes the same source subtree with the required mode. This preserves 
 fingerprint is computed from this normalized physical mount list, not from redundant logical aliases.
 
 The `host_mcp_channel` role is conditional. Its `runtime://host-mcp-channel` source is not treated as a filesystem
-path. The launcher materializes it only when `common.no_host_mcp` is `false`, the role remains in the resolved list,
+path. The launcher materializes it only when `common.no_host_ports` is `false`, the role remains in the resolved list,
 and eligible endpoints exist. Otherwise the session has no channel mount. Channel creation and lifetime remain owned by
 [Host MCP Access](host-mcp-forwarding.md).
 
@@ -724,7 +729,7 @@ must be treated as accessible to project code.
 - Config image and explicit CLI-image intent retain distinct project-Dockerfile behavior.
 - Explicit invocation sandbox arguments suppress the configured default sandbox pair.
 - Explicit invocation permission arguments suppress Claude's configured automatic-mode default.
-- Host-MCP mount presence follows `no_host_mcp` and endpoint eligibility.
+- Host-MCP mount presence follows `no_host_ports` and endpoint eligibility.
 - Real Sysbox smoke compares the normalized physical plan with session-container `docker inspect` output and traces
   every bind back to serialized logical roles or the two launcher-derived guards.
 

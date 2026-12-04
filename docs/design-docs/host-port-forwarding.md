@@ -1,6 +1,6 @@
 # Host Port Forwarding into Shared Agent Containers
 
-Status: Proposed
+Status: Implemented
 
 Scope:
 
@@ -12,10 +12,6 @@ Scope:
 The relay sidecar, the channel, and the container listeners remain owned by
 [Host MCP Access](host-mcp-forwarding.md). Typed configuration, layering, and the creation fingerprint remain owned
 by [Project Launcher Configuration](project-launcher-configuration.md).
-
-This design replaces the Ollama-specific forwarding in [Safe Cline Integration](cline-safe.md): its sections
-"Ollama Forwarding" and "Asymmetric Reuse", the `[ollama]` section, the `ollama_enabled` product keys, the
-`--ollama-enabled` flag, and the `agents-safe.ollama` label. None of them was released.
 
 ## Purpose and Intent
 
@@ -303,4 +299,4 @@ Not fixed by this design, left to the implementation:
 
 - [Host MCP Access from Shared Agent Containers](host-mcp-forwarding.md)
 - [Project Launcher Configuration](project-launcher-configuration.md)
-- [Safe Cline Integration with Host Ollama](cline-safe.md)
+- [Safe Cline Integration](cline-safe.md)

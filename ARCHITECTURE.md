@@ -35,7 +35,7 @@ read-only. The image contains no product executable. `make docker-build` initial
 the local image, while each `<product>-safe update` refreshes its own volume without a rebuild. Each updater uses an
 ordinary maintenance container with only its installation volume read-write. Host Codex, Claude, and Cline state
 remain separate writable binds; sharing is limited to the project/runtime resources exposed by the common creation
-plan. A host-loopback Ollama endpoint, when a launch requests it, rides the same relay as host MCP endpoints.
+plan. Host-loopback ports from the launcher configuration ride the same relay as host MCP endpoints.
 
 ## Core Modules
 
@@ -58,7 +58,7 @@ both the module paths and document links.
 | `internal/launcher/dockercli/` | Typed adapter for the host Docker CLI. | [Safe environment](docs/design-docs/agents-safe.md) |
 | `cmd/agents-safe-session/` | Container CLI. | [Session manager](docs/design-docs/go-session-manager.md) |
 | `internal/container/` | Container bootstrap. | [Session manager](docs/design-docs/go-session-manager.md) |
-| `internal/launcher/hostmcp/` | MCP endpoint discovery. | [Host MCP Access](docs/design-docs/host-mcp-forwarding.md) |
+| `internal/launcher/hostmcp/` | MCP and host-port endpoints. | [Host MCP Access](docs/design-docs/host-mcp-forwarding.md) |
 | `internal/mcpchannel/` | MCP channel wire contract. | [Host MCP Access](docs/design-docs/host-mcp-forwarding.md) |
 | `internal/relay/` | Host MCP relay sidecar. | [Host MCP Access](docs/design-docs/host-mcp-forwarding.md) |
 | `internal/session/` | Command lifecycle. | [Session manager](docs/design-docs/go-session-manager.md) |
@@ -107,8 +107,10 @@ both the module paths and document links.
   [Persistent Container Codex Installation](docs/design-docs/persistent-codex-installation.md).
 - Claude state, executable volume, command policy, installation, and update changes belong to
   [Safe Claude Code Integration](docs/design-docs/claude-safe.md).
-- Cline state, hub isolation, executable volume, Ollama forwarding policy, and asymmetric reuse belong to
-  [Safe Cline Integration with Host Ollama](docs/design-docs/cline-safe.md).
+- Cline state, hub isolation, and executable volume belong to
+  [Safe Cline Integration](docs/design-docs/cline-safe.md).
+- The `[host_ports]` section, the built-in Ollama port, and the `--no-host-ports` switch belong to
+  [Host Port Forwarding](docs/design-docs/host-port-forwarding.md).
 - Project initialization, typed local config, and CLI precedence belong to
   [Project Launcher Configuration](docs/design-docs/project-launcher-configuration.md).
 - Project-image discovery, automatic builds, BuildKit caching, and compatibility validation belong to

@@ -1,8 +1,9 @@
-// Package hostmcp resolves the host MCP endpoints a launch forwards into its session container.
+// Package hostmcp resolves the host endpoints a launch forwards into its session container.
 //
-// It owns reading trusted Codex and Claude host configuration, loopback selection, endpoint
-// identity, listener expansion, and collision rejection. It never rewrites the user's configuration
-// and never grants host-loopback access from repository-controlled configuration.
+// It reads trusted Codex, Claude, and Cline host configuration and accepts host ports from the launcher
+// configuration. It owns loopback selection, endpoint identity, listener expansion, and collision rejection. It
+// never rewrites the user's configuration, and product configuration inside the repository never widens
+// host-loopback access.
 package hostmcp
 
 import (

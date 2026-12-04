@@ -1,4 +1,4 @@
-# Safe Cline Integration with Host Ollama
+# Safe Cline Integration
 
 Status: Implemented
 
@@ -7,15 +7,14 @@ Scope:
 - the `cline-safe` host command and Cline CLI argv policy;
 - host Cline state exposed to managed sessions, and isolation of Cline's hub daemon from the host;
 - the Docker-managed Cline installation and update path;
-- forwarding of a host-loopback Ollama endpoint into the session container, per product;
-- Cline as a third source of host-loopback MCP endpoints;
-- asymmetric reuse of a running or stopped session container with respect to Ollama forwarding.
+- Cline as a third source of host-loopback MCP endpoints.
 
 The common Sysbox boundary, mounts, identity, nested Docker, and lifecycle remain owned by
 [Safe Environment](agents-safe.md) and [Go Session Manager](go-session-manager.md). The relay sidecar, channel, and
 container listeners remain owned by [Host MCP Access](host-mcp-forwarding.md). Typed configuration and the creation
-fingerprint remain owned by [Project Launcher Configuration](project-launcher-configuration.md). This document
-states the changes it requires in each.
+fingerprint remain owned by [Project Launcher Configuration](project-launcher-configuration.md). Host loopback ports
+such as Ollama's are owned by [Host Port Forwarding](host-port-forwarding.md). This document states the changes it
+requires in each.
 
 ## Purpose and Intent
 
@@ -25,9 +24,9 @@ Cline is a terminal coding agent that can drive a local model through Ollama. Th
 it listens on `127.0.0.1:11434` and holds the downloaded models. The environment can launch Codex and Claude Code,
 but there is no managed Cline installation, no Cline state, and no product launcher.
 
-Even an ad hoc Cline started through `agents-safe` cannot reach Ollama. Cline's provider config stores
-`http://127.0.0.1:11434`, and inside the container that address is the container's own loopback. This is the same
-two-barrier problem that [Host MCP Access](host-mcp-forwarding.md#problem) solves for MCP servers.
+Even an ad hoc Cline started through `agents-safe` has no `~/.cline` and cannot reach Ollama. Cline's provider
+config stores `http://127.0.0.1:11434`, and inside the container that address is the container's own loopback. This
+is the same two-barrier problem that [Host MCP Access](host-mcp-forwarding.md#problem) solves for MCP servers.
 
 ### Worked Example
 
@@ -42,17 +41,12 @@ terminal B: agents-safe -- cline    -> no managed Cline, no ~/.cline
 After:
 
 ```text
-terminal A: cline-safe  -> managed project container, Ollama forwarded -> host Ollama, host models
-terminal B: claude-safe -> joins the same container; the forward is present but unused
+terminal A: cline-safe  -> managed project container, managed Cline, host ~/.cline state
+terminal B: claude-safe -> joins the same container
 ```
 
-Joining in the other order is refused with a precise hint:
-
-```text
-terminal A: codex-safe  -> container created without the Ollama forward
-terminal B: cline-safe  -> refused: the session lacks the Ollama forward 127.0.0.1:11434;
-                           finish the active session, or set [ollama] mode = "on" for mixed use
-```
+Cline reaches host Ollama through the built-in `ollama` host port; see
+[Host Port Forwarding](host-port-forwarding.md). Cline has no forwarding of its own.
 
 ### Chosen Shape
 
@@ -62,40 +56,34 @@ terminal B: cline-safe  -> refused: the session lacks the Ollama forward 127.0.0
   read-only into every session.
 - State: host `~/.cline` mounted read-write at the same path, so providers, models, MCP settings, rules, hooks,
   skills, and session transcripts are shared with host Cline; Cline's databases are kept per project.
-- Ollama: one explicitly configured endpoint, forwarded through the existing relay sidecar. Each product decides
-  whether it needs the forward; Cline needs it by default, the other products do not.
 - MCP: Cline's trusted global MCP settings join the existing host-MCP endpoint union.
-- Reuse: a container that has the Ollama forward serves every product; one without it serves only products that do
-  not request it.
+- Shared session: every cold session receives the same volumes and mounts, so any product can join a container
+  created by `cline-safe`, and the reverse.
 
 ### Success Criteria
 
 - `cline-safe` with host Cline configured for Ollama reaches the host model with no change to Cline config or to
-  Ollama's bind address.
+  Ollama's bind address, through the built-in `ollama` host port.
 - Any product can join a container created by `cline-safe`.
-- A product that requests the Ollama forward is refused, with an actionable message, by a container that lacks it.
-- `[ollama] mode = "on"` makes every launch order work.
 - Host Cline and container Cline never attach to each other's hub daemon.
 - A project session cannot modify the managed Cline installation.
 
 ### Tradeoff
 
-Per-product defaults make the creation order matter. Asymmetric reuse removes the harmless direction (an unused
-forward) from the conflict set but keeps the harmful one. A live addition of a forward to a running relay would remove
-the conflict entirely; it is rejected for now because relay endpoints and container listeners are creation-time state.
+The managed installation is one more daemon-local volume that every session mounts, whichever product created it.
+A session therefore carries Cline's volume even when no one uses Cline, and the fingerprint schema changes once.
 
 ## Contract
 
 ### 1. Public Command
 
-`cline-safe [common launcher flags] [--ollama-enabled[=BOOL]] [-- CLINE ARG...]` always executes the managed Cline
+`cline-safe [common launcher flags] [-- CLINE ARG...]` always executes the managed Cline
 binary. Arguments after `--` are Cline arguments, never an arbitrary executable and never shell text.
 
 - Default argv: none. Cline already defaults to tool auto-approval; `[cline].arguments` are prepended exactly as
   `[codex].arguments` and `[claude].arguments` are.
 - `cline-safe update`: dispatched before Git discovery. It needs the host Docker daemon and default image, but no
   project and no Sysbox. `cline-safe -- update` remains a normal in-session Cline invocation.
-- `--ollama-enabled[=BOOL]`: accepted by every `*-safe` command; see [section 5](#5-ollama-forwarding).
 
 ### 2. Cline State
 
@@ -180,111 +168,22 @@ rather than adding `npm` to the image, because that is a new dependency. Every s
 
 Updating the volume does not restart active sessions; the next process start observes the new binary.
 
-### 5. Ollama Forwarding
-
-#### Configuration
-
-A new portable section, valid in `common.toml` and `config.toml`:
-
-```toml
-[ollama]
-mode = "auto"                   # on | off | auto
-url  = "http://127.0.0.1:11434"
-```
-
-Each product section gains one portable key:
-
-```toml
-[cline]
-ollama_enabled = true
-
-[codex]
-ollama_enabled = false
-
-[claude]
-ollama_enabled = false
-
-[agents]
-ollama_enabled = false
-```
-
-Generated `common.toml` includes `[ollama]` with its defaults and the new `[cline]` section. Existing `common.toml`
-files are never rewritten; missing keys take the defaults above.
-
-#### Resolution
-
-The launching command resolves one boolean, "this launch requests the Ollama forward":
-
-1. explicit `--ollama-enabled[=BOOL]` on the command line;
-2. otherwise `mode = "on"` → true, `mode = "off"` → false;
-3. otherwise (`auto`) the launching product's `ollama_enabled`;
-4. otherwise the product default: true for `cline-safe`, false for `codex-safe`, `claude-safe`, and `agents-safe`.
-
-`--no-host-mcp` does not affect this resolution. MCP and Ollama are separate capabilities.
-
-#### Endpoint
-
-`url` is parsed with the same loopback rules as host-MCP URLs:
-
-- loopback host with an explicit or scheme-default port: the endpoint is `host:port`;
-- non-loopback host: nothing is forwarded, because the address is already reachable through ordinary container egress;
-- malformed URL or invalid port: launch fails.
-
-`url` must name the same host and port that Cline dials. The default matches an explicit Cline base URL of
-`http://127.0.0.1:11434`. A Cline left on its `localhost` default needs `url = "http://localhost:11434"`, which
-follows the host-MCP listener rules for `localhost`. The launcher neither reads nor warns about Cline's own base URL.
-
-When requested, the endpoint is added to the relay endpoint set. An Ollama endpoint identical to an MCP endpoint is
-deduplicated; one that contends for the same container listener with a different destination is a collision and
-fails the launch.
-
-The startup banner prints the forward before the command starts:
-
-```text
-Forwarding host Ollama endpoint: 127.0.0.1:11434
-```
-
-A host where nothing listens on the port does not fail the launch. Cline reports Ollama as unavailable, and a later
-request succeeds once Ollama is started.
-
-### 6. Asymmetric Reuse
-
-The Ollama endpoint is not part of the creation fingerprint hash. It is recorded in a separate container label:
-
-- `agents-safe.ollama`: the canonical `host:port`, or the literal `absent`.
-
-Reuse of a running or stopped session container requires both:
-
-- the existing `agents-safe.launch-config` fingerprint matches;
-- either this launch does not request the forward, or the container's `agents-safe.ollama` equals the requested
-  endpoint.
-
-A mismatch follows the existing active-container mismatch path. The message names the missing or different endpoint
-and suggests `[ollama] mode = "on"` for mixed-product use. `--force-exec` keeps its current meaning: it executes in the
-existing container anyway, without the forward.
-
-A container created before this label existed has no label and is treated as `absent`.
-
-Restarting a stopped container or recreating its sidecar rebuilds the relay from the container's recorded endpoint
-set, including `agents-safe.ollama`, never from the current launch. A reusing launch that does not request the forward
-therefore keeps it intact for other products.
-
-### 7. Cline MCP Endpoints
+### 5. Cline MCP Endpoints
 
 Cline's global MCP settings become a third trusted source for [Host MCP Access](host-mcp-forwarding.md):
 
 - source: `mcpServers` in Cline's resolved `cline_mcp_settings.json` under the host Cline data directory;
 - eligible entries: loopback HTTP URLs, under the same rules as Codex and Claude entries;
 - banner names: `cline:<server>`;
-- `--no-host-mcp` skips this source with the others.
+- `--no-host-ports` skips this source with the others.
 
 A missing file contributes nothing. An unreadable or unparsable file fails preflight, as for the other trusted
 sources. Repository-level Cline configuration (`.clinerules` and similar) never widens host loopback access.
 
-### 8. Shared Session Contract
+### 6. Shared Session Contract
 
 Every cold session receives all three executable volumes and all resolved state mounts, so the creating product never
-determines whether another can join, apart from the Ollama rule in [section 6](#6-asymmetric-reuse).
+determines whether another can join.
 
 The new implicit volume and the new `cline_state` role increment the fingerprint `schema_version`. Every container
 created by an older launcher becomes incompatible once, through the normal mismatch path.
@@ -292,39 +191,30 @@ created by an older launcher becomes incompatible once, through the normal misma
 ## Boundaries and Non-Goals
 
 - Ollama itself, its models, and its bind address are host-owned; the launcher neither starts nor configures them.
-- Only one Ollama endpoint is supported; there is no list of model servers.
-- Ollama endpoints are not discovered from Cline or any other product config; `[ollama].url` is the only source.
-- No live addition of a forward to a running session; the forward set is creation-time state.
+- Forwarding any host loopback port is owned by [Host Port Forwarding](host-port-forwarding.md). Cline's own provider
+  settings are not read.
 - Cline's `--worktree` creates worktrees under `~/.cline/worktrees/`, outside the mounted project; it is not handled.
 - Cline's hub daemon and `--zen` background sessions are not session-lifetime leases.
 - Host `CLINE_DIR` is not honored.
-- Codex `--oss` or any other product's use of Ollama is not configured by the launcher; `ollama_enabled` only makes
-  the endpoint reachable.
 
 ## Test Plan
 
 - Command tests: argv precedence, `[cline].arguments`, update dispatch without Git or Sysbox, exit codes.
 - Resolver tests: `cline_state` present, absent, and omitted from a full mount snapshot.
-- Ollama resolution tests: every CLI × mode × product-key × product-default combination, and non-loopback, malformed,
-  and colliding URLs.
-- Reuse tests: requested-vs-label matrix for running and stopped containers, the unlabeled legacy case, and
-  `--force-exec`.
 - Host-MCP tests: Cline JSON source, deduplication across all three products, collision and parse failures.
 - Docker request tests: read-only `agents-safe-cline` volume, `CLINE_NO_AUTO_UPDATE`, container-local
-  `CLINE_HUB_DISCOVERY_PATH`, `agents-safe.ollama` label.
+  `CLINE_HUB_DISCOVERY_PATH`.
 - Updater probe in ordinary Docker: integrity failure aborts without replacing the binary, and the extracted binary
   runs `--version`.
-- Sysbox smoke tests: Cline state round-trip, read-only installation, a stub HTTP server on host loopback reachable
-  at the same address from the container, a hub record created in the container not appearing in host `~/.cline`,
-  and `cline-safe` joining a `codex-safe` container only when `mode = "on"`.
+- Sysbox smoke tests: Cline state round-trip, read-only installation, a hub record created in the container not
+  appearing in host `~/.cline`, and `cline-safe` joining a `codex-safe` container.
 
 ## Where the Code Lives
 
 - `cmd/cline-safe/`: public launch and update dispatch.
-- `internal/cli/`, `internal/launchcli/`: shared parsing, `--ollama-enabled`, product argv selection.
-- `internal/launcher/projectenv/`: `[ollama]`, `[cline]`, and `ollama_enabled` schema and overlays.
-- `internal/launcher/`: `cline.go`, `cline_update.go`, Cline state mount, exec environment, Ollama endpoint and
-  label, the `ollamaMismatch` reuse predicate, and recorded-relay recovery in `host_mcp.go`.
+- `internal/cli/`, `internal/launchcli/`: shared parsing and product argv selection.
+- `internal/launcher/projectenv/`: the `[cline]` schema and overlays.
+- `internal/launcher/`: `cline.go`, `cline_update.go`, Cline state mount, and exec environment.
 - `internal/launcher/hostmcp/`: Cline MCP settings source.
 - `container/cline-safe-update`, `container/Dockerfile`: updater and session environment.
 - `tests/smoke/`: real Docker/Sysbox boundary.

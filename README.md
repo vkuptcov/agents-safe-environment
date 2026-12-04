@@ -6,7 +6,7 @@ you are already in. Install once; normal projects need no configuration.
 ```bash
 codex-safe                 # open Codex
 claude-safe                # open Claude Code
-cline-safe                 # open Cline, with host Ollama reachable
+cline-safe                 # open Cline; host Ollama is reachable through the default host port
 agents-safe bash           # open a shell
 agents-safe make test      # run a project command
 ```
@@ -197,26 +197,32 @@ cline-safe
 cline-safe -- --model devstral-small-2:latest
 ```
 
-Ollama runs on the host. `cline-safe` forwards its loopback endpoint into the container at the same address, so a
-Cline provider configured with `http://127.0.0.1:11434` works unchanged. The endpoint and policy live in the tracked
-`.agents-safe/common.toml`:
-
-```toml
-[ollama]
-mode = "auto"                   # on | off | auto
-url  = "http://127.0.0.1:11434" # must match the host and port Cline dials
-
-[cline]
-ollama_enabled = true           # codex, claude, and agents default to false
-```
-
-In `auto` mode each launcher's `ollama_enabled` decides; every launcher also accepts `--ollama-enabled[=BOOL]`. A
-session created without the forward refuses a launch that needs it, so set `mode = "on"` when Codex or Claude may open
-the session before Cline.
+Ollama runs on the host. By default every session forwards the host loopback port `11434` into the container at the
+same address, so a Cline provider configured with `http://127.0.0.1:11434` works unchanged. No configuration is needed.
 
 Host `~/.cline` is shared, including providers, MCP settings, rules, and session transcripts. Cline databases (session
 index, tasks, schedules, hub state) are kept per project under `~/.cline/data/agents-safe/`, so a container Cline
 never interferes with host Cline. `cline-safe update` refreshes the shared Linux Cline installation.
+
+### Host ports
+
+To forward other host services, such as a model gateway, list them by name in `.agents-safe/common.toml` (shared with
+the team) or `.agents-safe/config.toml` (this worktree only):
+
+```toml
+[host_ports]
+ollama = 11434
+stratallm = 4000
+```
+
+Each port is reachable inside the container as `localhost:<port>`. Every launcher forwards the same set, so any
+product can join any session. A section in `config.toml` replaces the one in `common.toml`, and a present section
+replaces the built-in `ollama = 11434`; an empty `[host_ports]` forwards nothing. A changed list takes effect in a new
+session.
+
+`--no-host-ports` (or `no_host_ports = true` in the `[common]` table) turns off every host forward for the session,
+host MCP servers included. Details: [Host Port Forwarding](docs/design-docs/host-port-forwarding.md).
+
 
 ### Any command
 
