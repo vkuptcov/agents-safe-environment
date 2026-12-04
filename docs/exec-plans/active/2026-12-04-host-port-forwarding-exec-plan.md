@@ -212,7 +212,8 @@ Tasks:
 
 1. Rename the flag to `--no-host-ports` with help text
    `disable host forwarding: no product config read, no ports, no relay, no mount`. Rename the override fields to
-   `NoHostPorts`; `Options.NoHostMCP` was already renamed in Task 3. Add a CLI test that `--no-host-mcp` and `--ollama-enabled` are rejected.
+   `NoHostPorts`; `Options.NoHostMCP` was already renamed in Task 3.
+   Add a CLI test that `--no-host-mcp` and `--ollama-enabled` are rejected.
 2. Update the usage text in every `cmd/*-safe/main.go`.
 3. Remove from `projectenv`: `OllamaConfig`, `OllamaMode`, `DefaultOllamaURL`, `ResolveOllamaRequest`,
    `validateOllama`, the `ollama_enabled` keys and overlays, `ProductAgents`, and the `[ollama]` part of
