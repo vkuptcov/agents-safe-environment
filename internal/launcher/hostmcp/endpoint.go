@@ -35,6 +35,15 @@ type Endpoint struct {
 	Names []string
 }
 
+// PortNameQualifier prefixes the name of an endpoint that came from the [host_ports] section.
+const PortNameQualifier = "host_ports:"
+
+// PortEndpoint is the endpoint for one configured host port. It uses the host name localhost, so the
+// container listens on both loopback addresses and the relay dials the host's localhost.
+func PortEndpoint(name string, port int) Endpoint {
+	return Endpoint{Host: localhostName, Port: port, Names: []string{PortNameQualifier + name}}
+}
+
 // Address is the endpoint's canonical host:port form, as the relay dials it.
 func (endpoint Endpoint) Address() string {
 	return net.JoinHostPort(endpoint.Host, strconv.Itoa(endpoint.Port))
@@ -152,8 +161,7 @@ type CollisionError struct {
 
 func (err *CollisionError) Error() string {
 	return fmt.Sprintf(
-		"host MCP servers %s (%s) and %s (%s) both need container listener %s; "+
-			"name both endpoints explicitly or remove one",
+		"host endpoints %s (%s) and %s (%s) both need container listener %s; remove one of them",
 		strings.Join(err.First.Names, ", "), err.First.Address(),
 		strings.Join(err.Second.Names, ", "), err.Second.Address(),
 		err.Address,
