@@ -252,13 +252,13 @@ before `common.toml` existed add the `!common.toml` line manually.
 
 ```go
 type ProjectConfig struct {
-	Common CommonConfig `toml:"common"`
-	Codex  CodexConfig  `toml:"codex"`
-	Claude ClaudeConfig `toml:"claude"`
-	Cline  ClineConfig  `toml:"cline"`
-	Agents AgentsConfig `toml:"agents"`
+	Common CommonConfig  `toml:"common"`
+	Codex  ProductConfig `toml:"codex"`
+	Claude ProductConfig `toml:"claude"`
+	Cline  ProductConfig `toml:"cline"`
+	Agents AgentsConfig  `toml:"agents"`
 	// HostPorts maps a name to a host loopback port. A nil map means no layer had the section.
-	HostPorts map[string]int `toml:"host_ports,omitempty"`
+	HostPorts map[string]int `toml:"host_ports"`
 }
 
 type CommonConfig struct {
@@ -268,7 +268,7 @@ type CommonConfig struct {
 	Mounts        []MountConfig     `toml:"mounts"`
 }
 
-// CodexConfig, ClaudeConfig, and ClineConfig share one shape.
+// ProductConfig is the shape of every product section.
 type ProductConfig struct {
 	Arguments []string `toml:"arguments"`
 }
@@ -287,8 +287,7 @@ type MountConfig struct {
 }
 ```
 
-`CommonConfig` applies to all launchers. `CodexConfig`, `ClaudeConfig`, and `ClineConfig` contain their product's
-default argv.
+`CommonConfig` applies to all launchers. Each `ProductConfig` section contains its product's default argv.
 `AgentsConfig` is an empty reserved section until `agents-safe` has launcher-specific defaults. `MountRole` gives role
 constants and downstream launch-plan APIs one shared domain type. `MountConfig.Comment` is serialized documentation and
 does not affect Docker arguments.

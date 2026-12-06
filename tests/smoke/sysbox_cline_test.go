@@ -35,13 +35,11 @@ func TestSysboxClineStateHubAndHostPort(t *testing.T) {
 	writeHostPortsConfig(t, fixture.project.worktree, hostPortName+" = "+stub.port())
 	t.Cleanup(func() { fixture.removeHostMCPSidecars() })
 
-	report := filepath.Join(fixture.project.worktree, "host-port.report")
-	ready := filepath.Join(fixture.project.worktree, "host-port.ready")
-	release := filepath.Join(fixture.project.worktree, "host-port.release")
+	probe := newProbeArtifacts(fixture.project.worktree, "host-port")
 	hold := fixture.launcher.start(fixture.project.worktree,
-		"bash", "-c", probeLoopbackNames(stub.port(), "127.0.0.1", "localhost"), "bash", report, ready, release)
-	fixture.waitForFile(ready, hold)
-	observed := parseReport(t, report)
+		"bash", "-c", probeLoopbackNames(stub.port(), "127.0.0.1", "localhost"), "bash", probe.report, probe.ready, probe.release)
+	fixture.waitForFile(probe.ready, hold)
+	observed := parseReport(t, probe.report)
 	require.Equal(t, stub.response, observed["127.0.0.1"],
 		"the container must reach the host port at http://127.0.0.1:<port>")
 	require.Equal(t, stub.response, observed["localhost"],
@@ -72,7 +70,7 @@ func TestSysboxClineStateHubAndHostPort(t *testing.T) {
 	_, err = os.Stat(filepath.Join(clineHome, "data", "db"))
 	require.True(t, os.IsNotExist(err), "the container hub must not open host Cline databases: %v", err)
 
-	fixture.release(release, hold, "host-port hold command")
+	fixture.release(probe.release, hold, "host-port hold command")
 	fixture.docker.waitForContainerRemoval()
 	requireHostOwnership(t, clineHome)
 }

@@ -37,13 +37,13 @@ type Endpoint struct {
 	Names []string
 }
 
-// PortNameQualifier prefixes the name of an endpoint that came from the [host_ports] section.
-const PortNameQualifier = "host_ports:"
+// portNameQualifier prefixes the name of an endpoint that came from the [host_ports] section.
+const portNameQualifier = "host_ports:"
 
 // PortEndpoint is the endpoint for one configured host port. It uses the host name localhost, so the
 // container listens on both loopback addresses and the relay dials the host's localhost.
 func PortEndpoint(name string, port int) Endpoint {
-	return Endpoint{Host: localhostName, Port: port, Names: []string{PortNameQualifier + name}}
+	return Endpoint{Host: localhostName, Port: port, Names: []string{portNameQualifier + name}}
 }
 
 // Address is the endpoint's canonical host:port form, as the relay dials it.

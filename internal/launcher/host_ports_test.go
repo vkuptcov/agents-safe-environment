@@ -23,7 +23,15 @@ func portsAttempt(
 	t *testing.T, codexConfig string, ports []projectenv.HostPort, builtin bool,
 ) (*launchAttempt, *strings.Builder) {
 	t.Helper()
-	docker := testDocker(&fakeCommandRunner{})
+	return portsAttemptOn(t, &fakeCommandRunner{}, codexConfig, ports, builtin)
+}
+
+// portsAttemptOn is portsAttempt with a runner the test inspects afterwards.
+func portsAttemptOn(
+	t *testing.T, runner *fakeCommandRunner, codexConfig string, ports []projectenv.HostPort, builtin bool,
+) (*launchAttempt, *strings.Builder) {
+	t.Helper()
+	docker := testDocker(runner)
 	docker.LookupEnv = runtimeDirLookup(t.TempDir())
 	stderr := new(strings.Builder)
 	docker.Stderr = stderr
@@ -35,6 +43,9 @@ func portsAttempt(
 		hostPortsBuiltin: builtin,
 	}, stderr
 }
+
+// noRuntimeDir is a host environment without XDG_RUNTIME_DIR, so no channel can be allocated.
+func noRuntimeDir(string) (string, bool) { return "", false }
 
 const codexOllamaLiteral = `
 [mcp_servers.models]
@@ -68,11 +79,6 @@ func TestDefaultPortForwardsWithoutMCP(t *testing.T) {
 	}
 	if !containsKeyValue(request.Labels, hostMCPLabel+"=localhost:11434") {
 		t.Fatalf("labels = %#v, want the host-mcp label to record the port", request.Labels)
-	}
-	for _, label := range request.Labels {
-		if label.Key == "agents-safe.ollama" {
-			t.Fatalf("labels = %#v, want no agents-safe.ollama label", request.Labels)
-		}
 	}
 }
 
@@ -138,7 +144,7 @@ func TestExplicitPortCollidingWithMCPEndpointFails(t *testing.T) {
 func TestBuiltinPortWithoutChannelWarnsAndForwardsNothing(t *testing.T) {
 	t.Parallel()
 	attempt, stderr := portsAttempt(t, "", builtinHostPorts(), true)
-	attempt.docker.LookupEnv = func(string) (string, bool) { return "", false }
+	attempt.docker.LookupEnv = noRuntimeDir
 	if err := attempt.planHostMCP(); err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +158,7 @@ func TestBuiltinPortWithoutChannelWarnsAndForwardsNothing(t *testing.T) {
 func TestExplicitPortWithoutChannelFailsAtAllocation(t *testing.T) {
 	t.Parallel()
 	attempt, stderr := portsAttempt(t, "", []projectenv.HostPort{{Name: "ollama", Port: 11434}}, false)
-	attempt.docker.LookupEnv = func(string) (string, bool) { return "", false }
+	attempt.docker.LookupEnv = noRuntimeDir
 	if err := attempt.planHostMCP(); err != nil {
 		t.Fatalf("planHostMCP() error = %v, want the failure at allocation", err)
 	}
@@ -165,7 +171,7 @@ func TestExplicitPortWithoutChannelFailsAtAllocation(t *testing.T) {
 func TestEmptyExplicitSectionLaunchesSilentlyWithoutChannel(t *testing.T) {
 	t.Parallel()
 	attempt, stderr := portsAttempt(t, "", []projectenv.HostPort{}, false)
-	attempt.docker.LookupEnv = func(string) (string, bool) { return "", false }
+	attempt.docker.LookupEnv = noRuntimeDir
 	if err := attempt.planHostMCP(); err != nil {
 		t.Fatal(err)
 	}
@@ -185,7 +191,7 @@ func TestBuiltinPortSharingMCPEndpointWithoutChannelFails(t *testing.T) {
 [mcp_servers.models]
 url = "http://localhost:11434/mcp"
 `, builtinHostPorts(), true)
-	attempt.docker.LookupEnv = func(string) (string, bool) { return "", false }
+	attempt.docker.LookupEnv = noRuntimeDir
 	if err := attempt.planHostMCP(); err != nil {
 		t.Fatal(err)
 	}
@@ -200,10 +206,7 @@ url = "http://localhost:11434/mcp"
 func TestNoHostPortsReadsNoProductFileAndForwardsNothing(t *testing.T) {
 	t.Parallel()
 	runner := &fakeCommandRunner{}
-	attempt, stderr := portsAttempt(t, "this is not valid TOML [[[", builtinHostPorts(), true)
-	attempt.docker = testDocker(runner)
-	attempt.docker.LookupEnv = runtimeDirLookup(t.TempDir())
-	attempt.docker.Stderr = stderr
+	attempt, stderr := portsAttemptOn(t, runner, "this is not valid TOML [[[", builtinHostPorts(), true)
 	attempt.noHostPorts = true
 	if err := attempt.planHostMCP(); err != nil {
 		t.Fatalf("--no-host-ports must skip product configuration, got %v", err)

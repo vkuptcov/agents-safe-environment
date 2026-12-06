@@ -204,8 +204,8 @@ func DefaultProjectConfig(
 			PortableCommonConfig: projectenv.PortableCommonConfig{DockerStorage: projectenv.DefaultDockerStorage, Image: image},
 			HostCommonConfig:     projectenv.HostCommonConfig{Mounts: mounts},
 		},
-		Codex:  projectenv.CodexConfig{Arguments: append([]string(nil), codexDefaultSandboxArgs...)},
-		Claude: projectenv.ClaudeConfig{Arguments: append([]string(nil), claudeDefaultPermissionArgs...)},
+		Codex:  projectenv.ProductConfig{Arguments: append([]string(nil), codexDefaultSandboxArgs...)},
+		Claude: projectenv.ProductConfig{Arguments: append([]string(nil), claudeDefaultPermissionArgs...)},
 	}
 	if err := projectenv.Validate(config); err != nil {
 		return projectenv.ProjectConfig{}, fmt.Errorf("validate generated project configuration: %w", err)

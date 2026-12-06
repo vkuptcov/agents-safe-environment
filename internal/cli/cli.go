@@ -59,6 +59,8 @@ type Config struct {
 	DefaultImage string
 	// Usage is the full help block printed for --help and before usage errors.
 	Usage string
+	// UpdateUsage is the help block of a product launcher's update subcommand.
+	UpdateUsage string
 	// ValidateInvocation rejects config-independent command errors before project discovery. agents-safe uses it to
 	// reject a missing command; codex-safe accepts an empty invocation for interactive use.
 	ValidateInvocation func(args []string) error
@@ -181,33 +183,49 @@ func errorExitCode(err error) int {
 	return 1
 }
 
-// RunUpdate runs a product's `update` subcommand. It accepts no arguments besides --help, needs neither Git nor
+// ProductDependencies are the operations of a product launcher: a launch and the installation update.
+type ProductDependencies struct {
+	Launch Dependencies
+	// Update runs the product's updater in a maintenance container created from image.
+	Update func(ctx context.Context, image string, stdout, stderr io.Writer) error
+}
+
+// RunProduct runs a product launcher. A first argument of update selects the installation update; anything
+// else, including update after --, is a launch.
+func RunProduct(
+	ctx context.Context, cfg Config, args []string, stdout, stderr io.Writer, dependencies ProductDependencies,
+) int {
+	if len(args) > 0 && args[0] == "update" {
+		return runUpdate(ctx, cfg, args[1:], stdout, stderr, dependencies.Update)
+	}
+	return Run(ctx, cfg, args, stdout, stderr, dependencies.Launch)
+}
+
+// runUpdate runs a product's update subcommand. It accepts no arguments besides --help, needs neither Git nor
 // Sysbox, and propagates the maintenance container's exit code.
-func RunUpdate(
+func runUpdate(
 	ctx context.Context,
-	name string,
-	usage string,
-	image string,
+	cfg Config,
 	args []string,
 	stdout io.Writer,
 	stderr io.Writer,
 	update func(context.Context, string, io.Writer, io.Writer) error,
 ) int {
 	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
-		fmt.Fprintln(stdout, usage)
+		fmt.Fprintln(stdout, cfg.UpdateUsage)
 		return 0
 	}
 	if len(args) != 0 {
-		fmt.Fprintf(stderr, "%s update: arguments are not supported\n", name)
-		fmt.Fprintln(stderr, usage)
+		fmt.Fprintf(stderr, "%s update: arguments are not supported\n", cfg.Name)
+		fmt.Fprintln(stderr, cfg.UpdateUsage)
 		return 2
 	}
 	if update == nil {
-		fmt.Fprintf(stderr, "%s update: updater dependency is not configured\n", name)
+		fmt.Fprintf(stderr, "%s update: updater dependency is not configured\n", cfg.Name)
 		return 1
 	}
-	if err := update(ctx, image, stdout, stderr); err != nil {
-		fmt.Fprintf(stderr, "%s update: %v\n", name, err)
+	if err := update(ctx, cfg.DefaultImage, stdout, stderr); err != nil {
+		fmt.Fprintf(stderr, "%s update: %v\n", cfg.Name, err)
 		return errorExitCode(err)
 	}
 	return 0

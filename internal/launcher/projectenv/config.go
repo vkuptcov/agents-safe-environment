@@ -39,11 +39,11 @@ const (
 
 // ProjectConfig is the resolved launcher configuration: defaults overlaid by common.toml and config.toml.
 type ProjectConfig struct {
-	Common CommonConfig `toml:"common"`
-	Codex  CodexConfig  `toml:"codex"`
-	Claude ClaudeConfig `toml:"claude"`
-	Cline  ClineConfig  `toml:"cline"`
-	Agents AgentsConfig `toml:"agents"`
+	Common CommonConfig  `toml:"common"`
+	Codex  ProductConfig `toml:"codex"`
+	Claude ProductConfig `toml:"claude"`
+	Cline  ProductConfig `toml:"cline"`
+	Agents AgentsConfig  `toml:"agents"`
 	// HostPorts maps a name to a host loopback port. A nil map means no layer had the section, so the built-in
 	// default applies; a non-nil map, empty or not, means a section was present.
 	HostPorts map[string]int `toml:"host_ports"`
@@ -129,15 +129,6 @@ type ProductConfig struct {
 	Arguments []string `toml:"arguments"`
 }
 
-// CodexConfig contains command-time defaults for codex-safe.
-type CodexConfig = ProductConfig
-
-// ClaudeConfig contains command-time defaults for claude-safe.
-type ClaudeConfig = ProductConfig
-
-// ClineConfig contains command-time defaults for cline-safe.
-type ClineConfig = ProductConfig
-
 // AgentsConfig reserves a typed section for future agents-safe defaults.
 type AgentsConfig struct{}
 
@@ -180,9 +171,7 @@ func validateHostPorts(hostPorts map[string]int) error {
 	owners := make(map[int]string, len(hostPorts))
 	for _, name := range slices.Sorted(maps.Keys(hostPorts)) {
 		port := hostPorts[name]
-		if name == "" || strings.IndexFunc(name, func(r rune) bool {
-			return (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '_'
-		}) >= 0 {
+		if name == "" || strings.IndexFunc(name, nonCanonicalKeyRune) >= 0 {
 			return fmt.Errorf("host_ports name %q must use lowercase letters, digits, and _", name)
 		}
 		if port < 1 || port > 65535 {
@@ -225,15 +214,15 @@ type configOverlay struct {
 	Claude *productOverlay `toml:"claude"`
 	Cline  *productOverlay `toml:"cline"`
 	Agents *agentsOverlay  `toml:"agents"`
-	// HostPorts presence is decided from TOML metadata, because an empty table may decode to a nil map.
-	HostPorts map[string]int `toml:"host_ports"`
+	// HostPorts is non-nil when the layer has the section, even an empty one.
+	HostPorts *map[string]int `toml:"host_ports"`
 }
 
 type commonOverlay struct {
 	DockerStorage     *DockerStorageMode       `toml:"docker_storage"`
 	Image             *string                  `toml:"image"`
 	NoHostPorts       *bool                    `toml:"no_host_ports"`
-	NoHostMCP         *bool                    `toml:"no_host_mcp"` // silent alias of no_host_ports
+	NoHostMCP         *bool                    `toml:"no_host_mcp"` // silent alias, folded into NoHostPorts on load
 	UseHostPythonVenv *bool                    `toml:"use_host_python_venv"`
 	KeepContainer     *bool                    `toml:"keep_container"`
 	Mounts            *[]MountConfig           `toml:"mounts"`
@@ -358,11 +347,14 @@ func decodeLayer(projectRoot string, layer configLayer, config *ProjectConfig) (
 			}
 		}
 	}
-	if metadata.IsDefined("common", "no_host_mcp") && metadata.IsDefined("common", "no_host_ports") {
-		return nil, fmt.Errorf("project launcher config %q sets both common.no_host_mcp and common.no_host_ports; "+
-			"use common.no_host_ports", path)
+	if common := overlay.Common; common != nil && common.NoHostMCP != nil {
+		if common.NoHostPorts != nil {
+			return nil, fmt.Errorf("project launcher config %q sets both common.no_host_mcp and "+
+				"common.no_host_ports; use common.no_host_ports", path)
+		}
+		common.NoHostPorts = common.NoHostMCP
 	}
-	applyOverlay(config, overlay, metadata.IsDefined("host_ports"))
+	applyOverlay(config, overlay)
 	if err := Validate(*config); err != nil {
 		return nil, fmt.Errorf("validate project launcher config %q: %w", path, err)
 	}
@@ -393,14 +385,17 @@ func decodeLayer(projectRoot string, layer configLayer, config *ProjectConfig) (
 func nonCanonicalKey(metadata toml.MetaData) (toml.Key, bool) {
 	for _, key := range metadata.Keys() {
 		for _, part := range key {
-			if strings.IndexFunc(part, func(r rune) bool {
-				return (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '_'
-			}) >= 0 {
+			if strings.IndexFunc(part, nonCanonicalKeyRune) >= 0 {
 				return key, true
 			}
 		}
 	}
 	return nil, false
+}
+
+// nonCanonicalKeyRune reports a rune outside the lowercase ASCII letters, digits, and _ that every key uses.
+func nonCanonicalKeyRune(r rune) bool {
+	return (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '_'
 }
 
 // hostCommonKeys returns the TOML keys of HostCommonConfig, so the portable-layer rule follows the struct.
@@ -435,9 +430,9 @@ func Encode(config ProjectConfig, writer io.Writer) error {
 func EncodeCommon(config ProjectConfig, writer io.Writer) error {
 	return encodeValidated(config, struct {
 		Common PortableCommonConfig `toml:"common"`
-		Codex  CodexConfig          `toml:"codex"`
-		Claude ClaudeConfig         `toml:"claude"`
-		Cline  ClineConfig          `toml:"cline"`
+		Codex  ProductConfig        `toml:"codex"`
+		Claude ProductConfig        `toml:"claude"`
+		Cline  ProductConfig        `toml:"cline"`
 		Agents AgentsConfig         `toml:"agents"`
 	}{
 		config.Common.PortableCommonConfig, config.Codex, config.Claude, config.Cline, config.Agents,
@@ -512,10 +507,10 @@ func Validate(config ProjectConfig) error {
 	return nil
 }
 
-func applyOverlay(config *ProjectConfig, overlay configOverlay, hostPortsDefined bool) {
-	if hostPortsDefined {
-		config.HostPorts = make(map[string]int, len(overlay.HostPorts))
-		maps.Copy(config.HostPorts, overlay.HostPorts)
+func applyOverlay(config *ProjectConfig, overlay configOverlay) {
+	if overlay.HostPorts != nil {
+		config.HostPorts = make(map[string]int, len(*overlay.HostPorts))
+		maps.Copy(config.HostPorts, *overlay.HostPorts)
 	}
 	if overlay.Common != nil {
 		if overlay.Common.DockerStorage != nil {
@@ -523,9 +518,6 @@ func applyOverlay(config *ProjectConfig, overlay configOverlay, hostPortsDefined
 		}
 		if overlay.Common.Image != nil {
 			config.Common.Image = *overlay.Common.Image
-		}
-		if overlay.Common.NoHostMCP != nil {
-			config.Common.NoHostPorts = *overlay.Common.NoHostMCP
 		}
 		if overlay.Common.NoHostPorts != nil {
 			config.Common.NoHostPorts = *overlay.Common.NoHostPorts

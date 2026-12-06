@@ -61,7 +61,6 @@ func newSmokeFixtureFromLayout(t *testing.T, project projectLayout) *smokeFixtur
 		docker:   newDockerHarness(t, project),
 	}
 	t.Cleanup(fixture.docker.close)
-	fixture.cancelBuiltinHostPort()
 	return fixture
 }
 
@@ -164,16 +163,3 @@ var worktreeProbeScript string
 
 //go:embed testdata/nested-docker-probe.sh
 var nestedDockerProbeScript string
-
-// cancelBuiltinHostPort gives every checkout of the fixture an explicit empty [host_ports] section in its
-// tracked common.toml. Without it every session forwards the built-in Ollama port, which adds a relay sidecar,
-// a channel mount, and a banner line to scenarios that are not about forwarding. Forwarding tests overwrite the
-// file with their own section. The linked worktree is skipped while it does not exist, because a test may still
-// create it with `git worktree add`, which needs an absent path.
-func (fixture *smokeFixture) cancelBuiltinHostPort() {
-	fixture.t.Helper()
-	writeHostPortsConfig(fixture.t, fixture.project.primary)
-	if _, err := os.Stat(fixture.project.worktree); err == nil {
-		writeHostPortsConfig(fixture.t, fixture.project.worktree)
-	}
-}

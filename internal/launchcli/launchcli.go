@@ -14,6 +14,17 @@ import (
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher/projectenv"
 )
 
+// Dependencies returns the production operations a launcher binary hands to cli.Run.
+func Dependencies() cli.Dependencies {
+	return cli.Dependencies{
+		Discover:      gitproject.Discover,
+		ResolveConfig: ResolveConfig,
+		NewLauncher: func(hostHome string) (cli.Launcher, error) {
+			return launcher.NewDockerLauncher(hostHome)
+		},
+	}
+}
+
 // ResolveConfig resolves the host environment and project configuration for one discovered project and
 // flattens the result into the view cli.Run consumes.
 func ResolveConfig(

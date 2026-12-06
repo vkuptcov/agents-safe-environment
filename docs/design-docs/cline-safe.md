@@ -217,7 +217,7 @@ created by an older launcher becomes incompatible once, through the normal misma
 - `cmd/cline-safe/`: public launch and update dispatch.
 - `internal/cli/`, `internal/launchcli/`: shared parsing and product argv selection.
 - `internal/launcher/projectenv/`: the `[cline]` schema and overlays.
-- `internal/launcher/`: `cline.go`, `cline_update.go`, Cline state mount, and exec environment.
+- `internal/launcher/`: `cline.go`, `installation_update.go`, Cline state mount, and exec environment.
 - `internal/launcher/hostmcp/`: Cline MCP settings source.
 - `container/cline-safe-update`, `container/Dockerfile`: updater and session environment.
 - `tests/smoke/`: real Docker/Sysbox boundary.

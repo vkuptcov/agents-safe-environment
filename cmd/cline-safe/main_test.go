@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"io"
 	"reflect"
 	"strings"
 	"testing"
@@ -44,72 +43,6 @@ func TestConfigWarnsWhenHostClineStateIsAbsent(t *testing.T) {
 	}
 }
 
-func TestRunUpdateBypassesProjectDiscovery(t *testing.T) {
-	t.Parallel()
-	called := false
-	dependencies := commandDependencies{
-		launch: cli.Dependencies{Discover: func(context.Context, string) (gitproject.Project, error) {
-			t.Fatal("update must not discover a Git project")
-			return gitproject.Project{}, nil
-		}},
-		update: func(_ context.Context, image string, _, _ io.Writer) error {
-			called = true
-			if image != defaultImage {
-				t.Fatalf("image = %q, want %q", image, defaultImage)
-			}
-			return nil
-		},
-	}
-	if exit := run(context.Background(), []string{"update"}, io.Discard, io.Discard, dependencies); exit != 0 {
-		t.Fatalf("run(update) = %d", exit)
-	}
-	if !called {
-		t.Fatal("update dependency was not called")
-	}
-}
-
-func TestRunUpdateRejectsArguments(t *testing.T) {
-	t.Parallel()
-	called := false
-	stderr := new(bytes.Buffer)
-	exit := run(context.Background(), []string{"update", "latest"}, io.Discard, stderr, commandDependencies{
-		update: func(context.Context, string, io.Writer, io.Writer) error {
-			called = true
-			return nil
-		},
-	})
-	if exit != 2 || called || !strings.Contains(stderr.String(), "arguments are not supported") {
-		t.Fatalf("run(update latest) = %d, called = %t, stderr = %q", exit, called, stderr.String())
-	}
-}
-
-func TestRunUpdatePreservesContainerExitCode(t *testing.T) {
-	t.Parallel()
-	exit := run(context.Background(), []string{"update"}, io.Discard, io.Discard, commandDependencies{
-		update: func(context.Context, string, io.Writer, io.Writer) error {
-			return clitest.ExitError{Code: 23}
-		},
-	})
-	if exit != 23 {
-		t.Fatalf("run(update) = %d, want 23", exit)
-	}
-}
-
-func TestRunForwardsUpdateAfterSeparatorToCline(t *testing.T) {
-	t.Parallel()
-	recording := &clitest.RecordingLauncher{}
-	exit := run(context.Background(), []string{"--", "update"}, io.Discard, io.Discard, commandDependencies{
-		launch: clineDependencies(recording),
-		update: func(context.Context, string, io.Writer, io.Writer) error {
-			t.Fatal("cline-safe -- update must not call the host updater")
-			return nil
-		},
-	})
-	if exit != 0 || recording.Command[len(recording.Command)-1] != "update" {
-		t.Fatalf("run(-- update) = %d, command = %#v", exit, recording.Command)
-	}
-}
-
 func clineDependencies(productLauncher cli.Launcher) cli.Dependencies {
 	return cli.Dependencies{
 		Discover: func(context.Context, string) (gitproject.Project, error) { return gitproject.Project{}, nil },
@@ -118,7 +51,7 @@ func clineDependencies(productLauncher cli.Launcher) cli.Dependencies {
 				Plan:  launchplan.Plan{},
 				Image: "image",
 				ProjectConfig: projectenv.ProjectConfig{
-					Cline: projectenv.ClineConfig{Arguments: []string{"--plan"}},
+					Cline: projectenv.ProductConfig{Arguments: []string{"--plan"}},
 				},
 			}, nil
 		},

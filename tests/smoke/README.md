@@ -157,22 +157,21 @@ failures, cold-session reuse, and host ownership. `TestSysboxConcurrentUVCacheWo
 write one cache concurrently without a launcher lock; `TestSysboxUVCacheConfigMismatch` proves a live session is left
 untouched when its cache identity changes.
 
-`TestSysboxHostMCPForwardsLoopbackServer` and `TestSysboxHostMCPNoHostPortsMakesSentinelUnreachable` prove the relay
-path for a discovered MCP server and that `--no-host-ports` forwards nothing. The host-port tests prove the neutral
-`[host_ports]` forward:
+`TestSysboxHostMCPForwardsLoopbackServer` proves the relay path for a discovered MCP server.
+`TestSysboxNoHostPortsForwardsNothing` proves that `--no-host-ports` forwards neither a discovered MCP server nor a
+configured port. The host-port tests prove the neutral `[host_ports]` forward:
 
 - `TestSysboxClineStateHubAndHostPort`: a stub host server answers inside the container at both `127.0.0.1` and
   `localhost`; the test also records the Cline state and hub isolation.
 - `TestSysboxClineSharesSessionsWithOtherLaunchers`: `codex-safe`, `cline-safe`, and `agents-safe` enter each
   other's sessions in either order with the same container ID.
-- `TestSysboxHostPortsNoHostPortsMakesConfiguredPortUnreachable`: the switch also silences a configured port.
 - `TestSysboxHostPortsBuiltinOllamaPort`: the built-in `ollama = 11434` default works. The test skips when the host
   already uses port 11434 or has no `XDG_RUNTIME_DIR`.
 
-Every other scenario is not about forwarding. The shared fixture therefore writes an explicit empty `[host_ports]`
-section into the tracked `.agents-safe/common.toml` of each checkout, which cancels the built-in port and keeps those
-scenarios on the zero-relay path. Forwarding tests overwrite that file with `writeHostPortsConfig`, and a test that
-creates its own worktree writes the empty section there too.
+Every other scenario is not about forwarding. The baseline commit of the fixture repository therefore tracks
+`.agents-safe/common.toml` with an explicit empty `[host_ports]` section. Git puts the file into every worktree,
+which cancels the built-in port and keeps those scenarios on the zero-relay path. Forwarding tests overwrite the
+file with `writeHostPortsConfig`.
 
 ## Probe synchronization
 

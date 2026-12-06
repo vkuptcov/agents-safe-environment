@@ -11,6 +11,7 @@ import (
 
 	"github.com/docker/docker/api/types/container"
 	"github.com/stretchr/testify/require"
+	"github.com/vkuptcov/agents-safe-environment/internal/launcher/projectenv"
 )
 
 func initGitProject(t *testing.T, path string) {
@@ -20,7 +21,11 @@ func initGitProject(t *testing.T, path string) {
 	runInDir(t, path, "git", "config", "user.name", "Codex Safe Smoke")
 	runInDir(t, path, "git", "config", "user.email", "codex-safe@example.invalid")
 	require.NoError(t, os.WriteFile(filepath.Join(path, "baseline.txt"), []byte("primary baseline\n"), 0o600), "baseline must be written")
-	runInDir(t, path, "git", "add", "baseline.txt")
+	// The tracked common.toml cancels the built-in host port in every checkout Git creates from this commit.
+	// Without it every session forwards the built-in Ollama port, which adds a relay sidecar, a channel mount,
+	// and a banner line to scenarios that are not about forwarding. Forwarding tests overwrite the file.
+	writeHostPortsConfig(t, path)
+	runInDir(t, path, "git", "add", "baseline.txt", projectenv.Directory)
 	runInDir(t, path, "git", "commit", "-qm", "baseline")
 }
 

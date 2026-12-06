@@ -316,8 +316,6 @@ func writeDependencyCacheConfigAt(
 	} else {
 		require.NoError(t, err, "project environment directory must be inspectable")
 	}
-	// A worktree created by a test has no common.toml yet; keep the zero-relay path the other scenarios assume.
-	writeHostPortsConfig(t, worktree)
 	project, err := gitproject.Discover(t.Context(), worktree)
 	require.NoError(t, err, "fixture Git project must be discoverable")
 	config, err := launcher.DefaultProjectConfig(project, launcher.HostEnvironment{

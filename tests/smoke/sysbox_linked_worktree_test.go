@@ -89,9 +89,6 @@ func TestSysboxWorktreeMetadataGuard(t *testing.T) {
 
 	runInDir(t, fixture.project.primary, "git", "worktree", "add", "-b", "smoke/guard-active", fixture.project.worktree)
 	runInDir(t, fixture.project.primary, "git", "worktree", "add", "-b", "smoke/guard-sibling", sibling)
-	// The worktrees did not exist when the fixture cancelled the built-in host port, so do it for them now.
-	writeHostPortsConfig(t, fixture.project.worktree)
-	writeHostPortsConfig(t, sibling)
 	activeGitDir := strings.TrimSpace(runOutput(
 		t, fixture.project.worktree, "git", "rev-parse", "--path-format=absolute", "--git-dir",
 	))
