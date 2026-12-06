@@ -16,6 +16,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/netip"
 	"strconv"
 )
 
@@ -69,6 +70,17 @@ func ListenAddresses(host string, port int) []string {
 		return []string{net.JoinHostPort("127.0.0.1", text), net.JoinHostPort("::1", text)}
 	}
 	return []string{net.JoinHostPort(host, text)}
+}
+
+// ListenerKey names the socket a listener address binds, whatever its spelling: `0:0:0:0:0:0:0:1` and `::1` are
+// one key, and so are `::ffff:127.0.0.1` and `127.0.0.1`. The launcher detects collisions and `serve` keys its
+// listeners on it, so both sides agree on when two addresses are one socket. An unparsable address is its own key.
+func ListenerKey(address string) string {
+	parsed, err := netip.ParseAddrPort(address)
+	if err != nil {
+		return address
+	}
+	return netip.AddrPortFrom(parsed.Addr().Unmap(), parsed.Port()).String()
 }
 
 // EndpointList is what the relay sends `serve` on the lease: the full endpoint set.

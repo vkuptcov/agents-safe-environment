@@ -101,3 +101,15 @@ func TestReadFrameDistinguishesCleanEOFFromTornFrame(t *testing.T) {
 		t.Fatalf("partial line error = %v, want io.ErrUnexpectedEOF and not io.EOF", err)
 	}
 }
+
+func TestListenerKeyUnifiesSpellingsOfOneSocket(t *testing.T) {
+	if first, second := ListenerKey("[0:0:0:0:0:0:0:1]:4000"), ListenerKey("[::1]:4000"); first != second {
+		t.Fatalf("IPv6 spellings gave %q and %q, want one key", first, second)
+	}
+	if got := ListenerKey("[::ffff:127.0.0.1]:4000"); got != "127.0.0.1:4000" {
+		t.Fatalf("mapped address gave %q, want 127.0.0.1:4000", got)
+	}
+	if got := ListenerKey("localhost:4000"); got != "localhost:4000" {
+		t.Fatalf("unparsable address gave %q, want itself", got)
+	}
+}

@@ -2,6 +2,8 @@ package hostmcp
 
 import (
 	"slices"
+
+	"github.com/vkuptcov/agents-safe-environment/internal/mcpchannel"
 )
 
 // Growth is the outcome of applying one launch's resolution to the endpoint set a live session retained.
@@ -86,6 +88,10 @@ func PlanGrowth(retained, discovered, growable Set, builtin bool) (Growth, error
 		relay = append(relay, current)
 	}
 
+	growableAddresses := make(map[string]bool, len(growable.Endpoints))
+	for _, candidate := range growable.Endpoints {
+		growableAddresses[candidate.Address()] = true
+	}
 	claimed := make(map[string]Endpoint)
 	for _, endpoint := range relay {
 		claimSockets(claimed, endpoint)
@@ -114,10 +120,7 @@ func PlanGrowth(retained, discovered, growable Set, builtin bool) (Growth, error
 	}
 
 	for _, endpoint := range discovered.Endpoints {
-		inGrowable := slices.ContainsFunc(growable.Endpoints, func(other Endpoint) bool {
-			return other.Address() == endpoint.Address()
-		})
-		if retainedAddresses[endpoint.Address()] || inGrowable || allSocketsClaimed(claimed, endpoint) {
+		if retainedAddresses[endpoint.Address()] || growableAddresses[endpoint.Address()] || allSocketsClaimed(claimed, endpoint) {
 			continue
 		}
 		growth.NewMCP = append(growth.NewMCP, resolved[endpoint.Address()])
@@ -129,14 +132,14 @@ func PlanGrowth(retained, discovered, growable Set, builtin bool) (Growth, error
 
 func claimSockets(claimed map[string]Endpoint, endpoint Endpoint) {
 	for _, address := range endpoint.Listen() {
-		claimed[listenerSocket(address)] = endpoint
+		claimed[mcpchannel.ListenerKey(address)] = endpoint
 	}
 }
 
 // heldSocket returns the first listener socket of the endpoint that another endpoint already claims.
 func heldSocket(claimed map[string]Endpoint, endpoint Endpoint) (socket string, holder Endpoint, found bool) {
 	for _, address := range endpoint.Listen() {
-		socket = listenerSocket(address)
+		socket = mcpchannel.ListenerKey(address)
 		if holder, found = claimed[socket]; found {
 			return socket, holder, true
 		}
@@ -149,7 +152,7 @@ func heldSocket(claimed map[string]Endpoint, endpoint Endpoint) (socket string, 
 // 127.0.0.1:P is covered by a localhost:P entry on its IPv4 socket, but not on the ::1 socket it lacks.
 func allSocketsClaimed(claimed map[string]Endpoint, endpoint Endpoint) bool {
 	return !slices.ContainsFunc(endpoint.Listen(), func(address string) bool {
-		_, found := claimed[listenerSocket(address)]
+		_, found := claimed[mcpchannel.ListenerKey(address)]
 		return !found
 	})
 }

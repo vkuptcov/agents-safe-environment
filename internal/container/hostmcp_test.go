@@ -165,7 +165,7 @@ func listenerCount(channel *hostMCPChannel) int {
 func listenerFor(channel *hostMCPChannel, address string) *forwardedListener {
 	channel.stateMutex.Lock()
 	defer channel.stateMutex.Unlock()
-	return channel.listeners[listenerKey(address)]
+	return channel.listeners[mcpchannel.ListenerKey(address)]
 }
 
 func entry(socket string, listen ...string) mcpchannel.ListedEndpoint {

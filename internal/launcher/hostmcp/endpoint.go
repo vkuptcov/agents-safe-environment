@@ -9,7 +9,6 @@ package hostmcp
 import (
 	"fmt"
 	"net"
-	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -151,8 +150,8 @@ func Merge(sets ...Set) (Set, error) {
 
 // CollisionError reports two endpoints that need one container listener address. They are
 // individually valid but select different relay destinations, and one listener cannot serve both.
-// Discovery rejects the pair during preflight rather than letting the second bind fail with
-// EADDRINUSE and take the whole container down at start.
+// Merge, ParseLabel, and PlanGrowth return it, so the pair is rejected during preflight rather than letting the
+// second bind fail with EADDRINUSE and take the whole container down at start. Discovery only deduplicates.
 type CollisionError struct {
 	First   Endpoint
 	Second  Endpoint
@@ -174,26 +173,12 @@ func (err *CollisionError) Error() string {
 func rejectCollisions(endpoints []Endpoint) error {
 	claimed := make(map[string]Endpoint, len(endpoints)*2)
 	for _, endpoint := range endpoints {
-		for _, address := range endpoint.Listen() {
-			socket := listenerSocket(address)
-			if other, found := claimed[socket]; found {
-				return &CollisionError{First: other, Second: endpoint, Address: socket}
-			}
-			claimed[socket] = endpoint
+		if socket, holder, collides := heldSocket(claimed, endpoint); collides {
+			return &CollisionError{First: holder, Second: endpoint, Address: socket}
 		}
+		claimSockets(claimed, endpoint)
 	}
 	return nil
-}
-
-// listenerSocket names the socket a listener address binds, whatever its spelling. `0:0:0:0:0:0:0:1` and
-// `::1` are one socket, and so are `::ffff:127.0.0.1` and `127.0.0.1`. The configured spelling still
-// identifies the endpoint and is what the relay dials.
-func listenerSocket(address string) string {
-	parsed, err := netip.ParseAddrPort(address)
-	if err != nil {
-		return address
-	}
-	return netip.AddrPortFrom(parsed.Addr().Unmap(), parsed.Port()).String()
 }
 
 // isLoopbackHost reports whether a configured host names the loopback the container must reproduce:
