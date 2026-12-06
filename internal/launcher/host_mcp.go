@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher/dockercli"
@@ -377,13 +376,13 @@ func (attempt *launchAttempt) awaitHostMCPReady(ctx context.Context, sessionID s
 	if _, err := attempt.awaitChannelReady(ctx, attempt.hostMCP.channel, name, sessionID); err != nil {
 		return err
 	}
-	attempt.printForwardedEndpoints()
+	attempt.printForwardedEndpoints(attempt.hostMCP.set)
 	return nil
 }
 
-// printForwardedEndpoints prints one banner line per endpoint of the forwarded set.
-func (attempt *launchAttempt) printForwardedEndpoints() {
-	for _, line := range attempt.hostMCP.set.BannerLines() {
+// printForwardedEndpoints prints one banner line per endpoint of the given set.
+func (attempt *launchAttempt) printForwardedEndpoints(set hostmcp.Set) {
+	for _, line := range set.BannerLines() {
 		fmt.Fprintf(attempt.docker.Stderr, "Forwarding host endpoints: %s\n", line)
 	}
 }
@@ -443,137 +442,7 @@ func (attempt *launchAttempt) reuseHostMCP(ctx context.Context, inspection docke
 	if !attempt.hostMCP.enabled {
 		return nil
 	}
-	if inspection.Config.Labels[hostMCPChannelLabel] == "" {
-		attempt.warnSessionCannotGrow(inspection)
-		return nil
-	}
-
-	adopted, err := adoptedChannel(inspection)
-	if err != nil {
-		return err
-	}
-	name := sidecarName(attempt.projectKey, adopted)
-	sidecar, found, err := attempt.cli.Inspect(ctx, name)
-	if err != nil {
-		return fmt.Errorf("inspect host MCP relay sidecar %q: %w", name, err)
-	}
-	running := found && sidecar.State.Running
-	retained, err := attempt.retainedRelaySet(inspection, sidecar, running)
-	if err != nil {
-		return err
-	}
-	growth, err := hostmcp.PlanGrowth(
-		retained, attempt.hostMCP.discovered, attempt.hostMCP.growable, attempt.hostPortsBuiltin,
-	)
-	if err != nil {
-		return err
-	}
-	// Only a changed relay set or a missing sidecar touches the relay: a launch that adds nothing leaves
-	// every open forwarded connection alone.
-	if len(growth.Added) > 0 || !running {
-		if _, err := attempt.adoptChannel(inspection, adopted); err != nil {
-			return err
-		}
-		if len(growth.Added) > 0 {
-			if err := attempt.stopSidecar(ctx, name); err != nil {
-				return err
-			}
-		}
-		if err := attempt.ensureSidecar(ctx, name, attempt.hostMCPImageID, adopted, growth.Relay); err != nil {
-			return err
-		}
-	}
-	status, err := attempt.awaitChannelReady(ctx, adopted, name, inspection.ID)
-	if err != nil {
-		return err
-	}
-	attempt.hostMCP.set = growth.Relay
-	attempt.printGrowth(growth, status)
-	return nil
-}
-
-// retainedRelaySet is the set a joining launch grows from: the running sidecar's own label, or, when no
-// sidecar runs, the session's creation set reduced to what this launch still resolves, so an entry that
-// left the configuration is gone once the relay is rebuilt.
-func (attempt *launchAttempt) retainedRelaySet(
-	inspection, sidecar dockercli.ContainerInspection,
-	running bool,
-) (hostmcp.Set, error) {
-	if running {
-		return hostmcp.ParseLabel(sidecar.Config.Labels[hostMCPLabel])
-	}
-	creation, err := hostmcp.ParseLabel(inspection.Config.Labels[hostMCPLabel])
-	if err != nil {
-		return hostmcp.Set{}, err
-	}
-	return hostmcp.RetainCreation(creation, attempt.hostMCP.discovered, attempt.hostMCP.growable), nil
-}
-
-// warnSessionCannotGrow names the growable entries a session without a channel lacks. The command still
-// starts: the session works, it only cannot gain the entries.
-func (attempt *launchAttempt) warnSessionCannotGrow(inspection dockercli.ContainerInspection) {
-	recorded, err := hostmcp.ParseLabel(inspection.Config.Labels[hostMCPLabel])
-	if err != nil {
-		recorded = hostmcp.Set{}
-	}
-	var missing []string
-	for _, endpoint := range attempt.hostMCP.growable.Endpoints {
-		if !slices.ContainsFunc(recorded.Endpoints, func(other hostmcp.Endpoint) bool {
-			return other.Address() == endpoint.Address()
-		}) {
-			missing = append(missing, endpointText(endpoint))
-		}
-	}
-	if len(missing) == 0 {
-		return
-	}
-	fmt.Fprintf(attempt.docker.Stderr,
-		"warning: %s not forwarded: this session has no host port channel and must be recreated to forward them\n",
-		strings.Join(missing, "; "))
-}
-
-// endpointText is "<names> -> <address>", the form the banner uses.
-func endpointText(endpoint hostmcp.Endpoint) string {
-	return strings.Join(endpoint.Names, ", ") + " -> " + endpoint.Address()
-}
-
-// printGrowth reports what a join did to the relay, in the order the design fixes, and then the banner.
-// Every added entry is printed here, before the launch's command starts.
-func (attempt *launchAttempt) printGrowth(growth hostmcp.Growth, status mcpchannel.Status) {
-	stderr := attempt.docker.Stderr
-	for _, endpoint := range growth.Added {
-		fmt.Fprintf(stderr, "Adding host endpoints to the running session: %s\n", endpointText(endpoint))
-	}
-	if len(growth.Added) > 0 {
-		fmt.Fprintln(stderr, "warning: the relay was restarted; open forwarded connections were closed")
-	}
-	for _, endpoint := range growth.Removed {
-		fmt.Fprintf(stderr,
-			"warning: %s is no longer configured; it stays forwarded until the session restarts\n",
-			endpoint.Address())
-	}
-	for _, endpoint := range growth.NewMCP {
-		hint := ""
-		if hostmcp.HintsHostPorts(endpoint) {
-			hint = "; add its port to [host_ports] to forward it now"
-		}
-		fmt.Fprintf(stderr, "warning: MCP endpoint %s is forwarded only in a new session%s\n",
-			endpointText(endpoint), hint)
-	}
-	for _, skipped := range growth.Skipped {
-		fmt.Fprintf(stderr, "warning: %s is not forwarded: %s holds its listener until the session restarts\n",
-			skipped.Entry.Address(), skipped.Holder.Address())
-	}
-	if growth.BuiltinOmitted != nil {
-		attempt.warnBuiltinHostPort(growth.BuiltinOmitted)
-	}
-	for _, address := range status.Addresses {
-		if address.State == mcpchannel.StateFailed {
-			fmt.Fprintf(stderr, "warning: host endpoint address %s is not bound inside the session: %s\n",
-				address.Address, address.Error)
-		}
-	}
-	attempt.printForwardedEndpoints()
+	return attempt.growHostMCP(ctx, inspection)
 }
 
 // prepareHostMCPRestart rebuilds the forwarding resources a stopped persistent session needs before
@@ -600,6 +469,7 @@ func (attempt *launchAttempt) prepareHostMCPRestart(
 		return err
 	}
 	relay := creation
+	var added []hostmcp.Endpoint
 	if !attempt.forcedFingerprintMismatch(inspection) {
 		plan := attempt.hostMCP
 		growth, err := hostmcp.PlanGrowth(
@@ -609,14 +479,20 @@ func (attempt *launchAttempt) prepareHostMCPRestart(
 		if err != nil {
 			return err
 		}
-		relay = growth.Relay
+		relay, added = growth.Relay, growth.Added
 	}
 	channel, err := hostmcp.EnsureChannel(attempt.docker.lookupEnv(), attempt.projectKey, generation)
 	if err != nil {
 		return err
 	}
-	_, err = attempt.adoptChannelAndEnsureSidecar(ctx, inspection, channel, relay)
-	return err
+	if _, err := attempt.adoptChannelAndEnsureSidecar(ctx, inspection, channel, relay); err != nil {
+		return err
+	}
+	// A restart has no open connections to close, so it prints the additions and no relay warning.
+	for _, endpoint := range added {
+		fmt.Fprintf(attempt.docker.Stderr, "Adding host endpoints to the running session: %s\n", endpoint.Describe())
+	}
+	return nil
 }
 
 // adoptChannel makes the session's own channel this attempt's, discarding the candidate it allocated,

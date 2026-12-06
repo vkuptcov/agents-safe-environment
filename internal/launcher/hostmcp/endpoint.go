@@ -51,6 +51,15 @@ func (endpoint Endpoint) Address() string {
 	return net.JoinHostPort(endpoint.Host, strconv.Itoa(endpoint.Port))
 }
 
+// Describe is "<names> -> <address>", or the address alone for an entry that carries no names, such as a
+// retained entry that is no longer configured.
+func (endpoint Endpoint) Describe() string {
+	if len(endpoint.Names) == 0 {
+		return endpoint.Address()
+	}
+	return strings.Join(endpoint.Names, ", ") + " -> " + endpoint.Address()
+}
+
 // Listen returns the concrete container addresses this endpoint's host requires. A loopback IP
 // literal listens on that literal only; only the name localhost expands to both loopback addresses,
 // because the container's resolver may answer with either.
@@ -92,7 +101,7 @@ func (set Set) Label() string {
 func (set Set) BannerLines() []string {
 	lines := make([]string, 0, len(set.Endpoints))
 	for _, endpoint := range set.Endpoints {
-		lines = append(lines, strings.Join(endpoint.Names, ", ")+" -> "+endpoint.Address())
+		lines = append(lines, endpoint.Describe())
 	}
 	return lines
 }

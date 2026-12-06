@@ -143,7 +143,8 @@ func TestBuiltinPortWithoutChannelWarnsAndForwardsNothing(t *testing.T) {
 	if attempt.hostMCP.withChannel || len(lines) != 2 ||
 		!strings.HasPrefix(lines[0], hostPortsWarningPrefix+"XDG_RUNTIME_DIR is not set") ||
 		lines[1] != noChannelWarning {
-		t.Fatalf("withChannel = %v, stderr = %q; want no channel and both warnings", attempt.hostMCP.withChannel, stderr.String())
+		t.Fatalf("withChannel = %v, stderr = %q; want no channel and both warnings",
+			attempt.hostMCP.withChannel, stderr.String())
 	}
 }
 
@@ -173,8 +174,10 @@ func TestEmptyExplicitSectionWithoutChannelWarnsItCannotGrow(t *testing.T) {
 	if err := attempt.allocateHostMCPCandidate(); err != nil {
 		t.Fatal(err)
 	}
-	if attempt.hostMCP.withChannel || attempt.hostMCP.candidate || strings.TrimSpace(stderr.String()) != noChannelWarning {
-		t.Fatalf("plan = %#v, stderr = %q; want no channel and only the cannot-grow warning", attempt.hostMCP, stderr.String())
+	if attempt.hostMCP.withChannel || attempt.hostMCP.candidate ||
+		strings.TrimSpace(stderr.String()) != noChannelWarning {
+		t.Fatalf("plan = %#v, stderr = %q; want no channel and only the cannot-grow warning",
+			attempt.hostMCP, stderr.String())
 	}
 }
 
@@ -272,7 +275,7 @@ url = "http://localhost:11434/mcp"
 	if err := attempt.planHostMCP(); err != nil {
 		t.Fatal(err)
 	}
-	attempt.printForwardedEndpoints()
+	attempt.printForwardedEndpoints(attempt.hostMCP.set)
 	want := "Forwarding host endpoints: codex:models, host_ports:ollama -> localhost:11434\n"
 	if stderr.String() != want {
 		t.Fatalf("banner = %q, want %q", stderr.String(), want)

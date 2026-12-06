@@ -115,3 +115,15 @@ func TestPlanGrowth(t *testing.T) {
 		require.Equal(t, setOf(held), growth.Relay)
 	})
 }
+
+func TestBannerLinePrintsAddressAloneForUnnamedEntry(t *testing.T) {
+	t.Parallel()
+	set := hostmcp.Set{Endpoints: []hostmcp.Endpoint{
+		{Host: "localhost", Port: 4000},
+		hostmcp.PortEndpoint("ollama", 11434),
+	}}
+	got := set.BannerLines()
+	if len(got) != 2 || got[0] != "localhost:4000" || got[1] != "host_ports:ollama -> localhost:11434" {
+		t.Fatalf("BannerLines() = %q, want the address alone for the unnamed entry", got)
+	}
+}

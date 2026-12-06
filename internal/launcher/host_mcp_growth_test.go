@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -248,12 +249,15 @@ func TestJoinWarnsRemovedEntry(t *testing.T) {
 	if err := session.join(t, "localhost:4000"); err != nil {
 		t.Fatal(err)
 	}
-	const warning = "warning: localhost:4000 is no longer configured; it stays forwarded until the session restarts\n"
-	if !strings.HasPrefix(session.stderr.String(), warning) {
-		t.Fatalf("stderr = %q, want it to start with %q", session.stderr.String(), warning)
+	const want = "warning: localhost:4000 is no longer configured; it stays forwarded until the session restarts\n" +
+		"Forwarding host endpoints: localhost:4000\n"
+	if session.stderr.String() != want {
+		t.Fatalf("stderr = %q, want %q", session.stderr.String(), want)
 	}
-	if len(session.runner.combinedCalls) != 1 || session.attempt.hostMCP.set.Label() != "localhost:4000" {
-		t.Fatalf("calls = %v, set = %q; want the entry kept and the sidecar untouched",
+	// The relay keeps the entry, but the creation set must stay what this launch would create a session
+	// from: an exec retry after a join can go cold, and must not create from the old relay set.
+	if len(session.runner.combinedCalls) != 1 || !session.attempt.hostMCP.set.Empty() {
+		t.Fatalf("calls = %v, creation set = %q; want the sidecar untouched and the creation set unchanged",
 			session.runner.combinedCalls, session.attempt.hostMCP.set.Label())
 	}
 }
@@ -318,7 +322,7 @@ func TestJoinWithoutChannelWarnsAndRuns(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := "warning: host_ports:stratallm -> localhost:4000 not forwarded: this session has no host port " +
-		"channel and must be recreated to forward them\n"
+		"channel and must be recreated to forward it\n"
 	if session.stderr.String() != want || len(session.runner.combinedCalls) != 0 {
 		t.Fatalf("stderr = %q, calls = %v; want one warning naming the missing entry",
 			session.stderr.String(), session.runner.combinedCalls)
@@ -433,5 +437,91 @@ func TestLaunchTreatsOmittedChannelRoleAsDisabledForwarding(t *testing.T) {
 	err := testDocker(runner).Launch(context.Background(), restored, "image", []string{"true"}, launchplan.Options{})
 	if err == nil || !strings.Contains(err.Error(), "creation fingerprint") {
 		t.Fatalf("Launch() error = %v, want a fingerprint mismatch for restored forwarding", err)
+	}
+}
+
+func TestJoinWithoutChannelNamesEveryMissingEntryInPlural(t *testing.T) {
+	t.Parallel()
+	session := newGrowthSession(t, "", []projectenv.HostPort{ollamaPort, stratallmPort}, false)
+	inspection := session.inspection(hostmcp.AbsentLabel)
+	delete(inspection.Config.Labels, hostMCPChannelLabel)
+	if err := session.attempt.reuseHostMCP(context.Background(), inspection); err != nil {
+		t.Fatal(err)
+	}
+	want := "warning: host_ports:ollama -> localhost:11434; host_ports:stratallm -> localhost:4000 not forwarded: " +
+		"this session has no host port channel and must be recreated to forward them\n"
+	if session.stderr.String() != want {
+		t.Fatalf("stderr = %q, want %q", session.stderr.String(), want)
+	}
+}
+
+func TestJoinWarnsSkippedEntryAfterRemovedHolder(t *testing.T) {
+	t.Parallel()
+	session := newGrowthSession(t, "", []projectenv.HostPort{stratallmPort}, false, sidecarRunning(t, "127.0.0.1:4000"))
+	if err := session.join(t, "127.0.0.1:4000"); err != nil {
+		t.Fatal(err)
+	}
+	want := "warning: 127.0.0.1:4000 is no longer configured; it stays forwarded until the session restarts\n" +
+		"warning: localhost:4000 is not forwarded: 127.0.0.1:4000 holds its listener until the session restarts\n" +
+		"Forwarding host endpoints: 127.0.0.1:4000\n"
+	if session.stderr.String() != want || len(session.runner.combinedCalls) != 1 {
+		t.Fatalf("stderr = %q, calls = %v; want the removal and skip warnings, then the banner, and no relay work",
+			session.stderr.String(), session.runner.combinedCalls)
+	}
+}
+
+func TestJoinWarnsBuiltinPortOmittedByCollision(t *testing.T) {
+	t.Parallel()
+	session := newGrowthSession(t, codexOllamaLiteral, builtinHostPorts(), true, sidecarRunning(t, "127.0.0.1:11434"))
+	if err := session.join(t, "127.0.0.1:11434"); err != nil {
+		t.Fatal(err)
+	}
+	stderr := session.stderr.String()
+	if !strings.HasPrefix(stderr, hostPortsWarningPrefix) || !strings.Contains(stderr, "both need container listener") ||
+		!strings.HasSuffix(stderr, "Forwarding host endpoints: codex:models -> 127.0.0.1:11434\n") ||
+		len(session.runner.combinedCalls) != 1 {
+		t.Fatalf("stderr = %q, calls = %v; want the built-in warning, then the banner, and no relay work",
+			stderr, session.runner.combinedCalls)
+	}
+}
+
+func TestJoinFailsOnCollisionWithConfiguredEntryWithoutTouchingRelay(t *testing.T) {
+	t.Parallel()
+	session := newGrowthSession(t, "[mcp_servers.models]\nurl = \"http://127.0.0.1:4000/mcp\"\n",
+		[]projectenv.HostPort{stratallmPort}, false, sidecarRunning(t, "127.0.0.1:4000"))
+	err := session.join(t, "127.0.0.1:4000")
+	var collision *hostmcp.CollisionError
+	if !errors.As(err, &collision) {
+		t.Fatalf("join error = %v, want a collision", err)
+	}
+	if len(session.runner.combinedCalls) != 1 || session.stopped() {
+		t.Fatalf("calls = %v, want only the sidecar inspection", session.runner.combinedCalls)
+	}
+}
+
+func TestJoinNamesLostForwardingWhenReplacementSidecarFails(t *testing.T) {
+	t.Parallel()
+	session := newGrowthSession(t, "", []projectenv.HostPort{stratallmPort}, false,
+		sidecarRunning(t, ""), dockerAnswers, sidecarGone, commandResult{err: fakeExitError{code: 2}})
+	err := session.join(t, "")
+	if err == nil || !strings.Contains(err.Error(), "host forwarding for this session is down until the next launch") {
+		t.Fatalf("join error = %v, want it to say forwarding is down until the next launch", err)
+	}
+}
+
+func TestRestartPrintsAddedEntryWithoutRelayWarning(t *testing.T) {
+	t.Parallel()
+	session := newGrowthSession(t, "", []projectenv.HostPort{ollamaPort, stratallmPort}, false, dockerAnswers)
+	err := session.attempt.prepareHostMCPRestart(
+		context.Background(), stoppedSession(session.generation, "localhost:11434", "same"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if endpoints := strings.Join(session.relayEndpoints(t), ","); endpoints != "localhost:4000,localhost:11434" {
+		t.Fatalf("relay endpoints = %q, want the creation entry and the added one", endpoints)
+	}
+	want := "Adding host endpoints to the running session: host_ports:stratallm -> localhost:4000\n"
+	if session.stderr.String() != want {
+		t.Fatalf("stderr = %q, want %q", session.stderr.String(), want)
 	}
 }
