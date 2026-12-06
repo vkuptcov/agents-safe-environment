@@ -79,6 +79,43 @@ func TestDockerLaunchRestartsStoppedPersistentContainer(t *testing.T) {
 	}
 }
 
+// The materialized .agents-safe is untracked, so a host git clean can remove it while the session is stopped;
+// the restart must recreate it or Docker fails to start on the missing bind source.
+func TestDockerLaunchRestartMaterializesLauncherConfigDir(t *testing.T) {
+	containerID := strings.Repeat("d", 64)
+	plan := simplePlan()
+	plan.LauncherConfigDir = filepath.Join(t.TempDir(), ".agents-safe")
+	runner := &fakeCommandRunner{outputs: []commandResult{
+		{output: stoppedInspectionJSON(t, containerID, false, matchingLabels(t, plan, 1000))},
+		{output: stoppedInspectionJSON(t, containerID, false, matchingLabels(t, plan, 1000))},
+		{output: []byte("name\n")}, // docker start
+	}}
+	if err := testDocker(runner).Launch(
+		context.Background(), plan, "image", []string{"true"}, launchplan.Options{},
+	); err != nil {
+		t.Fatalf("Launch() error = %v", err)
+	}
+	if info, err := os.Lstat(plan.LauncherConfigDir); err != nil || !info.IsDir() {
+		t.Fatalf("launcher configuration = %#v, %v, want a host directory recreated before the start", info, err)
+	}
+}
+
+func TestDockerLaunchJoinDoesNotMaterializeLauncherConfigDir(t *testing.T) {
+	plan := simplePlan()
+	plan.LauncherConfigDir = filepath.Join(t.TempDir(), ".agents-safe")
+	runner := &fakeCommandRunner{outputs: []commandResult{{
+		output: inspectionJSON(t, strings.Repeat("3", 64), true, "running", matchingLabels(t, plan, 1000)),
+	}}}
+	if err := testDocker(runner).Launch(
+		context.Background(), plan, "image", []string{"true"}, launchplan.Options{},
+	); err != nil {
+		t.Fatalf("Launch() error = %v", err)
+	}
+	if _, err := os.Lstat(plan.LauncherConfigDir); !os.IsNotExist(err) {
+		t.Fatalf("a running join materialized the launcher configuration: %v", err)
+	}
+}
+
 func TestDockerLaunchRejectsStoppedPersistentContainerOnFingerprintMismatch(t *testing.T) {
 	plan := simplePlan()
 	labels := matchingLabels(t, plan, 1000)

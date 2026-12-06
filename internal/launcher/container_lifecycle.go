@@ -80,10 +80,11 @@ func (attempt *launchAttempt) acquireContainer(
 		}
 	}
 
-	if err := attempt.prepareImage(ctx); err != nil {
+	// The channel decision needs nothing from the image, and a creation collision should not cost a build.
+	if err := attempt.decideColdChannel(); err != nil {
 		return "", err
 	}
-	if err := attempt.decideColdChannel(); err != nil {
+	if err := attempt.prepareImage(ctx); err != nil {
 		return "", err
 	}
 	if err := attempt.resolveHostMCPImage(ctx); err != nil {
@@ -382,6 +383,11 @@ func (attempt *launchAttempt) restartContainer(
 		return "", err
 	}
 	if err := attempt.prepareHostMCPRestart(ctx, inspection); err != nil {
+		return "", err
+	}
+	// The directory is untracked and empty when the worktree had none, so a host `git clean -fd` can remove it
+	// while the session is stopped, and Docker would then fail to start on the missing bind source.
+	if err := materializeLauncherConfigDir(attempt.plan.LauncherConfigDir); err != nil {
 		return "", err
 	}
 	if err := attempt.cli.Start(ctx, attempt.containerName); err != nil {

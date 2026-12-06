@@ -366,7 +366,8 @@ func (bound *channel) handleControl(
 		leaseErr := bound.holdLease(connection)
 		_ = connection.Close()
 		bound.releaseLease()
-		// The channel is buffered and written once; a second lease cannot reach here.
+		// A second lease can be taken once releaseLease runs, so this is not the only write. The channel has one
+		// slot and Run exits after the first outcome, so a later writer only blocks a goroutine about to die.
 		endedSignal <- leaseOutcome{err: leaseErr}
 	default:
 		_ = connection.Close()

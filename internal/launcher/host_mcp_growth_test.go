@@ -606,3 +606,21 @@ func TestRestartPrintsAddedEntryWithoutRelayWarning(t *testing.T) {
 		t.Fatalf("stderr = %q, want %q", session.stderr.String(), want)
 	}
 }
+
+// A creation collision needs nothing from the image, so a cold launch reports it before any image work.
+func TestColdLaunchReportsCreationCollisionBeforeImagePreparation(t *testing.T) {
+	t.Parallel()
+	runner := &fakeCommandRunner{outputs: []commandResult{containerNotFound()}}
+	docker := testDocker(runner)
+	docker.LookupEnv = runtimeDirLookup(t.TempDir())
+	plan := testPlanWithHostMCP(writeCodexHome(t, collidingCodexServers))
+	err := docker.Launch(context.Background(), plan, "image", []string{"true"}, launchplan.Options{})
+	var collision *hostmcp.CollisionError
+	if !errors.As(err, &collision) {
+		t.Fatalf("Launch() error = %v, want a creation collision", err)
+	}
+	if len(runner.combinedCalls) != 1 || len(runner.runCalls) != 0 {
+		t.Fatalf("calls = %v, run = %v; want only the existence check before the failure",
+			runner.combinedCalls, runner.runCalls)
+	}
+}

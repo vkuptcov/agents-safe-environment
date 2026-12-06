@@ -74,7 +74,7 @@ func TestDefaultPortForwardsWithoutMCP(t *testing.T) {
 	}
 	request, err := attempt.docker.buildCreateRequest(
 		attempt.plan, "image", "agents-safe-aba8b4ca4ff345d5d0443c0c",
-		hostMCPPlan{set: attempt.hostMCP.set, channel: testChannel(t), candidate: true}, "fingerprint", false,
+		hostMCPPlan{set: attempt.hostMCP.set, channel: testChannel(t), withChannel: true, candidate: true}, "fingerprint", false,
 	)
 	if err != nil {
 		t.Fatal(err)

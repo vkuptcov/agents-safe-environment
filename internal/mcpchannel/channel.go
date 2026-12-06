@@ -14,7 +14,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"strconv"
@@ -33,7 +32,8 @@ const (
 	RoleLease byte = 'L'
 	// RoleProbe is sent by a launcher asking whether the channel is ready.
 	RoleProbe byte = 'P'
-	// Ready answers a probe once every endpoint socket is bound and the lease exists.
+	// Ready is the answer of a legacy (protocol 1) relay once every endpoint socket is bound. The current relay
+	// answers ReadyWithStatus, and a launcher still accepts Ready from the legacy relay of a session it adopts.
 	Ready byte = 'R'
 	// NotReady answers a probe before the lease exists.
 	NotReady byte = 'N'
@@ -118,21 +118,6 @@ func ReadFrame(r *bufio.Reader, value any) error {
 		return err
 	}
 	return json.Unmarshal(line, value)
-}
-
-// SocketName is the endpoint's socket file name, indexed over the launch's sorted endpoint set.
-// Neither side derives a socket name from an address, so no escaping rule has to agree across the
-// mount.
-func SocketName(index int) string {
-	return fmt.Sprintf("e%d.sock", index)
-}
-
-// Endpoint is one forwarded endpoint as carried in AGENTS_SAFE_HOST_MCP.
-type Endpoint struct {
-	// Listen are the concrete container addresses `serve` binds for this endpoint.
-	Listen []string `json:"listen"`
-	// Socket is the absolute path, inside the session container, of this endpoint's socket.
-	Socket string `json:"socket"`
 }
 
 // Pipe moves bytes between the two hops of the channel until each side closes, propagating a

@@ -244,8 +244,13 @@ func (channel Channel) validateSocketPaths(endpoints []Endpoint) error {
 		channel.ControlPath(),
 		filepath.Join(channel.SidecarGeneration(), mcpchannel.ControlSocketName),
 	}
+	// Every endpoint socket name has the same length, so one placeholder makes an empty set validate what a
+	// later growth would add: a session that gets a channel can always grow.
+	names := []string{mcpchannel.SocketNameFor("")}
 	for _, endpoint := range endpoints {
-		name := mcpchannel.SocketNameFor(endpoint.Address())
+		names = append(names, mcpchannel.SocketNameFor(endpoint.Address()))
+	}
+	for _, name := range names {
 		candidates = append(candidates,
 			filepath.Join(channel.Generation, name),
 			filepath.Join(SessionTarget, name),
@@ -264,7 +269,7 @@ func (channel Channel) validateSocketPaths(endpoints []Endpoint) error {
 }
 
 // RelayCommand is the sidecar's Docker command: the mode, its generation as the sidecar sees it, and
-// the endpoints in the set's sorted order, which fixes each endpoint's socket index.
+// the endpoints in the set's sorted order. Each is served on a socket named by its address, so order carries no meaning.
 func (set Set) RelayCommand(channel Channel, initialLeaseTimeout time.Duration) []string {
 	command := []string{
 		"relay",

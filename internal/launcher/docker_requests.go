@@ -48,7 +48,7 @@ func (docker *DockerLauncher) ownershipLabels(projectRoot string) []dockercli.Ke
 // sessionHostMCPLabel is the agents-safe.host-mcp value of a new session: its creation set, or the absent
 // marker when it has no channel. An empty set with a channel records an empty list.
 func sessionHostMCPLabel(forwarding hostMCPPlan) string {
-	if forwarding.channel.Generation == "" {
+	if !forwarding.withChannel {
 		return hostmcp.AbsentLabel
 	}
 	return forwarding.set.Label()
@@ -86,8 +86,8 @@ func (docker *DockerLauncher) buildCreateRequest(
 			{Key: claudeConfigLabel, Value: mountRoleLabel(plan, projectenv.RoleClaudeConfig)},
 			{Key: clineHomeLabel, Value: mountRoleLabel(plan, projectenv.RoleClineState)},
 			{Key: personalSkillsLabel, Value: mountRoleLabel(plan, projectenv.RolePersonalSkills)},
-			// The merged relay set is recorded so reuse and restart rebuild exactly the relay this container was
-			// created with, whatever the reusing launch resolves.
+			// The creation set is recorded. A restart rebuilds the relay from it, reduced to the entries the restarting
+			// launch still resolves, and a join grows from the running relay's own label.
 			{Key: hostMCPLabel, Value: sessionHostMCPLabel(forwarding)},
 			{Key: goBuildCacheLabel, Value: dependencyCacheLabel(plan, projectenv.DependencyCacheGoBuild)},
 			{Key: goModulesCacheLabel, Value: dependencyCacheLabel(plan, projectenv.DependencyCacheGoModules)},
@@ -111,7 +111,7 @@ func (docker *DockerLauncher) buildCreateRequest(
 
 	// A session without a channel adds no environment variable, no mount, and no channel label. Every session
 	// with forwarding enabled has one, an empty set included, so that it can grow.
-	if forwarding.channel.Generation != "" {
+	if forwarding.withChannel {
 		environment = append(environment, dockercli.KeyValue{Key: hostMCPEnv, Value: hostmcp.SessionTarget})
 		mounts = append(mounts, dockercli.Mount{
 			Source: forwarding.channel.Generation,

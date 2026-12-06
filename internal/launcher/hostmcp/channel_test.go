@@ -160,3 +160,23 @@ func TestEnsureChannelRejectsAGenerationOutsideTheProjectRuntimeDir(t *testing.T
 		require.NoDirExists(t, generation, "%s: nothing may be created for a refused path", name)
 	}
 }
+
+// An endpoint socket name is longer than control.sock, so a set with no endpoint must validate the length a
+// later growth would add, or the first added port fails after the old relay is already stopped.
+func TestChannelAvailableChecksEndpointNameLengthForAnEmptySet(t *testing.T) {
+	base, _ := shortRuntimeDir(t)
+	rejected := 0
+	for length := 1; length <= 100; length++ {
+		runtimeDir := filepath.Join(base, strings.Repeat("x", length))
+		require.NoError(t, os.Mkdir(runtimeDir, 0o700))
+		lookup := func(string) (string, bool) { return runtimeDir, true }
+		empty := hostmcp.ChannelAvailable(lookup, "0123456789abcdef01234567", nil)
+		withEndpoint := hostmcp.ChannelAvailable(lookup, "0123456789abcdef01234567", oneEndpoint)
+		require.Equal(t, withEndpoint != nil, empty != nil, "runtime dir of %d bytes: an empty set must fail exactly "+
+			"where one endpoint does", length)
+		if empty != nil {
+			rejected++
+		}
+	}
+	require.NotZero(t, rejected, "the loop must cross the platform limit")
+}

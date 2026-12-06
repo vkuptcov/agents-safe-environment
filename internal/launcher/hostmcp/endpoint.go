@@ -67,16 +67,9 @@ func (endpoint Endpoint) Listen() []string {
 	return mcpchannel.ListenAddresses(endpoint.Host, endpoint.Port)
 }
 
-// SocketName is the endpoint's socket file name, indexed over the sorted endpoint set. It delegates
-// to the shared wire contract so the launcher and the relay cannot disagree about a path they both
-// depend on across the mount.
-func SocketName(index int) string {
-	return mcpchannel.SocketName(index)
-}
-
 // Set is one launch's canonical, sorted, collision-free endpoint set.
 type Set struct {
-	// Endpoints are sorted by host then port, which fixes each endpoint's socket index.
+	// Endpoints are sorted by host then port, so labels, banners, and diagnostics are stable.
 	Endpoints []Endpoint
 }
 
@@ -106,8 +99,8 @@ func (set Set) BannerLines() []string {
 	return lines
 }
 
-// sortEndpoints puts the set in its canonical order. The order is load-bearing: it fixes the socket
-// index each endpoint is served on, and both containers must agree on it.
+// sortEndpoints puts the set in its canonical order. A stable order keeps labels,
+// banners, and the relay command line the same for the same set.
 func sortEndpoints(endpoints []Endpoint) {
 	slices.SortFunc(endpoints, compareEndpoints)
 }
@@ -216,12 +209,12 @@ func isLoopbackHost(host string) bool {
 
 // ParseLabel restores the endpoint set a session container recorded in its agents-safe.host-mcp
 // label. It exists for restarting a stopped persistent session whose creation contract the current
-// launch does not reproduce: the container still expects exactly these endpoints, in this order,
+// launch does not reproduce: the container still expects exactly these endpoints,
 // so its relay must be rebuilt from the record rather than from the current resolution.
 //
 // Server names are not recorded, so restored endpoints carry none; only banner lines use them. The
-// label order is the sorted order the socket indices depend on, so it is preserved, and the same
-// loopback and collision rules that governed creation are re-applied.
+// label is written in canonical sorted order, which is verified, and the same loopback and collision rules
+// that governed creation are re-applied.
 func ParseLabel(label string) (Set, error) {
 	label = strings.TrimSpace(label)
 	if label == "" || label == AbsentLabel {

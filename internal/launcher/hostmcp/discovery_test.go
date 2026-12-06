@@ -268,7 +268,7 @@ url = "ws://localhost/mcp"
 	require.Contains(t, err.Error(), "mcp_servers.streamed", "the diagnostic names the server")
 }
 
-func TestSetLabelAndSocketIndexFollowSortedOrder(t *testing.T) {
+func TestSetLabelFollowsSortedOrder(t *testing.T) {
 	set, err := hostmcp.Discover(codexHome(t, `
 [mcp_servers.b]
 url = "http://localhost:64342/"
@@ -279,8 +279,6 @@ url = "http://127.0.0.1:8080/"
 	require.NoError(t, err, "two endpoints must resolve")
 	require.Equal(t, "127.0.0.1:8080,localhost:64342", set.Label(),
 		"the compared label carries the sorted endpoint addresses")
-	require.Equal(t, "e0.sock", hostmcp.SocketName(0), "socket names are indexed over the sorted set")
-	require.Equal(t, "e1.sock", hostmcp.SocketName(1), "socket names are indexed over the sorted set")
 	require.Equal(t, []string{"a -> 127.0.0.1:8080", "b -> localhost:64342"}, set.BannerLines(),
 		"the banner follows the same sorted order")
 }
