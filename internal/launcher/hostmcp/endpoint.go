@@ -119,10 +119,10 @@ func compareEndpoints(first, second Endpoint) int {
 	return first.Port - second.Port
 }
 
-// Merge forms one canonical endpoint set from independently parsed product configurations or host ports.
-// Identical destinations share one relay endpoint and retain every source-qualified server name;
-// listener collisions are rejected.
-func Merge(sets ...Set) (Set, error) {
+// Union forms one canonical endpoint set from independently parsed product configurations or host ports.
+// Identical destinations share one relay endpoint and retain every source-qualified server name. It does not
+// check listener collisions; Merge does.
+func Union(sets ...Set) Set {
 	byAddress := make(map[string]*Endpoint)
 	order := make([]*Endpoint, 0)
 	for _, set := range sets {
@@ -144,10 +144,16 @@ func Merge(sets ...Set) (Set, error) {
 		endpoints = append(endpoints, *endpoint)
 	}
 	sortEndpoints(endpoints)
-	if err := rejectCollisions(endpoints); err != nil {
+	return Set{Endpoints: endpoints}
+}
+
+// Merge is Union that also rejects listener collisions, for a set one session is created with.
+func Merge(sets ...Set) (Set, error) {
+	union := Union(sets...)
+	if err := rejectCollisions(union.Endpoints); err != nil {
 		return Set{}, err
 	}
-	return Set{Endpoints: endpoints}, nil
+	return union, nil
 }
 
 // CollisionError reports two endpoints that need one container listener address. They are

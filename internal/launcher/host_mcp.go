@@ -51,11 +51,11 @@ type hostMCPPlan struct {
 	discovered hostmcp.Set
 	// growable are the [host_ports] entries, or the built-in port: the only entries that grow a live session.
 	growable hostmcp.Set
-	// set is the creation set: discovered merged with growable, minus a built-in port that collides. After a
-	// join it is the relay set the session now forwards.
+	// set is the creation set: discovered merged with growable, minus a built-in port that collides. It stays
+	// the creation set after a join; the relay set lives in the sidecar's label.
 	set hostmcp.Set
-	// creationErr is a non-built-in collision in the creation set. It fails only a cold create, because a
-	// joining launch never merges discovered endpoints into the relay set.
+	// creationErr is a non-built-in collision in the creation set, discovered endpoints included. It fails only a
+	// cold create, because a joining launch never merges discovered endpoints into the relay set.
 	creationErr error
 	// builtinOmitted is the collision that dropped the built-in port from the creation set.
 	builtinOmitted error
@@ -146,8 +146,9 @@ func sidecarName(projectKey string, channel hostmcp.Channel) string {
 // planHostMCP resolves the forwarded endpoint sets before the creation fingerprint is computed.
 //
 // The creation set is the discovered Codex, Claude, and Cline MCP endpoints merged with the configured host
-// ports. Disabled forwarding skips both and reads no product file. A collision is deferred, not returned:
-// a joining launch never merges the two sets, so only a cold create fails on it (see decideColdChannel).
+// ports. Disabled forwarding skips both and reads no product file. A collision, including one
+// among the discovered endpoints, is deferred, not returned: a joining launch never merges the two sets and
+// only warns about a new MCP endpoint, so only a cold create fails on it (see decideColdChannel).
 func (attempt *launchAttempt) planHostMCP() error {
 	if forwardingDisabled(attempt.noHostPorts, attempt.plan) {
 		// Disabled forwarding and an omitted logical channel role perform no product config read.
@@ -165,11 +166,15 @@ func (attempt *launchAttempt) planHostMCP() error {
 	plan.enabled = true
 	plan.discovered = discovered
 	plan.growable = growable
-	plan.set, err = hostmcp.Merge(discovered, growable)
-	var collision *hostmcp.CollisionError
-	if errors.As(err, &collision) && attempt.hostPortsBuiltin {
-		plan.builtinOmitted = err
-		plan.set, err = discovered, nil
+	// Discovery only deduplicates, so the cold path validates the creation set here. A collision among
+	// discovered endpoints fails a cold create and never omits the built-in port.
+	if _, err = hostmcp.Merge(discovered); err == nil {
+		plan.set, err = hostmcp.Merge(discovered, growable)
+		var collision *hostmcp.CollisionError
+		if errors.As(err, &collision) && attempt.hostPortsBuiltin {
+			plan.builtinOmitted = err
+			plan.set, err = discovered, nil
+		}
 	}
 	plan.creationErr = err
 	plan.channelErr = hostmcp.ChannelAvailable(attempt.docker.lookupEnv(), attempt.projectKey, plan.set.Endpoints)

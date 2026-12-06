@@ -128,12 +128,8 @@ func (attempt *launchAttempt) printGrowth(growth hostmcp.Growth, status mcpchann
 			endpoint.Address())
 	}
 	for _, endpoint := range growth.NewMCP {
-		hint := ""
-		if hostmcp.HintsHostPorts(endpoint) {
-			hint = "; add its port to [host_ports] to forward it now"
-		}
 		fmt.Fprintf(stderr, "warning: MCP endpoint %s is forwarded only in a new session%s\n",
-			endpoint.Describe(), hint)
+			endpoint.Describe(), hostmcp.HostPortsHint(endpoint))
 	}
 	for _, skipped := range growth.Skipped {
 		fmt.Fprintf(stderr, "warning: %s is not forwarded: %s holds its listener until the session restarts\n",

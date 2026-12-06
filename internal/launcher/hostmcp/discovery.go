@@ -69,7 +69,8 @@ func Discover(codexHome string) (Set, error) {
 
 // DiscoverAll returns the canonical union of Codex, Claude, and Cline host loopback endpoints. Product
 // names are qualified before merging so the security banner identifies which configuration granted
-// each capability.
+// each capability. It deduplicates but never rejects a listener collision: only a new session needs a
+// collision-free set, so the launcher validates the creation set with Merge and a join only warns.
 func DiscoverAll(sources Sources) (Set, error) {
 	codex, err := Discover(sources.CodexHome)
 	if err != nil {
@@ -84,7 +85,7 @@ func DiscoverAll(sources Sources) (Set, error) {
 	if err != nil {
 		return Set{}, err
 	}
-	return Merge(codex, claude, cline)
+	return Union(codex, claude, cline), nil
 }
 
 type clineSettingsFile struct {
@@ -138,7 +139,7 @@ func discoverClaude(path, projectRoot string) (Set, error) {
 			return Set{}, err
 		}
 	}
-	return Merge(user, local)
+	return Union(user, local), nil
 }
 
 func claudeServerURL(entry claudeServerEntry) (string, *bool) {
@@ -183,7 +184,7 @@ func selectServers[E any](qualifier string, servers map[string]E, entry func(E) 
 			endpoints = append(endpoints, endpoint)
 		}
 	}
-	return Merge(Set{Endpoints: endpoints})
+	return Union(Set{Endpoints: endpoints}), nil
 }
 
 func qualifyNames(set *Set, prefix string) {
@@ -233,9 +234,6 @@ func parse(path string, data []byte) (Set, error) {
 		endpoints = append(endpoints, *endpoint)
 	}
 	sortEndpoints(endpoints)
-	if err := rejectCollisions(endpoints); err != nil {
-		return Set{}, err
-	}
 	return Set{Endpoints: endpoints}, nil
 }
 

@@ -219,7 +219,7 @@ func TestJoinWithoutChangesKeepsSidecar(t *testing.T) {
 func TestJoinNeverAddsNewMCPEndpoint(t *testing.T) {
 	t.Parallel()
 	const warning = "warning: MCP endpoint codex:idea -> 127.0.0.1:64342 is forwarded only in a new session; " +
-		"add its port to [host_ports] to forward it now\n"
+		"add its port to [host_ports] to forward it now and remove that entry before the next new session\n"
 	for name, outputs := range map[string][]commandResult{
 		"running sidecar": {sidecarRunning(t, "")},
 		"missing sidecar": {sidecarGone, dockerAnswers},
@@ -238,6 +238,87 @@ func TestJoinNeverAddsNewMCPEndpoint(t *testing.T) {
 			}
 			if session.stopped() {
 				t.Fatal("nothing was added, so no sidecar may be stopped")
+			}
+		})
+	}
+}
+
+func TestJoinWarnsNewLocalhostMCPEndpointWithPlainHint(t *testing.T) {
+	t.Parallel()
+	session := newGrowthSession(t, "[mcp_servers.idea]\nurl = \"http://localhost:64342/stream\"\n",
+		[]projectenv.HostPort{}, false, sidecarRunning(t, ""))
+	if err := session.join(t, ""); err != nil {
+		t.Fatal(err)
+	}
+	const want = "warning: MCP endpoint codex:idea -> localhost:64342 is forwarded only in a new session; " +
+		"add its port to [host_ports] to forward it now\n"
+	if session.stderr.String() != want {
+		t.Fatalf("stderr = %q, want %q", session.stderr.String(), want)
+	}
+}
+
+func TestJoinDoesNotReportMCPEndpointClaimedByAddedEntry(t *testing.T) {
+	t.Parallel()
+	session := newGrowthSession(t, codexIdeaServer, []projectenv.HostPort{{Name: "idea", Port: 64342}}, false,
+		sidecarRunning(t, ""), dockerAnswers, sidecarGone, dockerAnswers)
+	if err := session.join(t, ""); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(session.stderr.String(), "MCP endpoint") {
+		t.Fatalf("stderr = %q, want no new-MCP warning for a listener the added entry holds", session.stderr.String())
+	}
+}
+
+// collidingCodexServers are two MCP endpoints that need one container listener, so no session can be
+// created with both.
+const collidingCodexServers = `
+[mcp_servers.byName]
+url = "http://localhost:64342/stream"
+
+[mcp_servers.byAddress]
+url = "http://127.0.0.1:64342/stream"
+`
+
+func TestJoinSucceedsAndWarnsOnCollidingNewMCPEndpoints(t *testing.T) {
+	t.Parallel()
+	session := newGrowthSession(t, collidingCodexServers, []projectenv.HostPort{}, false, sidecarRunning(t, ""))
+	if err := session.join(t, ""); err != nil {
+		t.Fatalf("join error = %v, want a join that warns instead of failing on a creation-only collision", err)
+	}
+	stderr := session.stderr.String()
+	for _, want := range []string{
+		"MCP endpoint codex:byName -> localhost:64342",
+		"MCP endpoint codex:byAddress -> 127.0.0.1:64342",
+	} {
+		if !strings.Contains(stderr, want) {
+			t.Fatalf("stderr = %q, want %q", stderr, want)
+		}
+	}
+	if session.stopped() {
+		t.Fatal("nothing was added, so no sidecar may be stopped")
+	}
+}
+
+func TestColdCreateFailsOnCollidingDiscoveredEndpoints(t *testing.T) {
+	t.Parallel()
+	for name, builtin := range map[string]bool{"explicit": false, "built-in": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ports := []projectenv.HostPort{}
+			if builtin {
+				ports = builtinHostPorts()
+			}
+			attempt, _ := portsAttempt(t, collidingCodexServers, ports, builtin)
+			if err := attempt.planHostMCP(); err != nil {
+				t.Fatalf("planHostMCP() error = %v, want the collision deferred to a cold create", err)
+			}
+			err := attempt.decideColdChannel()
+			var collision *hostmcp.CollisionError
+			if !errors.As(err, &collision) {
+				t.Fatalf("decideColdChannel() error = %v, want a collision", err)
+			}
+			if !strings.Contains(err.Error(), "codex:byAddress") || !strings.Contains(err.Error(), "codex:byName") {
+				t.Fatalf("error = %q, want both servers named", err)
 			}
 		})
 	}

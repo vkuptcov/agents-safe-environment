@@ -65,10 +65,29 @@ func TestPlanGrowth(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, []hostmcp.Endpoint{remote, local}, growth.NewMCP)
 		require.Empty(t, growth.Relay.Endpoints)
-		require.True(t, hostmcp.HintsHostPorts(local), "a loopback address a localhost entry reaches is hinted")
-		require.True(t, hostmcp.HintsHostPorts(bare("localhost", 1)), "localhost is hinted")
-		require.True(t, hostmcp.HintsHostPorts(bare("::1", 1)), "::1 is hinted")
-		require.False(t, hostmcp.HintsHostPorts(remote), "another loopback address is not hinted")
+		const hint = "; add its port to [host_ports] to forward it now"
+		require.Equal(t, hint+" and remove that entry before the next new session", hostmcp.HostPortsHint(local),
+			"a 127.0.0.1 endpoint shares a listener with a localhost entry, so the entry must go before a new session")
+		require.Equal(t, hint, hostmcp.HostPortsHint(bare("localhost", 1)), "localhost is hinted")
+		require.Contains(t, hostmcp.HostPortsHint(bare("::1", 1)), "remove that entry", "::1 shares a listener too")
+		require.Empty(t, hostmcp.HostPortsHint(remote), "another loopback address is not hinted")
+	})
+	t.Run("new MCP endpoint whose listeners are all claimed is not reported", func(t *testing.T) {
+		local := mcpEndpoint("127.0.0.1", 11434, "codex:a")
+		growth, err := hostmcp.PlanGrowth(hostmcp.Set{}, setOf(local), setOf(ollama), false)
+		require.NoError(t, err)
+		require.Equal(t, []hostmcp.Endpoint{ollama}, growth.Added)
+		require.Empty(t, growth.NewMCP, "the localhost entry claims 127.0.0.1:11434 already")
+		spelled := mcpEndpoint("0:0:0:0:0:0:0:1", 11434, "codex:b")
+		growth, err = hostmcp.PlanGrowth(setOf(bare("::1", 11434)), setOf(spelled), hostmcp.Set{}, false)
+		require.NoError(t, err)
+		require.Empty(t, growth.NewMCP, "a retained entry on the same listener spelled differently claims it")
+	})
+	t.Run("new MCP endpoint with a listener nothing claims is reported", func(t *testing.T) {
+		local := mcpEndpoint("localhost", 4000, "codex:a")
+		growth, err := hostmcp.PlanGrowth(setOf(bare("127.0.0.1", 4000)), setOf(local), hostmcp.Set{}, false)
+		require.NoError(t, err)
+		require.Equal(t, []hostmcp.Endpoint{local}, growth.NewMCP, "its ::1 listener is unclaimed")
 	})
 	t.Run("empty retained admits every growable entry", func(t *testing.T) {
 		growth, err := hostmcp.PlanGrowth(hostmcp.Set{}, hostmcp.Set{}, setOf(ollama), false)

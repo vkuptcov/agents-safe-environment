@@ -114,7 +114,7 @@ func PlanGrowth(retained, discovered, growable Set, builtin bool) (Growth, error
 	}
 
 	for _, endpoint := range discovered.Endpoints {
-		if retainedAddresses[endpoint.Address()] || slices.ContainsFunc(growable.Endpoints, func(other Endpoint) bool {
+		if retainedAddresses[endpoint.Address()] || allSocketsClaimed(claimed, endpoint) || slices.ContainsFunc(growable.Endpoints, func(other Endpoint) bool {
 			return other.Address() == endpoint.Address()
 		}) {
 			continue
@@ -143,13 +143,28 @@ func heldSocket(claimed map[string]Endpoint, endpoint Endpoint) (socket string, 
 	return "", Endpoint{}, false
 }
 
-// HintsHostPorts reports whether adding the endpoint's port to [host_ports] would forward it now. A
-// [host_ports] entry is a localhost endpoint, so it only reaches the three loopback spellings; another
-// loopback address such as 127.0.0.2 is a different endpoint it cannot stand in for.
-func HintsHostPorts(endpoint Endpoint) bool {
+// allSocketsClaimed reports that a relay entry already holds every listener socket of the endpoint, so it is
+// forwarded already or about to be. The test is on the listener, not the address spelling: an MCP endpoint
+// 127.0.0.1:P is covered by a localhost:P entry on its IPv4 socket, but not on the ::1 socket it lacks.
+func allSocketsClaimed(claimed map[string]Endpoint, endpoint Endpoint) bool {
+	return !slices.ContainsFunc(endpoint.Listen(), func(address string) bool {
+		_, found := claimed[listenerSocket(address)]
+		return !found
+	})
+}
+
+// HostPortsHint is the suffix of the new-MCP warning that tells the developer how to forward the endpoint now,
+// or the empty string when no [host_ports] entry can. A [host_ports] entry is a localhost endpoint, so it only
+// reaches the three loopback spellings; another loopback address such as 127.0.0.2 is a different endpoint it
+// cannot stand in for. A 127.0.0.1 or ::1 endpoint and a localhost entry share a listener, so the entry makes
+// the next new session fail on the collision unless it is removed first.
+func HostPortsHint(endpoint Endpoint) string {
+	const hint = "; add its port to [host_ports] to forward it now"
 	switch endpoint.Host {
-	case localhostName, "127.0.0.1", "::1":
-		return true
+	case localhostName:
+		return hint
+	case "127.0.0.1", "::1":
+		return hint + " and remove that entry before the next new session"
 	}
-	return false
+	return ""
 }
