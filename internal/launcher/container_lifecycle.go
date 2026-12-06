@@ -92,6 +92,9 @@ func (attempt *launchAttempt) acquireContainer(
 	if err := materializeWorktreeRegistry(attempt.plan.WorktreeRegistryDir); err != nil {
 		return "", err
 	}
+	if err := materializeLauncherConfigDir(attempt.plan.LauncherConfigDir); err != nil {
+		return "", err
+	}
 	if err := materializeTmpfsTargets(attempt.plan.TmpfsMounts); err != nil {
 		return "", err
 	}
@@ -166,6 +169,15 @@ func materializeWorktreeRegistry(registry string) error {
 		return nil
 	}
 	return materializeHostDirectory("protected worktree registry", registry)
+}
+
+// materializeLauncherConfigDir creates an absent .agents-safe directory on cold creation. Without it the
+// read-only mount would have no source, and an agent could create the directory in the writable worktree.
+func materializeLauncherConfigDir(dir string) error {
+	if dir == "" {
+		return nil
+	}
+	return materializeHostDirectory("launcher configuration", dir)
 }
 
 // materializeTmpfsTargets creates only heuristic-selected mountpoints and only on the cold-create path.

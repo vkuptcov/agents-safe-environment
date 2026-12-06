@@ -159,6 +159,31 @@ func TestDockerLaunchDoesNotMaterializeWorktreeRegistryWhenReusing(t *testing.T)
 	}
 }
 
+func TestColdCreateMaterializesLauncherConfigDir(t *testing.T) {
+	containerID := strings.Repeat("5", 64)
+	root := t.TempDir()
+	configDir := filepath.Join(root, ".agents-safe")
+	plan := projectOnlyPlan(root)
+	plan.LauncherConfigDir = configDir
+	plan.Mounts = append(plan.Mounts, launchplan.BindMount{Source: configDir, Target: configDir, ReadOnly: true})
+	runner := &fakeCommandRunner{outputs: []commandResult{
+		containerNotFound(),
+		{output: []byte(`{"runc":{},"sysbox-runc":{}}`)},
+		{output: []byte(`[]`)},
+		{output: []byte(containerID + "\n")},
+	}}
+
+	if err := testDocker(runner).Launch(
+		context.Background(), plan, "image", []string{"true"}, launchplan.Options{},
+	); err != nil {
+		t.Fatalf("Launch() error = %v", err)
+	}
+	info, err := os.Lstat(configDir)
+	if err != nil || !info.IsDir() {
+		t.Fatalf("launcher configuration = %#v, %v, want host directory", info, err)
+	}
+}
+
 func TestMaterializeWorktreeRegistryRejectsSymlinkAndNonDirectory(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
