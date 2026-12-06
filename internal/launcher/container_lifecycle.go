@@ -133,7 +133,7 @@ func (attempt *launchAttempt) acquireContainer(
 		}
 		// The winner vanished before it could be adopted, so this attempt will try to create again.
 		// Its previous candidate generation was just removed, so allocate a fresh one before retrying.
-		if err := attempt.reallocateHostMCPCandidate(); err != nil {
+		if err := attempt.allocateHostMCPCandidate(true); err != nil {
 			return "", err
 		}
 		if err := waitForContainerPoll(ctx); err != nil {

@@ -38,6 +38,17 @@ const (
 	readinessPollInterval = 50 * time.Millisecond
 )
 
+// coldDecision is whether a cold create gets a channel and a relay, or the error that fails the launch.
+type coldDecision struct {
+	withChannel bool
+	err         error
+}
+
+// withChannel reports the cold create's decision: the session gets a channel and a relay.
+func (plan *hostMCPPlan) withChannel() bool {
+	return plan.cold != nil && plan.cold.withChannel
+}
+
 // hostMCPPlan is one launch attempt's forwarding decision: the endpoint sets it resolved and the
 // channel it will use. A launch with forwarding disabled leaves it zero, which is the zero-cost path
 // through every step below.
@@ -59,12 +70,10 @@ type hostMCPPlan struct {
 	builtinOmitted error
 	// channelErr is why no channel can be allocated, or nil. Only a cold create consults it.
 	channelErr error
-	// channelDecided records that the cold create already decided between a channel and none, so a retry
-	// does not repeat its warnings.
-	channelDecided bool
-	// withChannel is the cold create's decision: the session gets a channel and a relay.
-	withChannel bool
-	channel     hostmcp.Channel
+	// cold is the cold create's decision, nil until decideColdChannel makes it. It is made once, so a retry
+	// after a create conflict neither repeats the warnings nor decides again.
+	cold    *coldDecision
+	channel hostmcp.Channel
 	// candidate is true while this attempt owns the channel it allocated. It becomes false once the
 	// attempt adopts a running session's channel instead, because a launcher removes only what its
 	// own attempt created.
@@ -164,19 +173,25 @@ func (attempt *launchAttempt) planHostMCP() error {
 	plan.enabled = true
 	plan.discovered = discovered
 	plan.growable = growable
-	// Discovery only deduplicates, so the cold path validates the creation set here. A collision among
-	// discovered endpoints fails a cold create and never omits the built-in port.
-	if _, err = hostmcp.Merge(discovered); err == nil {
-		plan.set, err = hostmcp.Merge(discovered, growable)
-		var collision *hostmcp.CollisionError
-		if errors.As(err, &collision) && attempt.hostPortsBuiltin {
-			plan.builtinOmitted = err
-			plan.set, err = discovered, nil
-		}
-	}
-	plan.creationErr = err
+	plan.set, plan.builtinOmitted, plan.creationErr = mergeCreationSet(discovered, growable, attempt.hostPortsBuiltin)
 	plan.channelErr = hostmcp.ChannelAvailable(attempt.docker.lookupEnv(), attempt.projectKey, plan.set.Endpoints)
 	return nil
+}
+
+// mergeCreationSet validates and merges the creation set. Discovery only deduplicates, so a collision among
+// discovered endpoints is rejected here and never omits the built-in port. builtin reports that the growable
+// entries are only the built-in port: its collision with a discovered endpoint is returned as builtinOmitted and
+// the discovered set stands alone, instead of failing the launch.
+func mergeCreationSet(discovered, growable hostmcp.Set, builtin bool) (set hostmcp.Set, builtinOmitted, err error) {
+	if _, err := hostmcp.Merge(discovered); err != nil {
+		return hostmcp.Set{}, nil, err
+	}
+	set, err = hostmcp.Merge(discovered, growable)
+	var collision *hostmcp.CollisionError
+	if errors.As(err, &collision) && builtin {
+		return discovered, err, nil
+	}
+	return set, nil, err
 }
 
 // decideColdChannel settles, before any cold-create resource is made, whether the new session gets a
@@ -187,30 +202,38 @@ func (attempt *launchAttempt) planHostMCP() error {
 // built-in port alone creates the session without a channel and says it cannot grow.
 func (attempt *launchAttempt) decideColdChannel() error {
 	plan := &attempt.hostMCP
-	if !plan.enabled || plan.channelDecided {
+	if !plan.enabled {
 		return nil
 	}
-	plan.channelDecided = true
+	if plan.cold == nil {
+		plan.cold = &coldDecision{}
+		plan.cold.withChannel, plan.cold.err = attempt.chooseColdChannel()
+	}
+	return plan.cold.err
+}
+
+// chooseColdChannel makes the decision decideColdChannel caches, and prints its warnings.
+func (attempt *launchAttempt) chooseColdChannel() (withChannel bool, err error) {
+	plan := &attempt.hostMCP
 	if plan.creationErr != nil {
-		return plan.creationErr
+		return false, plan.creationErr
 	}
 	if plan.builtinOmitted != nil {
 		attempt.warnBuiltinHostPort(plan.builtinOmitted)
 	}
 	if plan.channelErr == nil {
-		plan.withChannel = true
-		return nil
+		return true, nil
 	}
 	explicit := !plan.discovered.Empty() || (!attempt.hostPortsBuiltin && !plan.growable.Empty())
 	if explicit {
-		return plan.channelErr
+		return false, plan.channelErr
 	}
 	if attempt.hostPortsBuiltin {
 		attempt.warnBuiltinHostPort(plan.channelErr)
 	}
 	fmt.Fprintln(attempt.docker.Stderr,
 		"warning: no host port channel is available; this session cannot forward ports added later")
-	return nil
+	return false, nil
 }
 
 // warnBuiltinHostPort reports that the built-in host port is not forwarded and why.
@@ -256,38 +279,27 @@ func (attempt *launchAttempt) hostPathForRole(role projectenv.MountRole, contain
 }
 
 // allocateHostMCPCandidate performs the first host-side mutation for a cold forwarding session.
-// It must run only after the fingerprint has ruled out running-container adoption.
-func (attempt *launchAttempt) allocateHostMCPCandidate() error {
-	if !attempt.hostMCP.withChannel || attempt.hostMCP.candidate {
+// It must run only after the fingerprint has ruled out running-container adoption, and is a no-op while this
+// attempt already holds a candidate.
+//
+// A replacement session allocates a fresh generation instead: a previous generation may still belong to a
+// departing sidecar, so it is never removed or reused here, and the attempt forgets the sidecar and session
+// it created for it.
+func (attempt *launchAttempt) allocateHostMCPCandidate(replacement bool) error {
+	plan := &attempt.hostMCP
+	if !plan.withChannel() || (plan.candidate && !replacement) {
 		return nil
 	}
-	channel, err := hostmcp.NewChannel(
-		attempt.docker.lookupEnv(), attempt.projectKey, attempt.hostMCP.set.Endpoints,
-	)
+	channel, err := hostmcp.NewChannel(attempt.docker.lookupEnv(), attempt.projectKey, plan.set.Endpoints)
 	if err != nil {
 		return err
 	}
-	attempt.hostMCP.channel = channel
-	attempt.hostMCP.candidate = true
-	return nil
-}
-
-// reallocateHostMCPCandidate allocates a fresh generation for a replacement session. A previous
-// generation may still belong to a departing sidecar, so it is never removed or reused here.
-func (attempt *launchAttempt) reallocateHostMCPCandidate() error {
-	if !attempt.hostMCP.withChannel {
-		return nil
+	plan.channel = channel
+	plan.candidate = true
+	if replacement {
+		plan.sidecarStarted = false
+		plan.sessionID = ""
 	}
-	channel, err := hostmcp.NewChannel(
-		attempt.docker.lookupEnv(), attempt.projectKey, attempt.hostMCP.set.Endpoints,
-	)
-	if err != nil {
-		return err
-	}
-	attempt.hostMCP.channel = channel
-	attempt.hostMCP.candidate = true
-	attempt.hostMCP.sidecarStarted = false
-	attempt.hostMCP.sessionID = ""
 	return nil
 }
 
@@ -303,14 +315,12 @@ const (
 // protocol label, so an image that predates the lease list fails here, before any container exists. It runs
 // only when the session gets a channel: without one there is no sidecar and no protocol.
 func (attempt *launchAttempt) resolveHostMCPImage(ctx context.Context) error {
-	if !attempt.hostMCP.withChannel {
+	if !attempt.hostMCP.withChannel() {
 		return nil
 	}
-	imageID, err := attempt.cli.ResolveImageID(ctx, attempt.image)
-	if err != nil {
-		return err
-	}
-	inspection, err := attempt.cli.InspectImage(ctx, imageID)
+	// One inspection yields both the label and the content ID; InspectImage rejects a malformed ID, so the pin
+	// is never a value that does not name an image.
+	inspection, err := attempt.cli.InspectImage(ctx, attempt.image)
 	if err != nil {
 		return err
 	}
@@ -320,7 +330,7 @@ func (attempt *launchAttempt) resolveHostMCPImage(ctx context.Context) error {
 			attempt.image, channelProtocolLabel, channelProtocolVersion,
 		)
 	}
-	attempt.hostMCPImageID = imageID
+	attempt.hostMCPImageID = inspection.ID
 	return nil
 }
 
@@ -329,10 +339,10 @@ func (attempt *launchAttempt) resolveHostMCPImage(ctx context.Context) error {
 func (attempt *launchAttempt) createSessionWithHostMCP(
 	ctx context.Context,
 ) (string, bool, error) {
-	if err := attempt.allocateHostMCPCandidate(); err != nil {
+	if err := attempt.allocateHostMCPCandidate(false); err != nil {
 		return "", false, err
 	}
-	if attempt.hostMCP.withChannel {
+	if attempt.hostMCP.withChannel() {
 		name := sidecarName(attempt.projectKey, attempt.hostMCP.channel)
 		if err := attempt.ensureSidecar(
 			ctx, name, attempt.hostMCPImageID, attempt.hostMCP.channel, attempt.hostMCP.set,
@@ -347,7 +357,7 @@ func (attempt *launchAttempt) createSessionWithHostMCP(
 	// timeout before serve could ever lease. Bound it so that bound is a fact, not an assumption. A
 	// session without a channel keeps the parent context and its existing behavior.
 	createCtx := ctx
-	if attempt.hostMCP.withChannel {
+	if attempt.hostMCP.withChannel() {
 		bounded, cancel := context.WithTimeout(ctx, sessionCreateTimeout)
 		defer cancel()
 		createCtx = bounded
@@ -372,7 +382,7 @@ func (attempt *launchAttempt) createSessionWithHostMCP(
 // A non-empty set is always printed before the command starts, because this feature widens the
 // security boundary and that must never be silent.
 func (attempt *launchAttempt) awaitHostMCPReady(ctx context.Context, sessionID string) error {
-	if !attempt.hostMCP.withChannel {
+	if !attempt.hostMCP.withChannel() {
 		return nil
 	}
 	name := sidecarName(attempt.projectKey, attempt.hostMCP.channel)

@@ -187,7 +187,7 @@ func TestBuildCreateRequestOmitsHostMCPForAnEmptySet(t *testing.T) {
 func TestBuildCreateRequestAddsHostMCPForANonEmptySet(t *testing.T) {
 	t.Parallel()
 	set := oneEndpointSet(t)
-	forwarding := hostMCPPlan{set: set, channel: testChannel(t), withChannel: true, candidate: true}
+	forwarding := hostMCPPlan{set: set, channel: testChannel(t), cold: &coldDecision{withChannel: true}, candidate: true}
 	request, err := hostLauncher(1000, 1001, "/home/developer", "").buildCreateRequest(
 		testPlan(), "image", "agents-safe-aba8b4ca4ff345d5d0443c0c", forwarding, "fingerprint", false,
 	)

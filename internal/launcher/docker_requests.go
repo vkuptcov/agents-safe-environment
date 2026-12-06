@@ -48,7 +48,7 @@ func (docker *DockerLauncher) ownershipLabels(projectRoot string) []dockercli.Ke
 // sessionHostMCPLabel is the agents-safe.host-mcp value of a new session: its creation set, or the absent
 // marker when it has no channel. An empty set with a channel records an empty list.
 func sessionHostMCPLabel(forwarding hostMCPPlan) string {
-	if !forwarding.withChannel {
+	if !forwarding.withChannel() {
 		return hostmcp.AbsentLabel
 	}
 	return forwarding.set.Label()
@@ -111,7 +111,7 @@ func (docker *DockerLauncher) buildCreateRequest(
 
 	// A session without a channel adds no environment variable, no mount, and no channel label. Every session
 	// with forwarding enabled has one, an empty set included, so that it can grow.
-	if forwarding.withChannel {
+	if forwarding.withChannel() {
 		environment = append(environment, dockercli.KeyValue{Key: hostMCPEnv, Value: hostmcp.SessionTarget})
 		mounts = append(mounts, dockercli.Mount{
 			Source: forwarding.channel.Generation,

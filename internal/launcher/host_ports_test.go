@@ -74,7 +74,10 @@ func TestDefaultPortForwardsWithoutMCP(t *testing.T) {
 	}
 	request, err := attempt.docker.buildCreateRequest(
 		attempt.plan, "image", "agents-safe-aba8b4ca4ff345d5d0443c0c",
-		hostMCPPlan{set: attempt.hostMCP.set, channel: testChannel(t), withChannel: true, candidate: true}, "fingerprint", false,
+		hostMCPPlan{
+			set: attempt.hostMCP.set, channel: testChannel(t), cold: &coldDecision{withChannel: true}, candidate: true,
+		},
+		"fingerprint", false,
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -140,11 +143,11 @@ func TestBuiltinPortWithoutChannelWarnsAndForwardsNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	lines := strings.Split(strings.TrimSpace(stderr.String()), "\n")
-	if attempt.hostMCP.withChannel || len(lines) != 2 ||
+	if attempt.hostMCP.withChannel() || len(lines) != 2 ||
 		!strings.HasPrefix(lines[0], hostPortsWarningPrefix+"XDG_RUNTIME_DIR is not set") ||
 		lines[1] != noChannelWarning {
 		t.Fatalf("withChannel = %v, stderr = %q; want no channel and both warnings",
-			attempt.hostMCP.withChannel, stderr.String())
+			attempt.hostMCP.withChannel(), stderr.String())
 	}
 }
 
@@ -171,10 +174,10 @@ func TestEmptyExplicitSectionWithoutChannelWarnsItCannotGrow(t *testing.T) {
 	if err := attempt.decideColdChannel(); err != nil {
 		t.Fatal(err)
 	}
-	if err := attempt.allocateHostMCPCandidate(); err != nil {
+	if err := attempt.allocateHostMCPCandidate(false); err != nil {
 		t.Fatal(err)
 	}
-	if attempt.hostMCP.withChannel || attempt.hostMCP.candidate ||
+	if attempt.hostMCP.withChannel() || attempt.hostMCP.candidate ||
 		strings.TrimSpace(stderr.String()) != noChannelWarning {
 		t.Fatalf("plan = %#v, stderr = %q; want no channel and only the cannot-grow warning",
 			attempt.hostMCP, stderr.String())
@@ -209,7 +212,7 @@ func TestNoHostPortsReadsNoProductFileAndForwardsNothing(t *testing.T) {
 	if err := attempt.planHostMCP(); err != nil {
 		t.Fatalf("--no-host-ports must skip product configuration, got %v", err)
 	}
-	if err := attempt.allocateHostMCPCandidate(); err != nil {
+	if err := attempt.allocateHostMCPCandidate(false); err != nil {
 		t.Fatal(err)
 	}
 	request, err := attempt.docker.buildCreateRequest(
@@ -324,7 +327,7 @@ func TestColdCreateRejectsImageWithoutChannelProtocol(t *testing.T) {
 			inspection := dockercli.ImageInspection{ID: imageID}
 			inspection.Config.Labels = labels
 			runner := &fakeCommandRunner{outputs: []commandResult{
-				{output: []byte(imageID + "\n")}, {output: encodeImageInspection(t, inspection)},
+				{output: encodeImageInspection(t, inspection)},
 			}}
 			attempt := imagePinAttempt(t, runner)
 			attempt.image = "old:image"
@@ -352,7 +355,7 @@ func TestColdCreatePinsImageWithChannelProtocol(t *testing.T) {
 	inspection := dockercli.ImageInspection{ID: imageID}
 	inspection.Config.Labels = map[string]string{channelProtocolLabel: channelProtocolVersion}
 	runner := &fakeCommandRunner{outputs: []commandResult{
-		{output: []byte(imageID + "\n")}, {output: encodeImageInspection(t, inspection)},
+		{output: encodeImageInspection(t, inspection)},
 	}}
 	attempt := imagePinAttempt(t, runner)
 	attempt.image = "new:image"

@@ -151,10 +151,10 @@ func TestColdCreateEmptySetStartsRelay(t *testing.T) {
 	if err := attempt.decideColdChannel(); err != nil {
 		t.Fatal(err)
 	}
-	if !attempt.hostMCP.withChannel {
+	if !attempt.hostMCP.withChannel() {
 		t.Fatal("an empty set with a usable channel directory must get a channel")
 	}
-	if err := attempt.allocateHostMCPCandidate(); err != nil {
+	if err := attempt.allocateHostMCPCandidate(false); err != nil {
 		t.Fatal(err)
 	}
 	serveProbeStatus(t, attempt.hostMCP.channel.ControlPath(), mcpchannel.Status{})

@@ -205,7 +205,7 @@ func (docker *DockerLauncher) Launch(
 	// The first session shut down. Its old generation belongs to its own sidecar, which removes it on
 	// lease EOF, so the replacement gets a fresh candidate rather than reusing a generation another
 	// sidecar may be cleaning up.
-	if err := attempt.reallocateHostMCPCandidate(); err != nil {
+	if err := attempt.allocateHostMCPCandidate(true); err != nil {
 		return errors.Join(execErr, err)
 	}
 	containerID, err = attempt.acquireContainer(ctx)
