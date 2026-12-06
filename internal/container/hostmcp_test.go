@@ -165,7 +165,7 @@ func listenerCount(channel *hostMCPChannel) int {
 func listenerFor(channel *hostMCPChannel, address string) *forwardedListener {
 	channel.stateMutex.Lock()
 	defer channel.stateMutex.Unlock()
-	return channel.listeners[address]
+	return channel.listeners[listenerKey(address)]
 }
 
 func entry(socket string, listen ...string) mcpchannel.ListedEndpoint {
@@ -337,6 +337,72 @@ func TestServeMovesListenerToNewOwner(t *testing.T) {
 	}
 	if listenerFor(channel, address) != before {
 		t.Fatal("the listener must be kept, not rebound")
+	}
+}
+
+// The launcher detects collisions on the canonical listener socket, so serve must key listeners the same way:
+// an address respelled by a later list is the same listener, not a second bind against itself.
+func TestServeKeysListenersByCanonicalSocket(t *testing.T) {
+	fastRetry(t)
+	port := freePort(t)
+	if probe, err := net.Listen("tcp", "[::1]:"+port); err != nil {
+		t.Skipf("no IPv6 loopback: %v", err)
+	} else {
+		_ = probe.Close()
+	}
+	sidecar := newFakeSidecar(t)
+	old := sidecar.addSocket(t, "eold.sock")
+	replacement := sidecar.addSocket(t, "enew.sock")
+	expanded, compact := "[0:0:0:0:0:0:0:1]:"+port, "[::1]:"+port
+	sidecar.setList(entry(old, expanded))
+	channel := start(t, sidecar)
+	lease := sidecar.nextLease(t)
+	lease.nextStatus(t)
+	before := listenerFor(channel, compact)
+	if before == nil {
+		t.Fatal("the expanded spelling must bind the canonical listener")
+	}
+
+	sidecar.setList(entry(replacement, compact))
+	_ = lease.connection.Close()
+	status := sidecar.nextLease(t).nextStatus(t)
+
+	if got := statusOf(status, compact); got.State != mcpchannel.StateBound {
+		t.Fatalf("status = %+v, want the current spelling reported bound, not a failed second bind", status)
+	}
+	if listenerFor(channel, expanded) != before || listenerCount(channel) != 1 {
+		t.Fatalf("want the one listener kept, got %d", listenerCount(channel))
+	}
+	if got := exchange(t, compact); got != "enew.sock:request" {
+		t.Fatalf("after the respelling: %q, want the new owner's socket", got)
+	}
+}
+
+// An address that leaves the list keeps its listener; when it returns, its status must say bound again.
+func TestServeReturningAddressIsReportedBound(t *testing.T) {
+	fastRetry(t)
+	sidecar := newFakeSidecar(t)
+	first := sidecar.addSocket(t, "ea.sock")
+	second := sidecar.addSocket(t, "eb.sock")
+	address, other := freeAddress(t), freeAddress(t)
+	sidecar.setList(entry(first, address))
+	start(t, sidecar)
+	lease := sidecar.nextLease(t)
+	lease.nextStatus(t)
+
+	sidecar.setList(entry(second, other))
+	_ = lease.connection.Close()
+	lease = sidecar.nextLease(t)
+	if status := lease.nextStatus(t); len(status.Addresses) != 1 || statusOf(status, address).Address != "" {
+		t.Fatalf("status = %+v, want only the second list's address", status)
+	}
+
+	sidecar.setList(entry(first, address), entry(second, other))
+	_ = lease.connection.Close()
+	status := sidecar.nextLease(t).nextStatus(t)
+
+	if got := statusOf(status, address); got.State != mcpchannel.StateBound {
+		t.Fatalf("returning address status = %+v, want bound", got)
 	}
 }
 
@@ -632,23 +698,28 @@ func TestServeCloseTerminatesLeaseRetry(t *testing.T) {
 
 	channel.close()
 
-	// A sidecar that comes back after close must find nobody reattaching.
+	// A sidecar that comes back after close must not get a lease adopted. A dial that began before close may
+	// still reach it and is closed at once, so the test asserts adoption, not that no connection arrives.
 	revived, err := net.Listen("unix", filepath.Join(sidecar.dir, mcpchannel.ControlSocketName))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer revived.Close()
-	accepted := make(chan struct{}, 1)
 	go func() {
-		if connection, err := revived.Accept(); err == nil {
+		for {
+			connection, err := revived.Accept()
+			if err != nil {
+				return
+			}
 			_ = connection.Close()
-			accepted <- struct{}{}
 		}
 	}()
-	select {
-	case <-accepted:
-		t.Fatal("a closed channel must stop retrying the lease")
-	case <-time.After(10 * testRetry):
+	time.Sleep(10 * testRetry)
+	channel.mutex.Lock()
+	adopted := channel.lease
+	channel.mutex.Unlock()
+	if adopted != nil {
+		t.Fatal("a closed channel must not adopt a lease")
 	}
 }
 

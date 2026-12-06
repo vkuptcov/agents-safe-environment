@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"net"
+	"net/netip"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -108,8 +109,12 @@ type hostMCPChannel struct {
 	// stateMutex guards everything below it. It is held across a bind, which is immediate, so a
 	// retry and a new list never bind the same address twice.
 	stateMutex sync.Mutex
-	listeners  map[string]*forwardedListener
-	// addresses is the latest list's addresses in list order, which is the order of the status.
+	// listeners, statuses, derived, and owner are keyed by listenerKey, not by the address as written, so
+	// `[0:0:0:0:0:0:0:1]:4000` and `[::1]:4000` are one listener. The launcher detects collisions on the same
+	// canonical socket, and a list that respells an address must find its listener rather than bind it twice.
+	listeners map[string]*forwardedListener
+	// addresses is the latest list's addresses in list order, which is the order of the status. Each is the
+	// spelling the latest list uses, and the status reports that spelling.
 	addresses []string
 	statuses  map[string]mcpchannel.AddressStatus
 	// derived records addresses that belong to a multi-address entry, the only ones whose
@@ -201,9 +206,19 @@ func startHostMCP(
 	return channel, nil
 }
 
+// listenerKey names the socket an address binds, whatever its spelling: `0:0:0:0:0:0:0:1` and `::1` are one
+// key, and so are `::ffff:127.0.0.1` and `127.0.0.1`. It matches the launcher's collision check.
+func listenerKey(address string) string {
+	parsed, err := netip.ParseAddrPort(address)
+	if err != nil {
+		return address
+	}
+	return netip.AddrPortFrom(parsed.Addr().Unmap(), parsed.Port()).String()
+}
+
 // applyList reconciles the listeners with one endpoint list.
 //
-// Listeners are keyed by address. An address the session already listens on keeps its listener and
+// Listeners are keyed by listenerKey. An address the session already listens on keeps its listener and
 // only has its socket reassigned to the entry that now owns it, which is what lets `127.0.0.1:4000`
 // pass from a removed MCP server to a new `[host_ports]` entry without a rebind. New addresses are
 // bound. A configured literal is all-or-nothing at bootstrap, because the user named that address and
@@ -230,42 +245,48 @@ func (channel *hostMCPChannel) applyList(
 	channel.derived = map[string]bool{}
 	for _, endpoint := range list.Endpoints {
 		for _, address := range endpoint.Listen {
-			if _, seen := owner[address]; !seen {
+			key := listenerKey(address)
+			if _, seen := owner[key]; !seen {
 				channel.addresses = append(channel.addresses, address)
 			}
-			owner[address] = endpoint.Socket
-			channel.derived[address] = len(endpoint.Listen) > 1
+			owner[key] = endpoint.Socket
+			channel.derived[key] = len(endpoint.Listen) > 1
 		}
 	}
 	// A listener keeps serving even when no entry owns its address; it then closes each connection.
-	for address, forwarded := range channel.listeners {
-		forwarded.socket.Store(owner[address])
+	for key, forwarded := range channel.listeners {
+		forwarded.socket.Store(owner[key])
 	}
 	// Status describes the latest list only, so an address the list dropped is no longer retried.
-	for address := range channel.statuses {
-		if _, listed := owner[address]; !listed {
-			delete(channel.statuses, address)
+	for key := range channel.statuses {
+		if _, listed := owner[key]; !listed {
+			delete(channel.statuses, key)
 		}
 	}
 
 	var config net.ListenConfig
 	for _, address := range channel.addresses {
-		if channel.listeners[address] != nil ||
-			(channel.derived[address] && channel.statuses[address].State == mcpchannel.StateSkipped) {
+		key := listenerKey(address)
+		if channel.listeners[key] != nil {
+			// A reused listener is bound whatever status its address had when it last left the list.
+			channel.statuses[key] = mcpchannel.AddressStatus{Address: address, State: mcpchannel.StateBound}
+			continue
+		}
+		if channel.derived[key] && channel.statuses[key].State == mcpchannel.StateSkipped {
 			continue
 		}
 		listener, err := config.Listen(bindContext, "tcp", address)
 		if err != nil {
-			if channel.derived[address] && addressFamilyUnavailable(err) {
+			if channel.derived[key] && addressFamilyUnavailable(err) {
 				channel.log.Printf("host MCP: skipping %s, its address family is unavailable here", address)
-				channel.statuses[address] = mcpchannel.AddressStatus{Address: address, State: mcpchannel.StateSkipped}
+				channel.statuses[key] = mcpchannel.AddressStatus{Address: address, State: mcpchannel.StateSkipped}
 				continue
 			}
 			if bootstrap {
 				return fmt.Errorf("bind host MCP listener %s: %w", address, err)
 			}
 			channel.log.Printf("host MCP: cannot bind %s, retrying every %s: %v", address, channel.interval, err)
-			channel.statuses[address] = mcpchannel.AddressStatus{
+			channel.statuses[key] = mcpchannel.AddressStatus{
 				Address: address, State: mcpchannel.StateFailed, Error: err.Error(),
 			}
 			continue
@@ -284,7 +305,7 @@ func (channel *hostMCPChannel) applyList(
 
 func (channel *hostMCPChannel) anyBound(addresses []string) bool {
 	for _, address := range addresses {
-		if channel.listeners[address] != nil {
+		if channel.listeners[listenerKey(address)] != nil {
 			return true
 		}
 	}
@@ -293,10 +314,11 @@ func (channel *hostMCPChannel) anyBound(addresses []string) bool {
 
 // startForwarding records a bound listener and starts its accept loop. The caller holds stateMutex.
 func (channel *hostMCPChannel) startForwarding(address string, listener net.Listener) {
+	key := listenerKey(address)
 	forwarded := &forwardedListener{listener: listener}
-	forwarded.socket.Store(channel.owner[address])
-	channel.listeners[address] = forwarded
-	channel.statuses[address] = mcpchannel.AddressStatus{Address: address, State: mcpchannel.StateBound}
+	forwarded.socket.Store(channel.owner[key])
+	channel.listeners[key] = forwarded
+	channel.statuses[key] = mcpchannel.AddressStatus{Address: address, State: mcpchannel.StateBound}
 	go channel.forward(channel.sessionContext, forwarded, address)
 }
 
@@ -306,7 +328,9 @@ func (channel *hostMCPChannel) currentStatus() mcpchannel.Status {
 	defer channel.stateMutex.Unlock()
 	status := mcpchannel.Status{Addresses: make([]mcpchannel.AddressStatus, 0, len(channel.addresses))}
 	for _, address := range channel.addresses {
-		status.Addresses = append(status.Addresses, channel.statuses[address])
+		entry := channel.statuses[listenerKey(address)]
+		entry.Address = address
+		status.Addresses = append(status.Addresses, entry)
 	}
 	return status
 }
@@ -355,14 +379,15 @@ func (channel *hostMCPChannel) retryOnce() bool {
 	var config net.ListenConfig
 	changed := false
 	for _, address := range channel.addresses {
-		previous := channel.statuses[address]
+		key := listenerKey(address)
+		previous := channel.statuses[key]
 		if previous.State != mcpchannel.StateFailed {
 			continue
 		}
 		listener, err := config.Listen(channel.loopContext, "tcp", address)
 		if err != nil {
 			if err.Error() != previous.Error {
-				channel.statuses[address] = mcpchannel.AddressStatus{
+				channel.statuses[key] = mcpchannel.AddressStatus{
 					Address: address, State: mcpchannel.StateFailed, Error: err.Error(),
 				}
 				changed = true
