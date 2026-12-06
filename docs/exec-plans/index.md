@@ -4,7 +4,7 @@ Use [README.md](README.md) for lifecycle rules, required sections, and the reusa
 
 ## Active
 
-None.
+- [Growing the Forwarded Set of a Live Session](active/2026-12-06-host-port-growth-exec-plan.md)
 
 ## Review
 
