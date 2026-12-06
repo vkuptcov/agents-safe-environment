@@ -341,3 +341,5 @@ Tasks:
   `docs/reviews/feature-review/2026-12-06-host-port-forwarding-simplify-and-round-3-review.md`. The smoke fixture
   now tracks the empty `[host_ports]` section in its baseline commit. Gates rerun with the same results;
   `make test-smoke-go` still not run.
+- 2026-12-06: the owner accepted the narrowed invariant of section 5 (review finding F-001 of 2026-12-04). No
+  owner decision is open. Remaining before merge: `make test-smoke-go` on a host with Sysbox.
