@@ -8,9 +8,14 @@
 package mcpchannel
 
 import (
+	"bufio"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
+	"strconv"
 )
 
 // ControlSocketName is bound last and removed first. Its existence is a truthful signal that the
@@ -31,7 +36,81 @@ const (
 	NotReady byte = 'N'
 	// Refused answers a second lease while one is already held.
 	Refused byte = 'X'
+	// ReadyWithStatus answers a probe like Ready and is followed by one Status frame.
+	ReadyWithStatus byte = 'S'
 )
+
+// Listen address states reported in a Status.
+const (
+	// StateBound means the listener exists.
+	StateBound = "bound"
+	// StateFailed means binding failed; AddressStatus.Error says why.
+	StateFailed = "failed"
+	// StateSkipped means the address family is unavailable in the container.
+	StateSkipped = "skipped"
+)
+
+// SocketNameFor is the endpoint's socket file name, a short digest of its address. The name depends
+// on the address alone, so an endpoint keeps its socket when the set around it grows or reorders.
+func SocketNameFor(address string) string {
+	sum := sha256.Sum256([]byte(address))
+	return "e" + hex.EncodeToString(sum[:4]) + ".sock"
+}
+
+// ListenAddresses returns the concrete container addresses an endpoint host requires. A loopback IP
+// literal listens on that literal only; only the name localhost expands to both loopback addresses,
+// because the container's resolver may answer with either.
+func ListenAddresses(host string, port int) []string {
+	text := strconv.Itoa(port)
+	if host == "localhost" {
+		return []string{net.JoinHostPort("127.0.0.1", text), net.JoinHostPort("::1", text)}
+	}
+	return []string{net.JoinHostPort(host, text)}
+}
+
+// EndpointList is what the relay sends `serve` on the lease: the full endpoint set.
+type EndpointList struct {
+	Endpoints []ListedEndpoint `json:"endpoints"`
+}
+
+// ListedEndpoint is one endpoint of an EndpointList.
+type ListedEndpoint struct {
+	// Socket is the bare socket file name inside the channel directory.
+	Socket string `json:"socket"`
+	// Listen are the container addresses `serve` binds for this endpoint.
+	Listen []string `json:"listen"`
+}
+
+// Status is what `serve` reports back on the lease: the state of every listen address.
+type Status struct {
+	Addresses []AddressStatus `json:"addresses"`
+}
+
+// AddressStatus is the state of one listen address.
+type AddressStatus struct {
+	Address string `json:"address"`
+	State   string `json:"state"`
+	Error   string `json:"error"`
+}
+
+// WriteFrame writes one JSON value as a single newline-terminated line.
+func WriteFrame(w io.Writer, value any) error {
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	_, err = w.Write(append(encoded, '\n'))
+	return err
+}
+
+// ReadFrame reads one newline-terminated JSON line into value.
+func ReadFrame(r *bufio.Reader, value any) error {
+	line, err := r.ReadBytes('\n')
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(line, value)
+}
 
 // SocketName is the endpoint's socket file name, indexed over the launch's sorted endpoint set.
 // Neither side derives a socket name from an address, so no escaping rule has to agree across the

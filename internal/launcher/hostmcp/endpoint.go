@@ -55,14 +55,7 @@ func (endpoint Endpoint) Address() string {
 // literal listens on that literal only; only the name localhost expands to both loopback addresses,
 // because the container's resolver may answer with either.
 func (endpoint Endpoint) Listen() []string {
-	port := strconv.Itoa(endpoint.Port)
-	if endpoint.Host == localhostName {
-		return []string{
-			net.JoinHostPort("127.0.0.1", port),
-			net.JoinHostPort("::1", port),
-		}
-	}
-	return []string{endpoint.Address()}
+	return mcpchannel.ListenAddresses(endpoint.Host, endpoint.Port)
 }
 
 // SocketName is the endpoint's socket file name, indexed over the sorted endpoint set. It delegates
