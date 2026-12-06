@@ -894,18 +894,18 @@ own lifecycle. The per-session sidecar gets all of that from the session it is l
 ### Discovery tests
 
 - Select a loopback `url` and ignore a public `url` from the same `config.toml`.
-- Select Claude user and exact-project local loopback URLs from `.claude.json`, ignore other projects, and qualify
+- Select Claude user and exact-project local loopback URLs from `.claude.json`, ignore other projects, and qualify each
+  name by its source.
 - Deduplicate one address named by both products; leave cross-product listener collisions to the creation merge, which
   rejects them deterministically.
-- Deduplicate one address named by both products and reject cross-product listener collisions deterministically.
 - Keep `localhost`, `127.0.0.1`, and `::1` as three distinct endpoints, and prove `localhost` is never rewritten.
 - Select `127.0.0.53` as loopback and apply the scheme's default port when the URL omits it.
 - Exclude an `enabled = false` entry, and include one that omits `enabled`.
 - Ignore a `command`-based stdio server and a non-loopback URL without error.
 - Deduplicate two servers naming one endpoint while keeping both names in the banner.
 - Expand `localhost` to both concrete loopback addresses, and an explicit literal to only itself.
-- Reject `localhost` against explicit `127.0.0.1` on one port, and `localhost` against explicit `::1` on one port,
-  naming both servers and the contested address.
+- Leave `localhost` against explicit `127.0.0.1` on one port, and `localhost` against explicit `::1` on one port, to
+  the creation merge, which rejects them naming both servers and the contested address.
 - Allow `localhost` and an explicit literal on *different* ports, which do not contend.
 - Treat absent individual product configs and an all-absent source set as empty.
 - Fail on unreadable/malformed TOML or JSON, an unparsable URL, and an invalid loopback port.

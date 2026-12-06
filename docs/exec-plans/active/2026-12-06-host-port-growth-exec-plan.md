@@ -139,7 +139,7 @@ Done when: table tests cover every outcome of design §1 and §2.
    and `type SkippedEntry struct { Entry, Holder Endpoint }`. Rules: design §1 outcomes; collision of an added entry
    with a still-configured relay entry returns `*CollisionError`; with an unconfigured retained entry goes to
    `Skipped`; the built-in port goes to `BuiltinOmitted`; `NewMCP` never enters `Relay`.
-4. `Growth.HintsHostPorts(endpoint Endpoint) bool` is true only for hosts `localhost`, `127.0.0.1`, `::1`.
+4. `HostPortsHint(endpoint Endpoint) string` returns the new-MCP warning suffix for hosts `localhost`, `127.0.0.1`, `::1`, and the empty string otherwise.
 5. `validateSocketPaths` uses `SocketNameFor` of each endpoint; `NewChannel`/`ChannelAvailable` take
    `endpoints []Endpoint` instead of a count. Remove `Set.Environment`.
 6. Tests in `internal/launcher/hostmcp/growth_test.go`: `TestRetainCreation`, `TestPlanGrowth` (added, nothing
@@ -181,7 +181,7 @@ Done when: lifecycle tests with the fake Docker runner cover the design's outcom
    mismatch keeps the creation label only.
 7. Session without a channel: growable entries missing from its label print one warning naming them; the command
    starts.
-8. `probeChannelReady` returns `(ready bool, status mcpchannel.Status, err error)`; the launcher prints one warning
+8. `mcpchannel.Probe` returns `(ready bool, status mcpchannel.Status, err error)`; the launcher prints one warning
    per failed address after growth and on each later launch.
 9. Tests in `internal/launcher/host_mcp_growth_test.go`: `TestColdCreateEmptySetStartsRelay`,
    `TestJoinAddsHostPortByReplacingSidecar`, `TestJoinWithoutChangesKeepsSidecar`,

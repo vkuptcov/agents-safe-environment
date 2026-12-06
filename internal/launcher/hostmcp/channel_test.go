@@ -102,10 +102,10 @@ url = "http://127.0.0.1:8080/"
 	require.Contains(t, command, channel.SidecarGeneration(), "the generation is the sidecar's view")
 	require.Contains(t, command, "--initial-lease-timeout", "the command carries the initial-lease bound")
 
-	// The endpoints follow the set's sorted order, which fixes each socket index.
+	// The endpoints follow the set's sorted order, so the command is the same for the same set.
 	endpoints := endpointArgs(command)
 	require.Equal(t, []string{"127.0.0.1:8080", "localhost:64342"}, endpoints,
-		"endpoints are passed in the sorted order that fixes their socket index")
+		"endpoints are passed in the set's sorted order")
 }
 
 func TestAdoptChannelReadsARecordedGeneration(t *testing.T) {

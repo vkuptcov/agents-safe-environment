@@ -45,8 +45,8 @@ type coldDecision struct {
 }
 
 // withChannel reports the cold create's decision: the session gets a channel and a relay.
-func (plan *hostMCPPlan) withChannel() bool {
-	return plan.cold != nil && plan.cold.withChannel
+func (forwarding *hostMCPPlan) withChannel() bool {
+	return forwarding.cold != nil && forwarding.cold.withChannel
 }
 
 // hostMCPPlan is one launch attempt's forwarding decision: the endpoint sets it resolved and the
