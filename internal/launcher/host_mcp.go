@@ -244,6 +244,13 @@ func (attempt *launchAttempt) reallocateHostMCPCandidate() error {
 	return nil
 }
 
+// channelProtocolLabel names the image label that declares which relay/serve channel protocol the image
+// implements. A growing session needs protocol 2, so an older image must be rebuilt, not reused.
+const (
+	channelProtocolLabel   = "agents-safe.channel-protocol"
+	channelProtocolVersion = "2"
+)
+
 // resolveHostMCPImage pins this launch to one immutable image ID, so the session container and its
 // sidecar cannot end up on different builds of a private protocol. It runs only on the non-empty
 // path: with no endpoints there is no sidecar and no protocol, so the resolution has no purpose.
@@ -254,6 +261,16 @@ func (attempt *launchAttempt) resolveHostMCPImage(ctx context.Context) error {
 	imageID, err := attempt.cli.ResolveImageID(ctx, attempt.image)
 	if err != nil {
 		return err
+	}
+	inspection, err := attempt.cli.InspectImage(ctx, imageID)
+	if err != nil {
+		return err
+	}
+	if inspection.Config.Labels[channelProtocolLabel] != channelProtocolVersion {
+		return fmt.Errorf(
+			"image %q does not declare %s %s; rebuild it (make docker-build)",
+			attempt.image, channelProtocolLabel, channelProtocolVersion,
+		)
 	}
 	attempt.hostMCPImageID = imageID
 	return nil

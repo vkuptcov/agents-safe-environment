@@ -14,7 +14,6 @@ import (
 	"testing"
 
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher/dockercli"
-	"github.com/vkuptcov/agents-safe-environment/internal/launcher/hostmcp"
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher/launchplan"
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher/projectenv"
 	"github.com/vkuptcov/agents-safe-environment/internal/session"
@@ -499,7 +498,7 @@ func mustContainerName(t *testing.T, hostUID int, projectRoot string) string {
 
 func matchingLabels(t *testing.T, plan launchplan.Plan, hostUID int) map[string]string {
 	t.Helper()
-	fingerprint, err := creationFingerprint(plan, "image", false, false, false, hostmcp.Set{})
+	fingerprint, err := creationFingerprint(plan, "image", false, !plan.HostMCPChannel, false)
 	if err != nil {
 		t.Fatal(err)
 	}

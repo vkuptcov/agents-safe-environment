@@ -100,10 +100,11 @@ type ImageInspection struct {
 	ID           string `json:"Id"`
 	Architecture string `json:"Architecture"`
 	Config       struct {
-		User        string   `json:"User"`
-		Entrypoint  []string `json:"Entrypoint"`
-		Command     []string `json:"Cmd"`
-		Environment []string `json:"Env"`
+		User        string            `json:"User"`
+		Entrypoint  []string          `json:"Entrypoint"`
+		Command     []string          `json:"Cmd"`
+		Environment []string          `json:"Env"`
+		Labels      map[string]string `json:"Labels"`
 	} `json:"Config"`
 }
 

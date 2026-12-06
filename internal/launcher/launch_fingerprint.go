@@ -5,18 +5,16 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"sort"
 
-	"github.com/vkuptcov/agents-safe-environment/internal/launcher/hostmcp"
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher/launchplan"
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher/projectenv"
 )
 
 const (
 	launchConfigLabel = "agents-safe.launch-config"
-	// Version 9 adds the agents-safe-cline volume and the cline_state role, hashes the merged host endpoint set
-	// (MCP servers and configured host ports), and renames the switch input to no_host_ports.
-	launchConfigSchemaVersion = 9
+	// Version 10 stops hashing the host endpoint set, which grows after creation, and renames the switch input
+	// to carry "forwarding disabled": the switch or an omitted channel role.
+	launchConfigSchemaVersion = 10
 )
 
 // launchFingerprintInput is deliberately an ordered struct: maps and TOML bytes would make an
@@ -30,7 +28,6 @@ type launchFingerprintInput struct {
 	Mounts              []fingerprintMount           `json:"mounts"`
 	NoHostPorts         bool                         `json:"no_host_ports"`
 	UseHostPythonVenv   bool                         `json:"use_host_python_venv"`
-	HostMCPEndpoints    []string                     `json:"host_mcp_endpoints"`
 	DependencyCaches    []fingerprintDependencyCache `json:"dependency_caches"`
 	TmpfsMounts         []fingerprintTmpfsMount      `json:"tmpfs_mounts"`
 }
@@ -58,15 +55,14 @@ type fingerprintMount struct {
 }
 
 // creationFingerprint returns the versioned creation-time identity of one requested session. It
-// intentionally excludes command argv, working directory, logical roles, comments, image IDs, and
+// intentionally excludes the endpoint set, command argv, working directory, logical roles, comments, image IDs, and
 // the random host-MCP generation path.
 func creationFingerprint(
 	plan launchplan.Plan,
 	image string,
 	imageOverride bool,
-	noHostPorts bool,
+	forwardingDisabled bool,
 	useHostPythonVenv bool,
-	endpoints hostmcp.Set,
 ) (string, error) {
 	mounts := make([]fingerprintMount, 0, len(plan.Mounts))
 	for _, mount := range plan.Mounts {
@@ -93,18 +89,6 @@ func creationFingerprint(
 		})
 	}
 
-	orderedEndpoints := append([]hostmcp.Endpoint(nil), endpoints.Endpoints...)
-	sort.Slice(orderedEndpoints, func(first, second int) bool {
-		if orderedEndpoints[first].Host != orderedEndpoints[second].Host {
-			return orderedEndpoints[first].Host < orderedEndpoints[second].Host
-		}
-		return orderedEndpoints[first].Port < orderedEndpoints[second].Port
-	})
-	addresses := make([]string, 0, len(orderedEndpoints))
-	for _, endpoint := range orderedEndpoints {
-		addresses = append(addresses, endpoint.Address())
-	}
-
 	encoded, err := json.Marshal(launchFingerprintInput{
 		DockerStorage:       plan.DockerStorage.Mode,
 		DockerStorageVolume: plan.DockerStorage.Volume,
@@ -112,9 +96,8 @@ func creationFingerprint(
 		ImageReference:      image,
 		ImageOverride:       imageOverride,
 		Mounts:              mounts,
-		NoHostPorts:         noHostPorts,
+		NoHostPorts:         forwardingDisabled,
 		UseHostPythonVenv:   useHostPythonVenv,
-		HostMCPEndpoints:    addresses,
 		DependencyCaches:    caches,
 		TmpfsMounts:         tmpfsMounts,
 	})

@@ -145,5 +145,9 @@ ENV TERM=xterm-256color
 # The session container supplies none, so Docker appends the default below and its effective process
 # is unchanged. The relay sidecar supplies a command beginning with `relay`, which replaces the
 # default without bypassing tini and without a second image.
+# Declares the relay/serve channel protocol this image implements. The launcher refuses an image without it
+# before creating a sidecar, because an older relay would ignore every list that grows a live session.
+LABEL agents-safe.channel-protocol="2"
+
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/agents-safe-session"]
 CMD ["serve"]

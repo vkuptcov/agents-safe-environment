@@ -2,7 +2,9 @@ package launcher
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 
@@ -79,35 +81,6 @@ func TestDefaultPortForwardsWithoutMCP(t *testing.T) {
 	}
 	if !containsKeyValue(request.Labels, hostMCPLabel+"=localhost:11434") {
 		t.Fatalf("labels = %#v, want the host-mcp label to record the port", request.Labels)
-	}
-}
-
-func TestFingerprintFollowsPortsAndNotTheProduct(t *testing.T) {
-	t.Parallel()
-	plan := testPlanWithHostMCP(writeCodexHome(t, ""))
-	fingerprint := func(ports []projectenv.HostPort) string {
-		t.Helper()
-		attempt, _ := portsAttempt(t, "", ports, false)
-		attempt.plan = plan
-		if err := attempt.planHostMCP(); err != nil {
-			t.Fatal(err)
-		}
-		hash, err := creationFingerprint(plan, "image", false, false, false, attempt.hostMCP.set)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return hash
-	}
-	ollama := []projectenv.HostPort{{Name: "ollama", Port: 11434}}
-	first, second := fingerprint(ollama), fingerprint(ollama)
-	if first != second {
-		t.Fatal("two launches with one port list must produce one fingerprint")
-	}
-	if fingerprint(ollama) == fingerprint(append(ollama, projectenv.HostPort{Name: "stratallm", Port: 4000})) {
-		t.Fatal("a changed port list must change the fingerprint")
-	}
-	if fingerprint(ollama) == fingerprint(nil) {
-		t.Fatal("removing the ports must change the fingerprint")
 	}
 }
 
@@ -307,4 +280,82 @@ url = "http://[0:0:0:0:0:0:0:1]:11434/mcp"
 		!strings.Contains(stderr.String(), "both need container listener [::1]:11434") {
 		t.Fatalf("stderr = %q, want one warning naming the contested listener", stderr.String())
 	}
+}
+
+// A cold create pins one image for the sidecar and the session, and that image must speak channel
+// protocol 2: an older image would accept the first list and silently ignore every growth.
+func TestColdCreateRejectsImageWithoutChannelProtocol(t *testing.T) {
+	t.Parallel()
+	imageID := "sha256:" + strings.Repeat("a", 64)
+	for name, labels := range map[string]map[string]string{
+		"nolabel": nil,
+		"older":   {channelProtocolLabel: "1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			inspection := dockercli.ImageInspection{ID: imageID}
+			inspection.Config.Labels = labels
+			runner := &fakeCommandRunner{outputs: []commandResult{
+				{output: []byte(imageID + "\n")}, {output: encodeImageInspection(t, inspection)},
+			}}
+			attempt := imagePinAttempt(t, runner)
+			attempt.image = "old:image"
+			if err := attempt.planHostMCP(); err != nil {
+				t.Fatal(err)
+			}
+			err := attempt.resolveHostMCPImage(context.Background())
+			want := `image "old:image" does not declare agents-safe.channel-protocol 2; rebuild it (make docker-build)`
+			if err == nil || err.Error() != want {
+				t.Fatalf("resolveHostMCPImage() error = %v, want %q", err, want)
+			}
+			if attempt.hostMCPImageID != "" {
+				t.Fatalf("hostMCPImageID = %q, want none pinned", attempt.hostMCPImageID)
+			}
+		})
+	}
+}
+
+func TestColdCreatePinsImageWithChannelProtocol(t *testing.T) {
+	t.Parallel()
+	imageID := "sha256:" + strings.Repeat("a", 64)
+	inspection := dockercli.ImageInspection{ID: imageID}
+	inspection.Config.Labels = map[string]string{channelProtocolLabel: channelProtocolVersion}
+	runner := &fakeCommandRunner{outputs: []commandResult{
+		{output: []byte(imageID + "\n")}, {output: encodeImageInspection(t, inspection)},
+	}}
+	attempt := imagePinAttempt(t, runner)
+	attempt.image = "new:image"
+	if err := attempt.planHostMCP(); err != nil {
+		t.Fatal(err)
+	}
+	if err := attempt.resolveHostMCPImage(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if attempt.hostMCPImageID != imageID {
+		t.Fatalf("hostMCPImageID = %q, want %q", attempt.hostMCPImageID, imageID)
+	}
+}
+
+func encodeImageInspection(t *testing.T, inspection dockercli.ImageInspection) []byte {
+	t.Helper()
+	data, err := json.Marshal([]dockercli.ImageInspection{inspection})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+// imagePinAttempt is portsAttemptOn with a short runtime directory, because the long test names that
+// t.TempDir embeds would push the control socket path over the platform limit and drop the built-in port.
+func imagePinAttempt(t *testing.T, runner *fakeCommandRunner) *launchAttempt {
+	t.Helper()
+	attempt, _ := portsAttemptOn(t, runner, "", builtinHostPorts(), true)
+	runtimeDir, err := os.MkdirTemp("", "as")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(runtimeDir) })
+	attempt.docker.LookupEnv = runtimeDirLookup(runtimeDir)
+	attempt.cli = dockercli.New("docker", runner)
+	return attempt
 }

@@ -162,7 +162,7 @@ func (docker *DockerLauncher) Launch(
 		return err
 	}
 	fingerprint, err := creationFingerprint(
-		plan, image, options.ImageOverride, options.NoHostPorts, options.UseHostPythonVenv, attempt.hostMCP.set,
+		plan, image, options.ImageOverride, options.NoHostPorts || !plan.HostMCPChannel, options.UseHostPythonVenv,
 	)
 	if err != nil {
 		return err
