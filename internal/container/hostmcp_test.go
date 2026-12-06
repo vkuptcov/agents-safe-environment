@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -696,30 +697,32 @@ func TestServeCloseTerminatesLeaseRetry(t *testing.T) {
 	_ = lease.connection.Close()
 	time.Sleep(5 * testRetry)
 
-	channel.close()
-
-	// A sidecar that comes back after close must not get a lease adopted. A dial that began before close may
-	// still reach it and is closed at once, so the test asserts adoption, not that no connection arrives.
+	// The sidecar comes back before close, so the retry loop can attach again. Only close
+	// can stop it; a loop that survives close keeps dialing the revived socket and the counter keeps growing.
 	revived, err := net.Listen("unix", filepath.Join(sidecar.dir, mcpchannel.ControlSocketName))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer revived.Close()
+	var accepted atomic.Int64
 	go func() {
 		for {
 			connection, err := revived.Accept()
 			if err != nil {
 				return
 			}
+			accepted.Add(1)
 			_ = connection.Close()
 		}
 	}()
+
+	channel.close()
+	// A dial that began before close may still land, so the count is taken after it settles.
+	time.Sleep(2 * testRetry)
+	settled := accepted.Load()
 	time.Sleep(10 * testRetry)
-	channel.mutex.Lock()
-	adopted := channel.lease
-	channel.mutex.Unlock()
-	if adopted != nil {
-		t.Fatal("a closed channel must not adopt a lease")
+	if after := accepted.Load(); after != settled {
+		t.Fatalf("a closed channel kept retrying its lease: %d connections after close settled, %d later", settled, after)
 	}
 }
 

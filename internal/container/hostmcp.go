@@ -92,11 +92,6 @@ type hostMCPChannel struct {
 	loopContext context.Context
 	stopLoops   context.CancelFunc
 
-	// done is closed by close(). The retry loop selects on it during every wait and every failed
-	// attach, so closing the channel terminates recovery even when reconnection keeps failing --
-	// which it always does once the sidecar has removed control.sock.
-	done chan struct{}
-
 	mutex  sync.Mutex
 	lease  net.Conn
 	closed bool
@@ -108,7 +103,7 @@ type hostMCPChannel struct {
 	// stateMutex guards everything below it. It is held across a bind, which is immediate, so a
 	// retry and a new list never bind the same address twice.
 	stateMutex sync.Mutex
-	// listeners, statuses, derived, and owner are keyed by mcpchannel.ListenerKey, not by the address as written, so
+	// listeners, statuses, and listed are keyed by mcpchannel.ListenerKey, not by the address as written, so
 	// `[0:0:0:0:0:0:0:1]:4000` and `[::1]:4000` are one listener. The launcher detects collisions on the same
 	// canonical socket, and a list that respells an address must find its listener rather than bind it twice.
 	listeners map[string]*forwardedListener
@@ -116,11 +111,17 @@ type hostMCPChannel struct {
 	// spelling the latest list uses, and the status reports that spelling.
 	addresses []string
 	statuses  map[string]mcpchannel.AddressStatus
-	// derived records addresses that belong to a multi-address entry, the only ones whose
-	// unavailable family is skipped rather than failed.
-	derived map[string]bool
-	// owner maps an address to the socket of the entry that owns it in the latest list.
-	owner map[string]string
+	// listed describes each address of the latest list.
+	listed map[string]listing
+}
+
+// listing is what the latest list says about one address.
+type listing struct {
+	// socket is the entry that owns the address.
+	socket string
+	// derived marks an address of a multi-address entry, the only ones whose unavailable family is skipped
+	// rather than failed.
+	derived bool
 }
 
 // currentLease returns the lease currently held, or nil once the channel is closed.
@@ -181,11 +182,9 @@ func startHostMCP(
 		log:            logger,
 		interval:       retryInterval,
 		sessionContext: sessionContext,
-		done:           make(chan struct{}),
 		listeners:      map[string]*forwardedListener{},
 		statuses:       map[string]mcpchannel.AddressStatus{},
-		derived:        map[string]bool{},
-		owner:          map[string]string{},
+		listed:         map[string]listing{},
 	}
 	lease, reader, list, err := channel.dialLease(bootstrapContext)
 	if err != nil {
@@ -228,27 +227,25 @@ func (channel *hostMCPChannel) applyList(
 		return nil
 	}
 
-	owner := map[string]string{}
-	channel.owner = owner
+	latest := map[string]listing{}
+	channel.listed = latest
 	channel.addresses = channel.addresses[:0]
-	channel.derived = map[string]bool{}
 	for _, endpoint := range list.Endpoints {
 		for _, address := range endpoint.Listen {
 			key := mcpchannel.ListenerKey(address)
-			if _, seen := owner[key]; !seen {
+			if _, seen := latest[key]; !seen {
 				channel.addresses = append(channel.addresses, address)
 			}
-			owner[key] = endpoint.Socket
-			channel.derived[key] = len(endpoint.Listen) > 1
+			latest[key] = listing{socket: endpoint.Socket, derived: len(endpoint.Listen) > 1}
 		}
 	}
 	// A listener keeps serving even when no entry owns its address; it then closes each connection.
 	for key, forwarded := range channel.listeners {
-		forwarded.socket.Store(owner[key])
+		forwarded.socket.Store(latest[key].socket)
 	}
 	// Status describes the latest list only, so an address the list dropped is no longer retried.
 	for key := range channel.statuses {
-		if _, listed := owner[key]; !listed {
+		if _, listed := latest[key]; !listed {
 			delete(channel.statuses, key)
 		}
 	}
@@ -261,12 +258,12 @@ func (channel *hostMCPChannel) applyList(
 			channel.statuses[key] = mcpchannel.AddressStatus{Address: address, State: mcpchannel.StateBound}
 			continue
 		}
-		if channel.derived[key] && channel.statuses[key].State == mcpchannel.StateSkipped {
+		if channel.listed[key].derived && channel.statuses[key].State == mcpchannel.StateSkipped {
 			continue
 		}
 		listener, err := config.Listen(bindContext, "tcp", address)
 		if err != nil {
-			if channel.derived[key] && addressFamilyUnavailable(err) {
+			if channel.listed[key].derived && addressFamilyUnavailable(err) {
 				channel.log.Printf("host MCP: skipping %s, its address family is unavailable here", address)
 				channel.statuses[key] = mcpchannel.AddressStatus{Address: address, State: mcpchannel.StateSkipped}
 				continue
@@ -305,7 +302,7 @@ func (channel *hostMCPChannel) anyBound(addresses []string) bool {
 func (channel *hostMCPChannel) startForwarding(address string, listener net.Listener) {
 	key := mcpchannel.ListenerKey(address)
 	forwarded := &forwardedListener{listener: listener}
-	forwarded.socket.Store(channel.owner[key])
+	forwarded.socket.Store(channel.listed[key].socket)
 	channel.listeners[key] = forwarded
 	channel.statuses[key] = mcpchannel.AddressStatus{Address: address, State: mcpchannel.StateBound}
 	go channel.forward(channel.sessionContext, forwarded, address)
@@ -344,9 +341,7 @@ func (channel *hostMCPChannel) retryFailedAddresses() {
 	defer ticker.Stop()
 	for {
 		select {
-		case <-channel.sessionContext.Done():
-			return
-		case <-channel.done:
+		case <-channel.loopContext.Done():
 			return
 		case <-ticker.C:
 		}
@@ -524,7 +519,7 @@ func (channel *hostMCPChannel) holdLease(reader *bufio.Reader) {
 			channel.lease = nil
 		}
 		channel.mutex.Unlock()
-		if ctx.Err() != nil || channel.isClosed() {
+		if ctx.Err() != nil {
 			return
 		}
 		channel.log.Printf("host MCP: lease lost; retrying every %s", channel.interval)
@@ -534,8 +529,6 @@ func (channel *hostMCPChannel) holdLease(reader *bufio.Reader) {
 			// this loop would otherwise retry forever.
 			select {
 			case <-ctx.Done():
-				return
-			case <-channel.done:
 				return
 			case <-time.After(channel.interval):
 			}
@@ -576,9 +569,8 @@ func (channel *hostMCPChannel) close() {
 		return
 	}
 
-	// Signal the retry loop before closing the lease, so a loop woken by the lease closing sees the
+	// Stop the loops before closing the lease, so a loop woken by the lease closing sees the
 	// channel is done rather than trying to reconnect to a sidecar that is gone.
-	close(channel.done)
 	channel.stopLoops()
 	if lease != nil {
 		_ = lease.Close()
