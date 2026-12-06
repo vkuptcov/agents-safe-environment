@@ -332,3 +332,7 @@ Tasks:
     smoke tests compile but were never executed; run them on a Sysbox host before the merge.
 - 2026-12-04: Open for the owner: the design narrows the invariant "the built-in port never makes a launch fail"
   to the two cases of section 5 (review finding F-001).
+- 2026-12-06: second Codex review,
+  `docs/reviews/feature-review/2026-12-06-host-port-forwarding-implementation-review.md`. Both findings fixed:
+  listener collisions compare sockets instead of address text, and `Encode` keeps an explicitly empty
+  `[host_ports]` section. Gates rerun with the same results; `make test-smoke-go` still not run.

@@ -558,3 +558,32 @@ func TestLoadRejectsRemovedOllamaSettings(t *testing.T) {
 		})
 	}
 }
+
+func TestEncodeRoundTripsAnExplicitlyEmptyHostPortsSection(t *testing.T) {
+	t.Parallel()
+	encode := func(hostPorts map[string]int) string {
+		t.Helper()
+		config := typedDefaults(t)
+		config.HostPorts = hostPorts
+		var encoded bytes.Buffer
+		if err := Encode(config, &encoded); err != nil {
+			t.Fatal(err)
+		}
+		return encoded.String()
+	}
+	const inherited = "[host_ports]\nllm = 4000\n"
+	cancelled, _, err := loadHostPortLayers(t, inherited, encode(map[string]int{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cancelled.HostPorts == nil || len(cancelled.HostPorts) != 0 {
+		t.Fatalf("HostPorts = %#v, want the encoded empty section to cancel the inherited ports", cancelled.HostPorts)
+	}
+	kept, _, err := loadHostPortLayers(t, inherited, encode(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(kept.HostPorts, map[string]int{"llm": 4000}) {
+		t.Fatalf("HostPorts = %#v, want a config without the section to keep the inherited ports", kept.HostPorts)
+	}
+}

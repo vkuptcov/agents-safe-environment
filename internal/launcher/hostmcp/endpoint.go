@@ -9,6 +9,7 @@ package hostmcp
 import (
 	"fmt"
 	"net"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -169,20 +170,32 @@ func (err *CollisionError) Error() string {
 	)
 }
 
-// rejectCollisions fails when one concrete listener address is claimed by two endpoints. Because
-// endpoints are deduplicated by host and port, two distinct endpoints always have different relay
-// destinations, so any shared listener address is a genuine contest.
+// rejectCollisions fails when one concrete listener socket is claimed by two endpoints. Endpoints are
+// deduplicated by configured host and port, so two endpoints that share a socket are either different
+// destinations or two spellings of one address, and one listener cannot serve both.
 func rejectCollisions(endpoints []Endpoint) error {
 	claimed := make(map[string]Endpoint, len(endpoints)*2)
 	for _, endpoint := range endpoints {
 		for _, address := range endpoint.Listen() {
-			if other, found := claimed[address]; found {
-				return &CollisionError{First: other, Second: endpoint, Address: address}
+			socket := listenerSocket(address)
+			if other, found := claimed[socket]; found {
+				return &CollisionError{First: other, Second: endpoint, Address: socket}
 			}
-			claimed[address] = endpoint
+			claimed[socket] = endpoint
 		}
 	}
 	return nil
+}
+
+// listenerSocket names the socket a listener address binds, whatever its spelling. `0:0:0:0:0:0:0:1` and
+// `::1` are one socket, and so are `::ffff:127.0.0.1` and `127.0.0.1`. The configured spelling still
+// identifies the endpoint and is what the relay dials.
+func listenerSocket(address string) string {
+	parsed, err := netip.ParseAddrPort(address)
+	if err != nil {
+		return address
+	}
+	return netip.AddrPortFrom(parsed.Addr().Unmap(), parsed.Port()).String()
 }
 
 // isLoopbackHost reports whether a configured host names the loopback the container must reproduce:

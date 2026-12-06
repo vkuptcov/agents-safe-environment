@@ -287,3 +287,21 @@ func runningInspectionWith(fingerprint string) dockercli.ContainerInspection {
 	inspection.Config.Labels = map[string]string{launchConfigLabel: fingerprint}
 	return inspection
 }
+
+func TestBuiltinPortCollidingWithExpandedIPv6EndpointIsOmittedWithWarning(t *testing.T) {
+	t.Parallel()
+	attempt, stderr := portsAttempt(t, `
+[mcp_servers.models]
+url = "http://[0:0:0:0:0:0:0:1]:11434/mcp"
+`, builtinHostPorts(), true)
+	if err := attempt.planHostMCP(); err != nil {
+		t.Fatalf("planHostMCP() error = %v, want the built-in port omitted", err)
+	}
+	if got := attempt.hostMCP.set.Label(); got != "[0:0:0:0:0:0:0:1]:11434" {
+		t.Fatalf("set = %q, want only the MCP endpoint as configured", got)
+	}
+	if !strings.HasPrefix(stderr.String(), hostPortsWarningPrefix) ||
+		!strings.Contains(stderr.String(), "both need container listener [::1]:11434") {
+		t.Fatalf("stderr = %q, want one warning naming the contested listener", stderr.String())
+	}
+}

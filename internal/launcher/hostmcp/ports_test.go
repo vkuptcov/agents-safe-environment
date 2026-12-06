@@ -80,3 +80,28 @@ func TestChannelAvailable(t *testing.T) {
 		require.Contains(t, err.Error(), "platform limit")
 	})
 }
+
+func TestMergeRejectsListenersThatDifferOnlyInSpelling(t *testing.T) {
+	cases := map[string][2]hostmcp.Endpoint{
+		"expanded IPv6 against localhost": {
+			hostmcp.PortEndpoint("ollama", 11434),
+			{Host: "0:0:0:0:0:0:0:1", Port: 11434, Names: []string{"codex:x"}},
+		},
+		"expanded IPv6 against the short literal": {
+			{Host: "::1", Port: 8080, Names: []string{"codex:x"}},
+			{Host: "0:0:0:0:0:0:0:1", Port: 8080, Names: []string{"claude:y"}},
+		},
+		"IPv4-mapped against IPv4": {
+			{Host: "127.0.0.1", Port: 8080, Names: []string{"codex:x"}},
+			{Host: "::ffff:127.0.0.1", Port: 8080, Names: []string{"claude:y"}},
+		},
+	}
+	for name, pair := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, err := hostmcp.Merge(hostmcp.Set{Endpoints: pair[:]})
+
+			var collision *hostmcp.CollisionError
+			require.ErrorAs(t, err, &collision)
+		})
+	}
+}

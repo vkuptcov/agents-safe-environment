@@ -46,7 +46,7 @@ type ProjectConfig struct {
 	Agents AgentsConfig `toml:"agents"`
 	// HostPorts maps a name to a host loopback port. A nil map means no layer had the section, so the built-in
 	// default applies; a non-nil map, empty or not, means a section was present.
-	HostPorts map[string]int `toml:"host_ports,omitempty"`
+	HostPorts map[string]int `toml:"host_ports"`
 }
 
 // CommonConfig contains settings that affect every public launcher. Its two embedded halves are the single

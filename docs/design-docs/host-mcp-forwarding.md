@@ -193,9 +193,11 @@ Discovery rules:
 - Listener expansion: each endpoint expands to the concrete container addresses its host requires. A loopback IP
   literal expands to itself, whichever address in `127.0.0.0/8` or `::1` it names. Only the name `localhost` expands
   to both `127.0.0.1` and `::1`.
-- Collision rejection: if one concrete listener address is claimed by two endpoints with different relay
-  destinations, discovery fails preflight and names both servers, both configured endpoints, and the contested
-  address.
+- Collision rejection: if one concrete listener address is claimed by two endpoints, discovery fails preflight and
+  names both servers, both configured endpoints, and the contested address. Listener addresses are compared as
+  sockets, not as text: `0:0:0:0:0:0:0:1` and `::1` contest one listener, and so do `::ffff:127.0.0.1` and
+  `127.0.0.1`. Two spellings of one address stay two endpoints, so they collide on the same port; write them the
+  same way to share one endpoint.
 
 `localhost`, `127.0.0.1`, and `::1` are three distinct endpoints, never folded together. They can resolve to different
 services on the host, and rewriting `localhost` to `127.0.0.1` would make an IPv6-only server unreachable. The
