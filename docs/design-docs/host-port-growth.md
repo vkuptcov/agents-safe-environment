@@ -174,8 +174,8 @@ A joining or restarting launch checks only the relay set:
   preflight with the named collision, when any entry that holds one of its listeners is still configured. The
   session is not changed.
 - Retained entry no longer configured: an added entry whose listeners are all held by such entries is skipped with
-  one warning naming both addresses, the first holder when several hold it: `warning: <added address> is not forwarded: <held address> holds its listener until the session
-  restarts`. Failing here would block every later launch for an entry the developer already removed. The added entry
+  one warning naming both addresses, the first holder when several hold it:
+  `warning: <added address> is not forwarded: <held address> holds its listener until the session restarts`. Failing here would block every later launch for an entry the developer already removed. The added entry
   is forwarded after the session restarts.
 - Built-in port: omitted with the existing warning, `warning: built-in host port ollama (localhost:11434) is not
   forwarded: <cause>`.

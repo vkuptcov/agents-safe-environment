@@ -1,6 +1,6 @@
 # Exec Plan: Growing the Forwarded Set of a Live Session
 
-- Status: active
+- Status: in review
 - Created: 2026-12-06
 - Design: `docs/design-docs/host-port-growth.md`
 - Scope:
@@ -276,6 +276,10 @@ passes.
 - 2026-12-06: the Sysbox smoke tests (`tests/smoke/sysbox_host_port_growth_test.go`) compile and pass
   `go -C tests/smoke vet ./...`, but were not run on this host, which has no `sysbox-runc`. The owner runs
   `make test-smoke-go` on a Sysbox host.
-- 2026-12-06: the design records one gap against its section 8: the launcher has no compatibility path to rebuild the
-  relay of a stopped legacy session. A legacy session is reachable only through `--force-exec`, which joins a running
-  one and leaves its relay alone; recreate a stopped one.
+- 2026-12-06: section 8 was corrected after review I-014: a forced restart of a stopped legacy session rebuilds the
+  sidecar from the session's own image, so the legacy relay and `serve` keep their own protocol; no gap remains.
+- 2026-12-06: implementation reviewed by Codex (`gpt-6-astra`) and Claude Fable in two rounds, with a `/simplify`
+  pass between them (`docs/reviews/feature-review/2026-12-06-host-port-growth-implementation-review.md`). Review
+  fixes changed two interfaces named in Phase 4: `Growth.NewMCP` carries each endpoint's hint, and the listener key
+  moved to `mcpchannel.ListenerKey`. I-012 (a test joining the real relay and `serve`) is deferred.
+- 2026-12-06: moved to `review/` for owner acceptance; Sysbox smoke tests are still to be run by the owner.
