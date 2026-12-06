@@ -748,16 +748,16 @@ A launch that finds a stopped, owned, non-auto-remove container applies the same
 fingerprint predicates as running-container reuse, including `--force-exec`. On a match it prints a notice naming the
 container and the `docker rm` command that discards it, rebuilds the host MCP resources in cold-create order when the
 session has a channel (the recorded generation directory is recreated under this project's runtime parent, then the
-sidecar is ensured from the stopped session's own image ID, serving the relay set of
-[Growing the Forwarded Set](host-port-growth.md#1-growth-on-launch): the creation entries the launch still resolves
-plus the `[host_ports]` entries and built-in port it adds), runs `docker start`, and then continues through the
-ordinary readiness and host MCP reuse steps. A fingerprint mismatch fails with the usual mismatch error extended by
-the `docker rm` hint. Under `--force-exec` the stopped container is still restarted with its own creation-time
-contract, and because bootstrap cannot complete without a relay to lease from, its relay is rebuilt from the endpoint
-set recorded in `agents-safe.host-mcp`, never from the current launch's resolution, which may differ or forward
-nothing, and it adds nothing. A persistent session that shuts down under an exec is restarted and the command retried once,
-exactly as an auto-remove session is replaced. Two launchers racing to restart one container both succeed, because
-`docker start` on a running container is a no-op.
+sidecar is ensured from the stopped session's own image ID, serving the relay set of [Growing the Forwarded
+Set](host-port-growth.md#1-growth-on-launch): the creation entries the launch still resolves plus the `[host_ports]`
+entries and built-in port it adds), runs `docker start`, and then continues through the ordinary readiness and host
+MCP reuse steps. A fingerprint mismatch fails with the usual mismatch error extended by the `docker rm` hint. Under
+`--force-exec` the stopped container is still restarted with its own creation-time contract, and because bootstrap
+cannot complete without a relay to lease from, its relay is rebuilt from the endpoint set recorded in
+`agents-safe.host-mcp`, never from the current launch's resolution, which may differ or forward nothing, and it adds
+nothing. A persistent session that shuts down under an exec is restarted and the command retried once, exactly as an
+auto-remove session is replaced. Two launchers racing to restart one container both succeed, because `docker start` on
+a running container is a no-op.
 
 ### 11. Preflight and Failure Behavior
 

@@ -292,8 +292,9 @@ Not fixed by this design, left to the implementation:
   An invalid port still fails with the switch set.
 - Built-in default tests: a collision with a discovered MCP endpoint omits the built-in port with a warning; the
   same collision with a `[host_ports]` entry fails; an empty section without `XDG_RUNTIME_DIR` launches silently.
-- Restart tests: a stopped session restarts with its recorded relay, including `--force-exec` with an empty
-  current set.
+- Restart tests: a stopped session restarts with the relay set of
+  [Growing the Forwarded Set](host-port-growth.md#1-growth-on-launch); under `--force-exec` with a fingerprint
+  mismatch, from the creation set only, also when the current set is empty.
 - Endpoint tests: `localhost` listeners for a port, merge with an MCP server on the same endpoint, collision with a
   loopback IP literal on the same port, and banner lines.
 - Fingerprint tests: a changed port list does not change the fingerprint; each way to disable forwarding does; the
@@ -301,8 +302,8 @@ Not fixed by this design, left to the implementation:
 - Reuse tests: every product pair joins in both orders; a launch with nothing to add does not touch the relay.
 - Channel tests: missing `XDG_RUNTIME_DIR` with the built-in default warns and forwards nothing; with an explicit
   section it fails and names `--no-host-ports`.
-- Docker request tests: no `agents-safe.ollama` label; the `agents-safe.host-mcp` label and the
-  `AGENTS_SAFE_HOST_MCP` variable carry the port endpoints.
+- Docker request tests: no `agents-safe.ollama` label; the `agents-safe.host-mcp` label carries the
+  port endpoints, and the `AGENTS_SAFE_HOST_MCP` variable carries only the channel directory.
 - Sysbox smoke tests: a stub HTTP server on a host loopback port answers inside the container on both `127.0.0.1` and
   `localhost`; `cline-safe` joins a session created by `codex-safe`.
 

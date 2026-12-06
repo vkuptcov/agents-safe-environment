@@ -236,8 +236,8 @@ Failure behavior is fail-closed, matching the launcher's existing preflight styl
 - A Codex file that does not parse as TOML or a Claude file that does not parse as JSON fails the launch.
 - A `url` that does not parse, or that names a loopback host with an invalid port, fails the launch.
 - Two endpoints contending for one container listener address fail the launch, as described above.
-- An absent individual product config is not an error. If neither source yields an eligible endpoint, no forwarder,
-  mount, or relay exists.
+- An absent individual product config is not an error. If neither source yields an eligible endpoint, no forwarder
+  and no banner line exists; the channel and a zero-endpoint relay still do, when a channel directory is usable.
 
 An empty endpoint set no longer skips the channel. A session with forwarding enabled and a usable channel directory
 gets the mount, the environment variable, and a relay that serves zero endpoints, so that the session can grow. It has
@@ -723,7 +723,9 @@ Launch-time failures, all of which stop the launch:
 - A trusted product config is unreadable or does not parse as its native TOML/JSON format.
 - A selected product MCP URL does not parse, or names a loopback host with an invalid port.
 - Two endpoints contend for one container listener address.
-- `XDG_RUNTIME_DIR` is unset, is not owned by the invoking user, or yields a socket path over 108 bytes.
+- `XDG_RUNTIME_DIR` is unset, is not owned by the invoking user, or yields a socket path over 108 bytes, and the
+  resolution has explicit entries. With an empty set or only the built-in port, the session is created without a
+  channel instead.
 - The generation directory cannot be created with mode `0700`.
 - Docker cannot pull the requested image reference, or cannot resolve it to one immutable image ID.
 - The sidecar cannot be created, or `control.sock` does not report ready within the bounded readiness timeout.
@@ -923,8 +925,8 @@ own lifecycle. The per-session sidecar gets all of that from the session it is l
 - Prove two successive containers for one worktree receive different generation directories.
 - Verify an empty set with forwarding enabled creates the channel, the relay, and the label as an empty list, and
   prints no banner; `--no-host-ports` creates none of them.
-- Fail preflight on unset `XDG_RUNTIME_DIR`, a runtime directory owned by another user, and a socket path over 108
-  bytes.
+- Fail preflight, when explicit entries are present, on unset `XDG_RUNTIME_DIR`, a runtime directory owned by another
+  user, and a socket path over 108 bytes.
 - Prove endpoint discovery runs before container creation and after both product-state sources resolve.
 - Prove the generation directory is created `0700` before create, and the sockets `0600`.
 - Resolve a mutable image reference once and prove both initial containers are created from the resulting immutable ID.

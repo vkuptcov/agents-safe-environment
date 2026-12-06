@@ -539,7 +539,8 @@ The following values are deliberately excluded:
 - configured and invocation command argv, including Codex sandbox and Claude permission arguments;
 - the invocation working directory, which every `docker exec` supplies independently;
 - built image IDs, Dockerfile contents, and mutable-tag resolution results;
-- the forwarded endpoint set, host-MCP server names, host-port names, random channel-generation paths, and sidecar container/image identities;
+- the forwarded endpoint set, host-MCP server names, host-port names, random channel-generation paths, and sidecar
+  container/image identities;
 - one-time host materialization state for the unconditional worktree registry source;
 - separate project-identity, host-UID, ownership, and manager-protocol fields, which are validated independently
   before the fingerprint; project paths still appear naturally in the normalized mount entries.
@@ -733,8 +734,9 @@ code.
   host defaults.
 - Removing each required role fails before Docker access; removing each degradable role emits the exact warning and
   omits that mount from the effective plan.
-- A regular checkout serializes all three required roles and resolves to the writable root plus the read-only registry and
-  `.agents-safe`; a linked worktree resolves to its six expected physical mounts in safe parent-before-child Git order.
+- A regular checkout serializes all three required roles and resolves to the writable root plus the read-only registry
+  and `.agents-safe`; a linked worktree resolves to its six expected physical mounts in safe parent-before-child Git
+  order.
 - Derived guard tests cover an absent registry, invalid linked GitDir topology, nearest-ancestor mode transitions,
   symlink-aware configured-source checks, and cache/tmpfs overlap rejection.
 - An invalid or stale mount snapshot fails before Docker creation.

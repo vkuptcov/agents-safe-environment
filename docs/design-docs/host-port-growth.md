@@ -199,7 +199,8 @@ Bind failures are tracked per listen address, not per entry:
     host port channel is available; this session cannot forward ports added later`.
 - Joining a session without a channel: a launch with growable entries the session lacks prints one warning that
   names them and says that the session must be recreated: `warning: <names> -> <address> not forwarded: this session
-  has no host port channel and must be recreated to forward it`. Its command still starts.
+  has no host port channel and must be recreated to forward it`. Several entries are joined with `; ` and the message
+  ends with `to forward them`. Its command still starts.
 - A session whose image predates this design: section 8.
 
 ### 4. Channel and Relay for an Empty Set
