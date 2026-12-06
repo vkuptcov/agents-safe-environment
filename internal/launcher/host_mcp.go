@@ -1,14 +1,15 @@
 package launcher
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher/dockercli"
@@ -40,14 +41,33 @@ const (
 	readinessPollInterval = 50 * time.Millisecond
 )
 
-// hostMCPPlan is one launch attempt's forwarding decision: the endpoint set it resolved and the
-// channel it will use. Both are empty for a launch that forwards nothing, which is the zero-cost
-// path through every step below.
+// hostMCPPlan is one launch attempt's forwarding decision: the endpoint sets it resolved and the
+// channel it will use. A launch with forwarding disabled leaves it zero, which is the zero-cost path
+// through every step below.
 type hostMCPPlan struct {
-	// set is the merged relay set: the discovered MCP endpoints plus the configured host ports. It sizes the
-	// channel and the sidecar and is the set the creation fingerprint hashes.
-	set     hostmcp.Set
-	channel hostmcp.Channel
+	// enabled is true unless forwarding is disabled. A joining launch grows a session only when enabled.
+	enabled bool
+	// discovered are the MCP endpoints found in the product configurations. They enter a session only at
+	// its creation.
+	discovered hostmcp.Set
+	// growable are the [host_ports] entries, or the built-in port: the only entries that grow a live session.
+	growable hostmcp.Set
+	// set is the creation set: discovered merged with growable, minus a built-in port that collides. After a
+	// join it is the relay set the session now forwards.
+	set hostmcp.Set
+	// creationErr is a non-built-in collision in the creation set. It fails only a cold create, because a
+	// joining launch never merges discovered endpoints into the relay set.
+	creationErr error
+	// builtinOmitted is the collision that dropped the built-in port from the creation set.
+	builtinOmitted error
+	// channelErr is why no channel can be allocated, or nil. Only a cold create consults it.
+	channelErr error
+	// channelDecided records that the cold create already decided between a channel and none, so a retry
+	// does not repeat its warnings.
+	channelDecided bool
+	// withChannel is the cold create's decision: the session gets a channel and a relay.
+	withChannel bool
+	channel     hostmcp.Channel
 	// candidate is true while this attempt owns the channel it allocated. It becomes false once the
 	// attempt adopts a running session's channel instead, because a launcher removes only what its
 	// own attempt created.
@@ -124,45 +144,70 @@ func sidecarName(projectKey string, channel hostmcp.Channel) string {
 	return "agents-safe-mcp-" + projectKey + "-" + channel.Name
 }
 
-// planHostMCP resolves the forwarded endpoint set before the creation fingerprint is computed.
+// planHostMCP resolves the forwarded endpoint sets before the creation fingerprint is computed.
 //
-// The set is the discovered Codex, Claude, and Cline MCP endpoints merged with the configured host ports.
-// --no-host-ports and an omitted channel role skip both and read no product file. An empty set allocates
-// nothing: no directory, environment variable, mount, relay, or banner line.
-//
-// The built-in port is best-effort: a collision with a discovered endpoint or a missing channel drops it with
-// one warning instead of failing the launch. Explicit entries stay requirements.
+// The creation set is the discovered Codex, Claude, and Cline MCP endpoints merged with the configured host
+// ports. Disabled forwarding skips both and reads no product file. A collision is deferred, not returned:
+// a joining launch never merges the two sets, so only a cold create fails on it (see decideColdChannel).
 func (attempt *launchAttempt) planHostMCP() error {
-	if attempt.noHostPorts || !attempt.plan.HostMCPChannel {
+	if forwardingDisabled(attempt.noHostPorts, attempt.plan) {
 		// Disabled forwarding and an omitted logical channel role perform no product config read.
 		return nil
 	}
-	mcp, err := hostmcp.DiscoverAll(attempt.hostMCPSources())
+	discovered, err := hostmcp.DiscoverAll(attempt.hostMCPSources())
 	if err != nil {
 		return err
 	}
-	ports := hostmcp.Set{Endpoints: make([]hostmcp.Endpoint, 0, len(attempt.hostPorts))}
+	growable := hostmcp.Set{Endpoints: make([]hostmcp.Endpoint, 0, len(attempt.hostPorts))}
 	for _, port := range attempt.hostPorts {
-		ports.Endpoints = append(ports.Endpoints, hostmcp.PortEndpoint(port.Name, port.Port))
+		growable.Endpoints = append(growable.Endpoints, hostmcp.PortEndpoint(port.Name, port.Port))
 	}
-	set, err := hostmcp.Merge(mcp, ports)
+	plan := &attempt.hostMCP
+	plan.enabled = true
+	plan.discovered = discovered
+	plan.growable = growable
+	plan.set, err = hostmcp.Merge(discovered, growable)
 	var collision *hostmcp.CollisionError
 	if errors.As(err, &collision) && attempt.hostPortsBuiltin {
-		attempt.warnBuiltinHostPort(err)
-		set, err = mcp, nil
+		plan.builtinOmitted = err
+		plan.set, err = discovered, nil
 	}
-	if err != nil {
-		return err
+	plan.creationErr = err
+	plan.channelErr = hostmcp.ChannelAvailable(attempt.docker.lookupEnv(), attempt.projectKey, plan.set.Endpoints)
+	return nil
+}
+
+// decideColdChannel settles, before any cold-create resource is made, whether the new session gets a
+// channel and a relay. It runs once per launch.
+//
+// Every session with forwarding enabled gets a channel, so a session created with nothing to forward can
+// still grow. Without a usable channel directory, explicit entries fail the launch; an empty set or the
+// built-in port alone creates the session without a channel and says it cannot grow.
+func (attempt *launchAttempt) decideColdChannel() error {
+	plan := &attempt.hostMCP
+	if !plan.enabled || plan.channelDecided {
+		return nil
 	}
-	if attempt.hostPortsBuiltin && mcp.Empty() {
-		if err := hostmcp.ChannelAvailable(
-			attempt.docker.lookupEnv(), attempt.projectKey, set.Endpoints,
-		); err != nil {
-			attempt.warnBuiltinHostPort(err)
-			set = hostmcp.Set{}
-		}
+	plan.channelDecided = true
+	if plan.creationErr != nil {
+		return plan.creationErr
 	}
-	attempt.hostMCP.set = set
+	if plan.builtinOmitted != nil {
+		attempt.warnBuiltinHostPort(plan.builtinOmitted)
+	}
+	if plan.channelErr == nil {
+		plan.withChannel = true
+		return nil
+	}
+	explicit := !plan.discovered.Empty() || (!attempt.hostPortsBuiltin && !plan.growable.Empty())
+	if explicit {
+		return plan.channelErr
+	}
+	if attempt.hostPortsBuiltin {
+		attempt.warnBuiltinHostPort(plan.channelErr)
+	}
+	fmt.Fprintln(attempt.docker.Stderr,
+		"warning: no host port channel is available; this session cannot forward ports added later")
 	return nil
 }
 
@@ -211,7 +256,7 @@ func (attempt *launchAttempt) hostPathForRole(role projectenv.MountRole, contain
 // allocateHostMCPCandidate performs the first host-side mutation for a cold forwarding session.
 // It must run only after the fingerprint has ruled out running-container adoption.
 func (attempt *launchAttempt) allocateHostMCPCandidate() error {
-	if attempt.hostMCP.set.Empty() || attempt.hostMCP.candidate {
+	if !attempt.hostMCP.withChannel || attempt.hostMCP.candidate {
 		return nil
 	}
 	channel, err := hostmcp.NewChannel(
@@ -228,7 +273,7 @@ func (attempt *launchAttempt) allocateHostMCPCandidate() error {
 // reallocateHostMCPCandidate allocates a fresh generation for a replacement session. A previous
 // generation may still belong to a departing sidecar, so it is never removed or reused here.
 func (attempt *launchAttempt) reallocateHostMCPCandidate() error {
-	if attempt.hostMCP.set.Empty() {
+	if !attempt.hostMCP.withChannel {
 		return nil
 	}
 	channel, err := hostmcp.NewChannel(
@@ -252,10 +297,11 @@ const (
 )
 
 // resolveHostMCPImage pins this launch to one immutable image ID, so the session container and its
-// sidecar cannot end up on different builds of a private protocol. It runs only on the non-empty
-// path: with no endpoints there is no sidecar and no protocol, so the resolution has no purpose.
+// sidecar cannot end up on different builds of a private protocol. It also enforces the image's channel
+// protocol label, so an image that predates the lease list fails here, before any container exists. It runs
+// only when the session gets a channel: without one there is no sidecar and no protocol.
 func (attempt *launchAttempt) resolveHostMCPImage(ctx context.Context) error {
-	if attempt.hostMCP.set.Empty() {
+	if !attempt.hostMCP.withChannel {
 		return nil
 	}
 	imageID, err := attempt.cli.ResolveImageID(ctx, attempt.image)
@@ -284,7 +330,7 @@ func (attempt *launchAttempt) createSessionWithHostMCP(
 	if err := attempt.allocateHostMCPCandidate(); err != nil {
 		return "", false, err
 	}
-	if !attempt.hostMCP.set.Empty() {
+	if attempt.hostMCP.withChannel {
 		name := sidecarName(attempt.projectKey, attempt.hostMCP.channel)
 		if err := attempt.ensureSidecar(
 			ctx, name, attempt.hostMCPImageID, attempt.hostMCP.channel, attempt.hostMCP.set,
@@ -294,12 +340,12 @@ func (attempt *launchAttempt) createSessionWithHostMCP(
 		// The candidate sidecar is now this attempt's to clean up if the launch fails from here.
 		attempt.hostMCP.sidecarStarted = true
 	}
-	// When this launch forwards MCP, the session create is the launcher's half of the cold-start
+	// When this session has a channel, the session create is the launcher's half of the cold-start
 	// bound: a wedged `docker run` that outlasts it would let the sidecar reach its initial-lease
 	// timeout before serve could ever lease. Bound it so that bound is a fact, not an assumption. A
-	// launch that forwards nothing keeps the parent context and its existing behavior.
+	// session without a channel keeps the parent context and its existing behavior.
 	createCtx := ctx
-	if !attempt.hostMCP.set.Empty() {
+	if attempt.hostMCP.withChannel {
 		bounded, cancel := context.WithTimeout(ctx, sessionCreateTimeout)
 		defer cancel()
 		createCtx = bounded
@@ -324,11 +370,11 @@ func (attempt *launchAttempt) createSessionWithHostMCP(
 // A non-empty set is always printed before the command starts, because this feature widens the
 // security boundary and that must never be silent.
 func (attempt *launchAttempt) awaitHostMCPReady(ctx context.Context, sessionID string) error {
-	if attempt.hostMCP.set.Empty() {
+	if !attempt.hostMCP.withChannel {
 		return nil
 	}
 	name := sidecarName(attempt.projectKey, attempt.hostMCP.channel)
-	if err := attempt.awaitChannelReady(ctx, attempt.hostMCP.channel, name, sessionID); err != nil {
+	if _, err := attempt.awaitChannelReady(ctx, attempt.hostMCP.channel, name, sessionID); err != nil {
 		return err
 	}
 	attempt.printForwardedEndpoints()
@@ -355,10 +401,10 @@ func (attempt *launchAttempt) discardHostMCPCandidate(ctx context.Context) error
 }
 
 // reuseHostMCPAfterWait re-inspects a container that became reusable while this attempt waited, and
-// applies post-wait adoption to it. A launch that forwards nothing remains a no-op unless --force-exec
+// applies post-wait adoption to it. A launch with forwarding disabled remains a no-op unless --force-exec
 // must report that it is bypassing a fingerprint mismatch.
 func (attempt *launchAttempt) reuseHostMCPAfterWait(ctx context.Context) error {
-	if attempt.hostMCP.set.Empty() && !attempt.forceExec {
+	if !attempt.hostMCP.enabled && !attempt.forceExec {
 		return nil
 	}
 	inspection, found, err := attempt.inspectOwnedContainer(ctx)
@@ -394,7 +440,11 @@ func (attempt *launchAttempt) reuseHostMCP(ctx context.Context, inspection docke
 		}
 		return nil
 	}
-	if attempt.hostMCP.set.Empty() {
+	if !attempt.hostMCP.enabled {
+		return nil
+	}
+	if inspection.Config.Labels[hostMCPChannelLabel] == "" {
+		attempt.warnSessionCannotGrow(inspection)
 		return nil
 	}
 
@@ -402,15 +452,128 @@ func (attempt *launchAttempt) reuseHostMCP(ctx context.Context, inspection docke
 	if err != nil {
 		return err
 	}
-	name, err := attempt.adoptChannelAndEnsureSidecar(ctx, inspection, adopted, attempt.hostMCP.set)
+	name := sidecarName(attempt.projectKey, adopted)
+	sidecar, found, err := attempt.cli.Inspect(ctx, name)
+	if err != nil {
+		return fmt.Errorf("inspect host MCP relay sidecar %q: %w", name, err)
+	}
+	running := found && sidecar.State.Running
+	retained, err := attempt.retainedRelaySet(inspection, sidecar, running)
 	if err != nil {
 		return err
 	}
-	if err := attempt.awaitChannelReady(ctx, adopted, name, inspection.ID); err != nil {
+	growth, err := hostmcp.PlanGrowth(
+		retained, attempt.hostMCP.discovered, attempt.hostMCP.growable, attempt.hostPortsBuiltin,
+	)
+	if err != nil {
 		return err
 	}
-	attempt.printForwardedEndpoints()
+	// Only a changed relay set or a missing sidecar touches the relay: a launch that adds nothing leaves
+	// every open forwarded connection alone.
+	if len(growth.Added) > 0 || !running {
+		if _, err := attempt.adoptChannel(inspection, adopted); err != nil {
+			return err
+		}
+		if len(growth.Added) > 0 {
+			if err := attempt.stopSidecar(ctx, name); err != nil {
+				return err
+			}
+		}
+		if err := attempt.ensureSidecar(ctx, name, attempt.hostMCPImageID, adopted, growth.Relay); err != nil {
+			return err
+		}
+	}
+	status, err := attempt.awaitChannelReady(ctx, adopted, name, inspection.ID)
+	if err != nil {
+		return err
+	}
+	attempt.hostMCP.set = growth.Relay
+	attempt.printGrowth(growth, status)
 	return nil
+}
+
+// retainedRelaySet is the set a joining launch grows from: the running sidecar's own label, or, when no
+// sidecar runs, the session's creation set reduced to what this launch still resolves, so an entry that
+// left the configuration is gone once the relay is rebuilt.
+func (attempt *launchAttempt) retainedRelaySet(
+	inspection, sidecar dockercli.ContainerInspection,
+	running bool,
+) (hostmcp.Set, error) {
+	if running {
+		return hostmcp.ParseLabel(sidecar.Config.Labels[hostMCPLabel])
+	}
+	creation, err := hostmcp.ParseLabel(inspection.Config.Labels[hostMCPLabel])
+	if err != nil {
+		return hostmcp.Set{}, err
+	}
+	return hostmcp.RetainCreation(creation, attempt.hostMCP.discovered, attempt.hostMCP.growable), nil
+}
+
+// warnSessionCannotGrow names the growable entries a session without a channel lacks. The command still
+// starts: the session works, it only cannot gain the entries.
+func (attempt *launchAttempt) warnSessionCannotGrow(inspection dockercli.ContainerInspection) {
+	recorded, err := hostmcp.ParseLabel(inspection.Config.Labels[hostMCPLabel])
+	if err != nil {
+		recorded = hostmcp.Set{}
+	}
+	var missing []string
+	for _, endpoint := range attempt.hostMCP.growable.Endpoints {
+		if !slices.ContainsFunc(recorded.Endpoints, func(other hostmcp.Endpoint) bool {
+			return other.Address() == endpoint.Address()
+		}) {
+			missing = append(missing, endpointText(endpoint))
+		}
+	}
+	if len(missing) == 0 {
+		return
+	}
+	fmt.Fprintf(attempt.docker.Stderr,
+		"warning: %s not forwarded: this session has no host port channel and must be recreated to forward them\n",
+		strings.Join(missing, "; "))
+}
+
+// endpointText is "<names> -> <address>", the form the banner uses.
+func endpointText(endpoint hostmcp.Endpoint) string {
+	return strings.Join(endpoint.Names, ", ") + " -> " + endpoint.Address()
+}
+
+// printGrowth reports what a join did to the relay, in the order the design fixes, and then the banner.
+// Every added entry is printed here, before the launch's command starts.
+func (attempt *launchAttempt) printGrowth(growth hostmcp.Growth, status mcpchannel.Status) {
+	stderr := attempt.docker.Stderr
+	for _, endpoint := range growth.Added {
+		fmt.Fprintf(stderr, "Adding host endpoints to the running session: %s\n", endpointText(endpoint))
+	}
+	if len(growth.Added) > 0 {
+		fmt.Fprintln(stderr, "warning: the relay was restarted; open forwarded connections were closed")
+	}
+	for _, endpoint := range growth.Removed {
+		fmt.Fprintf(stderr,
+			"warning: %s is no longer configured; it stays forwarded until the session restarts\n",
+			endpoint.Address())
+	}
+	for _, endpoint := range growth.NewMCP {
+		hint := ""
+		if hostmcp.HintsHostPorts(endpoint) {
+			hint = "; add its port to [host_ports] to forward it now"
+		}
+		fmt.Fprintf(stderr, "warning: MCP endpoint %s is forwarded only in a new session%s\n",
+			endpointText(endpoint), hint)
+	}
+	for _, skipped := range growth.Skipped {
+		fmt.Fprintf(stderr, "warning: %s is not forwarded: %s holds its listener until the session restarts\n",
+			skipped.Entry.Address(), skipped.Holder.Address())
+	}
+	if growth.BuiltinOmitted != nil {
+		attempt.warnBuiltinHostPort(growth.BuiltinOmitted)
+	}
+	for _, address := range status.Addresses {
+		if address.State == mcpchannel.StateFailed {
+			fmt.Fprintf(stderr, "warning: host endpoint address %s is not bound inside the session: %s\n",
+				address.Address, address.Error)
+		}
+	}
+	attempt.printForwardedEndpoints()
 }
 
 // prepareHostMCPRestart rebuilds the forwarding resources a stopped persistent session needs before
@@ -422,54 +585,71 @@ func (attempt *launchAttempt) reuseHostMCP(ctx context.Context, inspection docke
 // will not complete without a relay to lease from. Unlike a running session, a stopped one therefore
 // cannot be force-adopted "as is": under --force-exec the relay is rebuilt from the endpoints the
 // container recorded, never from the current launch's resolution, which may differ or forward
-// nothing. A container that recorded no forwarding needs nothing.
+// nothing. A container that recorded no channel needs nothing.
 func (attempt *launchAttempt) prepareHostMCPRestart(
 	ctx context.Context,
 	inspection dockercli.ContainerInspection,
 ) error {
-	set := attempt.hostMCP.set
-	if attempt.forcedFingerprintMismatch(inspection) {
-		recorded, err := hostmcp.ParseLabel(inspection.Config.Labels[hostMCPLabel])
+	generation := inspection.Config.Labels[hostMCPChannelLabel]
+	if generation == "" {
+		// A session without a channel has no relay to rebuild.
+		return nil
+	}
+	creation, err := hostmcp.ParseLabel(inspection.Config.Labels[hostMCPLabel])
+	if err != nil {
+		return err
+	}
+	relay := creation
+	if !attempt.forcedFingerprintMismatch(inspection) {
+		plan := attempt.hostMCP
+		growth, err := hostmcp.PlanGrowth(
+			hostmcp.RetainCreation(creation, plan.discovered, plan.growable),
+			plan.discovered, plan.growable, attempt.hostPortsBuiltin,
+		)
 		if err != nil {
 			return err
 		}
-		set = recorded
-	}
-	if set.Empty() {
-		return nil
-	}
-	generation := inspection.Config.Labels[hostMCPChannelLabel]
-	if generation == "" {
-		return errors.New("the stopped session records no host MCP channel")
+		relay = growth.Relay
 	}
 	channel, err := hostmcp.EnsureChannel(attempt.docker.lookupEnv(), attempt.projectKey, generation)
 	if err != nil {
 		return err
 	}
-	_, err = attempt.adoptChannelAndEnsureSidecar(ctx, inspection, channel, set)
+	_, err = attempt.adoptChannelAndEnsureSidecar(ctx, inspection, channel, relay)
 	return err
 }
 
-// adoptChannelAndEnsureSidecar makes the session's own channel this attempt's, discarding the
-// candidate it allocated, and ensures a relay sidecar for that channel pinned to the session's own
-// image: not the reference this later launcher was given, which may name a tag that has moved since.
-// It returns the sidecar name.
+// adoptChannel makes the session's own channel this attempt's, discarding the candidate it allocated,
+// and pins this attempt to the session's own image: not the reference this later launcher was given,
+// which may name a tag that has moved since. It returns the image ID.
+func (attempt *launchAttempt) adoptChannel(
+	inspection dockercli.ContainerInspection,
+	channel hostmcp.Channel,
+) (string, error) {
+	if err := attempt.hostMCP.removeCandidate(); err != nil {
+		return "", err
+	}
+	attempt.hostMCP.channel = channel
+	imageID := inspection.Image
+	if imageID == "" {
+		return "", errors.New("the session records no image ID")
+	}
+	attempt.hostMCPImageID = imageID
+	return imageID, nil
+}
+
+// adoptChannelAndEnsureSidecar adopts the session's channel and ensures a relay sidecar serving set
+// for it. It returns the sidecar name.
 func (attempt *launchAttempt) adoptChannelAndEnsureSidecar(
 	ctx context.Context,
 	inspection dockercli.ContainerInspection,
 	channel hostmcp.Channel,
 	set hostmcp.Set,
 ) (string, error) {
-	if err := attempt.hostMCP.removeCandidate(); err != nil {
+	imageID, err := attempt.adoptChannel(inspection, channel)
+	if err != nil {
 		return "", err
 	}
-	attempt.hostMCP.channel = channel
-
-	imageID := inspection.Image
-	if imageID == "" {
-		return "", errors.New("the session records no image ID")
-	}
-	attempt.hostMCPImageID = imageID
 	name := sidecarName(attempt.projectKey, channel)
 	if err := attempt.ensureSidecar(ctx, name, imageID, channel, set); err != nil {
 		return "", err
@@ -495,7 +675,7 @@ func (docker *DockerLauncher) buildSidecarRequest(
 		[]dockercli.KeyValue{{Key: hostMCPSidecarLabel, Value: "true"}},
 		docker.ownershipLabels(projectRoot),
 		[]dockercli.KeyValue{
-			{Key: hostMCPLabel, Value: hostMCPLabelValue(set)},
+			{Key: hostMCPLabel, Value: set.Label()},
 			{Key: hostMCPChannelLabel, Value: channel.Generation},
 			{Key: hostMCPImageLabel, Value: imageID},
 		},
@@ -629,7 +809,8 @@ func (attempt *launchAttempt) stopSidecar(ctx context.Context, name string) erro
 	return nil
 }
 
-// awaitChannelReady probes control.sock until the channel reports ready.
+// awaitChannelReady probes control.sock until the channel reports ready and returns the bind status the
+// session reported.
 //
 // It watches both containers while it waits. A session that dies during bootstrap -- because a
 // listener could not bind, or its lease could not open -- would otherwise leave the launcher
@@ -640,24 +821,24 @@ func (attempt *launchAttempt) awaitChannelReady(
 	channel hostmcp.Channel,
 	sidecar string,
 	sessionID string,
-) error {
+) (mcpchannel.Status, error) {
 	// One deadline governs the whole wait, including the probe dials and the liveness inspections, so
 	// a hung Docker inspection or a wedged probe cannot exceed the advertised readiness bound.
 	readyCtx, cancel := context.WithTimeout(ctx, readinessTimeout)
 	defer cancel()
 	var lastProbe error
 	for {
-		ready, err := probeChannelReady(readyCtx, channel.ControlPath())
+		ready, status, err := probeChannelReady(readyCtx, channel.ControlPath())
 		if err == nil && ready {
-			return nil
+			return status, nil
 		}
 		lastProbe = err
 		if err := attempt.requireHostMCPContainersAlive(readyCtx, sidecar, sessionID); err != nil {
-			return err
+			return mcpchannel.Status{}, err
 		}
 		select {
 		case <-readyCtx.Done():
-			return fmt.Errorf(
+			return mcpchannel.Status{}, fmt.Errorf(
 				"host MCP channel %q did not report ready within %s (last probe: %v)",
 				channel.ControlPath(), readinessTimeout, lastProbe)
 		case <-time.After(readinessPollInterval):
@@ -692,27 +873,39 @@ func (attempt *launchAttempt) requireHostMCPContainersAlive(ctx context.Context,
 	return nil
 }
 
-// probeChannelReady asks the channel whether every endpoint is bound and the lease exists.
+// probeChannelReady asks the channel whether every endpoint is bound and the lease exists, and returns the
+// bind status the session reported. A relay that answers with the legacy ready byte carries no status.
 //
 // Readiness is never probed on a data socket: connecting to one would make the relay dial the real
 // host MCP server and hand it a connection that immediately closes, which is a visible, confusing
 // event on a server the launcher does not own.
-func probeChannelReady(ctx context.Context, controlPath string) (bool, error) {
+func probeChannelReady(ctx context.Context, controlPath string) (bool, mcpchannel.Status, error) {
 	var dialer net.Dialer
 	connection, err := dialer.DialContext(ctx, "unix", controlPath)
 	if err != nil {
-		return false, err
+		return false, mcpchannel.Status{}, err
 	}
 	defer connection.Close()
 	_ = connection.SetDeadline(time.Now().Add(5 * time.Second))
 	if _, err := connection.Write([]byte{mcpchannel.RoleProbe}); err != nil {
-		return false, err
+		return false, mcpchannel.Status{}, err
 	}
-	answer := make([]byte, 1)
-	if _, err := io.ReadFull(connection, answer); err != nil {
-		return false, err
+	reader := bufio.NewReader(connection)
+	answer, err := reader.ReadByte()
+	if err != nil {
+		return false, mcpchannel.Status{}, err
 	}
-	return answer[0] == mcpchannel.Ready, nil
+	switch answer {
+	case mcpchannel.ReadyWithStatus:
+		var status mcpchannel.Status
+		if err := mcpchannel.ReadFrame(reader, &status); err != nil {
+			return false, mcpchannel.Status{}, err
+		}
+		return true, status, nil
+	case mcpchannel.Ready:
+		return true, mcpchannel.Status{}, nil
+	}
+	return false, mcpchannel.Status{}, nil
 }
 
 // adoptedChannel reads a running session's channel from its label, so a reusing launcher works with
@@ -723,13 +916,4 @@ func adoptedChannel(inspection dockercli.ContainerInspection) (hostmcp.Channel, 
 		return hostmcp.Channel{}, errors.New("the running session records no host MCP channel")
 	}
 	return hostmcp.AdoptChannel(generation)
-}
-
-// hostMCPLabelValue is the agents-safe.host-mcp value recorded for a set. Until a channel with an empty
-// set is recorded, a set that forwards nothing keeps the absent marker.
-func hostMCPLabelValue(set hostmcp.Set) string {
-	if set.Empty() {
-		return hostmcp.AbsentLabel
-	}
-	return set.Label()
 }

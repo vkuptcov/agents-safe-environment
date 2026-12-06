@@ -83,6 +83,9 @@ func (attempt *launchAttempt) acquireContainer(
 	if err := attempt.prepareImage(ctx); err != nil {
 		return "", err
 	}
+	if err := attempt.decideColdChannel(); err != nil {
+		return "", err
+	}
 	if err := attempt.resolveHostMCPImage(ctx); err != nil {
 		return "", err
 	}

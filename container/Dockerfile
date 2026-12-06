@@ -138,6 +138,10 @@ ENV LANG=C.UTF-8
 # host terminal accepts ANSI colors. Tools using automatic color still disable it for non-TTY output.
 ENV TERM=xterm-256color
 
+# Declares the relay/serve channel protocol this image implements. The launcher refuses an image without it
+# before creating a sidecar, because an older relay would ignore every list that grows a live session.
+LABEL agents-safe.channel-protocol="2"
+
 # Tini remains PID 1 only to reap orphaned descendants and forward signals. The Go session manager
 # is the container's single lifecycle-owning workload and gracefully stops its dockerd child.
 #
@@ -145,9 +149,5 @@ ENV TERM=xterm-256color
 # The session container supplies none, so Docker appends the default below and its effective process
 # is unchanged. The relay sidecar supplies a command beginning with `relay`, which replaces the
 # default without bypassing tini and without a second image.
-# Declares the relay/serve channel protocol this image implements. The launcher refuses an image without it
-# before creating a sidecar, because an older relay would ignore every list that grows a live session.
-LABEL agents-safe.channel-protocol="2"
-
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/agents-safe-session"]
 CMD ["serve"]

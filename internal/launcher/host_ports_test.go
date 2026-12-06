@@ -34,7 +34,14 @@ func portsAttemptOn(
 ) (*launchAttempt, *strings.Builder) {
 	t.Helper()
 	docker := testDocker(runner)
-	docker.LookupEnv = runtimeDirLookup(t.TempDir())
+	// A short directory: the long test names t.TempDir embeds would push the control socket path over the
+	// platform limit and make every channel unavailable.
+	runtimeDir, err := os.MkdirTemp("", "as")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(runtimeDir) })
+	docker.LookupEnv = runtimeDirLookup(runtimeDir)
 	stderr := new(strings.Builder)
 	docker.Stderr = stderr
 	return &launchAttempt{
@@ -48,6 +55,8 @@ func portsAttemptOn(
 
 // noRuntimeDir is a host environment without XDG_RUNTIME_DIR, so no channel can be allocated.
 func noRuntimeDir(string) (string, bool) { return "", false }
+
+const noChannelWarning = "warning: no host port channel is available; this session cannot forward ports added later"
 
 const codexOllamaLiteral = `
 [mcp_servers.models]
@@ -90,6 +99,9 @@ func TestBuiltinPortCollidingWithMCPEndpointIsOmittedWithWarning(t *testing.T) {
 	if err := attempt.planHostMCP(); err != nil {
 		t.Fatalf("planHostMCP() error = %v, want the built-in port omitted", err)
 	}
+	if err := attempt.decideColdChannel(); err != nil {
+		t.Fatal(err)
+	}
 	if got := attempt.hostMCP.set.Label(); got != "127.0.0.1:11434" {
 		t.Fatalf("set = %q, want only the MCP endpoint", got)
 	}
@@ -104,10 +116,13 @@ func TestExplicitPortCollidingWithMCPEndpointFails(t *testing.T) {
 	t.Parallel()
 	attempt, stderr := portsAttempt(t, codexOllamaLiteral,
 		[]projectenv.HostPort{{Name: "ollama", Port: 11434}}, false)
-	err := attempt.planHostMCP()
+	if err := attempt.planHostMCP(); err != nil {
+		t.Fatalf("planHostMCP() error = %v, want the collision deferred to a cold create", err)
+	}
+	err := attempt.decideColdChannel()
 	var collision *hostmcp.CollisionError
 	if !errors.As(err, &collision) {
-		t.Fatalf("planHostMCP() error = %v, want a collision", err)
+		t.Fatalf("decideColdChannel() error = %v, want a collision", err)
 	}
 	if stderr.Len() != 0 {
 		t.Fatalf("stderr = %q, want no warning", stderr.String())
@@ -121,38 +136,45 @@ func TestBuiltinPortWithoutChannelWarnsAndForwardsNothing(t *testing.T) {
 	if err := attempt.planHostMCP(); err != nil {
 		t.Fatal(err)
 	}
+	if err := attempt.decideColdChannel(); err != nil {
+		t.Fatal(err)
+	}
 	lines := strings.Split(strings.TrimSpace(stderr.String()), "\n")
-	if !attempt.hostMCP.set.Empty() || len(lines) != 1 ||
-		!strings.HasPrefix(lines[0], hostPortsWarningPrefix+"XDG_RUNTIME_DIR is not set") {
-		t.Fatalf("set = %q, stderr = %q; want an empty set and one warning", attempt.hostMCP.set.Label(), stderr.String())
+	if attempt.hostMCP.withChannel || len(lines) != 2 ||
+		!strings.HasPrefix(lines[0], hostPortsWarningPrefix+"XDG_RUNTIME_DIR is not set") ||
+		lines[1] != noChannelWarning {
+		t.Fatalf("withChannel = %v, stderr = %q; want no channel and both warnings", attempt.hostMCP.withChannel, stderr.String())
 	}
 }
 
-func TestExplicitPortWithoutChannelFailsAtAllocation(t *testing.T) {
+func TestColdCreateExplicitPortWithoutChannelFails(t *testing.T) {
 	t.Parallel()
 	attempt, stderr := portsAttempt(t, "", []projectenv.HostPort{{Name: "ollama", Port: 11434}}, false)
 	attempt.docker.LookupEnv = noRuntimeDir
 	if err := attempt.planHostMCP(); err != nil {
-		t.Fatalf("planHostMCP() error = %v, want the failure at allocation", err)
+		t.Fatalf("planHostMCP() error = %v, want the failure at the cold decision", err)
 	}
-	err := attempt.allocateHostMCPCandidate()
+	err := attempt.decideColdChannel()
 	if err == nil || !strings.Contains(err.Error(), "--no-host-ports") || stderr.Len() != 0 {
-		t.Fatalf("allocate error = %v, stderr = %q; want a failure naming --no-host-ports", err, stderr.String())
+		t.Fatalf("decide error = %v, stderr = %q; want a failure naming --no-host-ports", err, stderr.String())
 	}
 }
 
-func TestEmptyExplicitSectionLaunchesSilentlyWithoutChannel(t *testing.T) {
+func TestEmptyExplicitSectionWithoutChannelWarnsItCannotGrow(t *testing.T) {
 	t.Parallel()
 	attempt, stderr := portsAttempt(t, "", []projectenv.HostPort{}, false)
 	attempt.docker.LookupEnv = noRuntimeDir
 	if err := attempt.planHostMCP(); err != nil {
 		t.Fatal(err)
 	}
+	if err := attempt.decideColdChannel(); err != nil {
+		t.Fatal(err)
+	}
 	if err := attempt.allocateHostMCPCandidate(); err != nil {
 		t.Fatal(err)
 	}
-	if !attempt.hostMCP.set.Empty() || stderr.Len() != 0 {
-		t.Fatalf("set = %q, stderr = %q; want nothing", attempt.hostMCP.set.Label(), stderr.String())
+	if attempt.hostMCP.withChannel || attempt.hostMCP.candidate || strings.TrimSpace(stderr.String()) != noChannelWarning {
+		t.Fatalf("plan = %#v, stderr = %q; want no channel and only the cannot-grow warning", attempt.hostMCP, stderr.String())
 	}
 }
 
@@ -171,8 +193,8 @@ url = "http://localhost:11434/mcp"
 	if stderr.Len() != 0 || attempt.hostMCP.set.Empty() {
 		t.Fatalf("set = %q, stderr = %q; want the shared endpoint and no warning", attempt.hostMCP.set.Label(), stderr.String())
 	}
-	if err := attempt.allocateHostMCPCandidate(); err == nil || !strings.Contains(err.Error(), "--no-host-ports") {
-		t.Fatalf("allocate error = %v, want a failure naming --no-host-ports", err)
+	if err := attempt.decideColdChannel(); err == nil || !strings.Contains(err.Error(), "--no-host-ports") {
+		t.Fatalf("decide error = %v, want a failure naming --no-host-ports", err)
 	}
 }
 
@@ -273,6 +295,9 @@ url = "http://[0:0:0:0:0:0:0:1]:11434/mcp"
 	if err := attempt.planHostMCP(); err != nil {
 		t.Fatalf("planHostMCP() error = %v, want the built-in port omitted", err)
 	}
+	if err := attempt.decideColdChannel(); err != nil {
+		t.Fatal(err)
+	}
 	if got := attempt.hostMCP.set.Label(); got != "[0:0:0:0:0:0:0:1]:11434" {
 		t.Fatalf("set = %q, want only the MCP endpoint as configured", got)
 	}
@@ -303,6 +328,9 @@ func TestColdCreateRejectsImageWithoutChannelProtocol(t *testing.T) {
 			if err := attempt.planHostMCP(); err != nil {
 				t.Fatal(err)
 			}
+			if err := attempt.decideColdChannel(); err != nil {
+				t.Fatal(err)
+			}
 			err := attempt.resolveHostMCPImage(context.Background())
 			want := `image "old:image" does not declare agents-safe.channel-protocol 2; rebuild it (make docker-build)`
 			if err == nil || err.Error() != want {
@@ -326,6 +354,9 @@ func TestColdCreatePinsImageWithChannelProtocol(t *testing.T) {
 	attempt := imagePinAttempt(t, runner)
 	attempt.image = "new:image"
 	if err := attempt.planHostMCP(); err != nil {
+		t.Fatal(err)
+	}
+	if err := attempt.decideColdChannel(); err != nil {
 		t.Fatal(err)
 	}
 	if err := attempt.resolveHostMCPImage(context.Background()); err != nil {

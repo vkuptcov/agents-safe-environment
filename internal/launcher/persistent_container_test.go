@@ -171,9 +171,9 @@ func TestPrepareHostMCPRestartRecreatesGenerationAndSidecar(t *testing.T) {
 	}}
 	attempt := attemptWith(runner)
 	attempt.docker.LookupEnv = runtimeDirLookup(runtimeDir)
-	attempt.hostMCP = hostMCPPlan{set: oneEndpointSet(t)}
+	attempt.hostMCP = hostMCPPlan{enabled: true, discovered: oneEndpointSet(t)}
 	inspection := dockercli.ContainerInspection{ID: strings.Repeat("a", 64), Image: sessionImage}
-	inspection.Config.Labels = map[string]string{hostMCPChannelLabel: generation}
+	inspection.Config.Labels = map[string]string{hostMCPLabel: "127.0.0.1:64342", hostMCPChannelLabel: generation}
 
 	if err := attempt.prepareHostMCPRestart(context.Background(), inspection); err != nil {
 		t.Fatalf("prepareHostMCPRestart() error = %v", err)
