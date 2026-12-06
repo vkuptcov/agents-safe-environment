@@ -313,9 +313,12 @@ const (
 // resolveHostMCPImage pins this launch to one immutable image ID, so the session container and its
 // sidecar cannot end up on different builds of a private protocol. It also enforces the image's channel
 // protocol label, so an image that predates the lease list fails here, before any container exists. It runs
-// only when the session gets a channel: without one there is no sidecar and no protocol.
+// only when the session gets a channel: without one there is no sidecar and no protocol, and no pin either.
+// It clears a pin that a join adopted from a running session, so a cold retry without a channel creates from the
+// image prepareImage selected. The cold path is the only creator, so this is where a stale pin must go.
 func (attempt *launchAttempt) resolveHostMCPImage(ctx context.Context) error {
 	if !attempt.hostMCP.withChannel() {
+		attempt.hostMCPImageID = ""
 		return nil
 	}
 	// One inspection yields both the label and the content ID; InspectImage rejects a malformed ID, so the pin

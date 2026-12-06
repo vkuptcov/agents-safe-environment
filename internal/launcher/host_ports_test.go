@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -395,4 +396,36 @@ func imagePinAttempt(t *testing.T, runner *fakeCommandRunner) *launchAttempt {
 	attempt.docker.LookupEnv = runtimeDirLookup(runtimeDir)
 	attempt.cli = dockercli.New("docker", runner)
 	return attempt
+}
+
+// A join adopts the running session's image ID. A cold retry that then decides on no channel creates a new
+// session from the image prepareImage selected, not from the previous session's pin.
+func TestColdCreateWithoutChannelIgnoresJoinAdoptedImage(t *testing.T) {
+	t.Parallel()
+	adopted := "sha256:" + strings.Repeat("a", 64)
+	runner := &fakeCommandRunner{outputs: []commandResult{dockerAnswers}}
+	attempt := imagePinAttempt(t, runner)
+	attempt.docker.LookupEnv = noRuntimeDir
+	attempt.image = "prepared:b"
+	attempt.containerName = growthSessionID
+	attempt.hostMCPImageID = adopted
+	if err := attempt.planHostMCP(); err != nil {
+		t.Fatal(err)
+	}
+	if err := attempt.decideColdChannel(); err != nil {
+		t.Fatal(err)
+	}
+	if attempt.hostMCP.withChannel() {
+		t.Fatal("no runtime directory must leave the cold create without a channel")
+	}
+	if err := attempt.resolveHostMCPImage(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := attempt.createContainer(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	create := runner.combinedCalls[len(runner.combinedCalls)-1]
+	if !slices.Contains(create, "prepared:b") || slices.Contains(create, adopted) {
+		t.Fatalf("create = %v, want the prepared image and not the adopted ID", create)
+	}
 }
