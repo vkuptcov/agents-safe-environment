@@ -1,6 +1,6 @@
 # Host Port Forwarding Execution Plan
 
-Status: in review
+Status: completed
 Created: 2026-12-04
 Design: [Host Port Forwarding](../../design-docs/host-port-forwarding.md)
 Scope:
@@ -343,3 +343,5 @@ Tasks:
   `make test-smoke-go` still not run.
 - 2026-12-06: the owner accepted the narrowed invariant of section 5 (review finding F-001 of 2026-12-04). No
   owner decision is open. Remaining before merge: `make test-smoke-go` on a host with Sysbox.
+- 2026-12-06: the owner accepted the plan. `make test-smoke-go` was not run in the implementation environment
+  (no `sysbox-runc` runtime) and must pass on a host with Sysbox before the branch is merged.
