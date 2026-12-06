@@ -195,7 +195,8 @@ Discovery rules:
 - Listener expansion: each endpoint expands to the concrete container addresses its host requires. A loopback IP
   literal expands to itself, whichever address in `127.0.0.0/8` or `::1` it names. Only the name `localhost` expands
   to both `127.0.0.1` and `::1`.
-- Collision rejection: if one concrete listener address is claimed by two endpoints, discovery fails preflight and
+- Collision rejection: if one concrete listener address is claimed by two endpoints, creating a session fails
+  preflight (discovery itself only deduplicates, so a launch that joins a running session never fails on it) and
   names both servers, both configured endpoints, and the contested address. Listener addresses are compared as
   sockets, not as text: `0:0:0:0:0:0:0:1` and `::1` contest one listener, and so do `::ffff:127.0.0.1` and
   `127.0.0.1`. Two spellings of one address stay two endpoints, so they collide on the same port; write them the
@@ -613,7 +614,7 @@ sequenceDiagram
 
     User->>Launcher: Run a launcher in a Git working tree
     Launcher->>Launcher: Resolve product state, then read trusted Codex and Claude MCP scopes
-    Launcher->>Launcher: Union loopback endpoints, then reject listener collisions
+    Launcher->>Launcher: Union loopback endpoints, then reject listener collisions when creating
     alt Forwarding is disabled, or no channel directory is usable
         Launcher->>HostDocker: Create or reuse with no host-MCP configuration
     else Forwarding is enabled, whatever the set holds
@@ -894,7 +895,8 @@ own lifecycle. The per-session sidecar gets all of that from the session it is l
 
 - Select a loopback `url` and ignore a public `url` from the same `config.toml`.
 - Select Claude user and exact-project local loopback URLs from `.claude.json`, ignore other projects, and qualify
-  their names separately from Codex entries.
+- Deduplicate one address named by both products; leave cross-product listener collisions to the creation merge, which
+  rejects them deterministically.
 - Deduplicate one address named by both products and reject cross-product listener collisions deterministically.
 - Keep `localhost`, `127.0.0.1`, and `::1` as three distinct endpoints, and prove `localhost` is never rewritten.
 - Select `127.0.0.53` as loopback and apply the scheme's default port when the URL omits it.

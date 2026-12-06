@@ -132,10 +132,13 @@ The outcomes:
   relay set.
 - New MCP endpoint: for each discovered MCP endpoint that the retained set lacks, one warning:
   `warning: MCP endpoint <names> -> <address> is forwarded only in a new session`. For an endpoint whose host is
-  `localhost`, `127.0.0.1`, or `::1` it appends `; add its port to [host_ports] to forward it now`; a `[host_ports]`
-  entry is a `localhost` endpoint and does not reach another loopback address. An endpoint whose address is also an
-  added or retained entry of the relay set, such as a growable `[host_ports]` entry for the same `localhost` port, is
-  not reported: it is forwarded already or about to be.
+  `localhost` it appends `; add its port to [host_ports] to forward it now`. For `127.0.0.1` or `::1` it appends
+  `; add its port to [host_ports] to forward it now and remove that entry before the next new session`, because the
+  `localhost` entry and the MCP endpoint need one listener and a new session cannot be created with both. A
+  `[host_ports]` entry is a `localhost` endpoint and does not reach another loopback address. An endpoint is not
+  reported when every one of its listener sockets is claimed by an entry of the relay set, retained or added, such as
+  `127.0.0.1:4000` against a `localhost:4000` entry on its IPv4 socket: it is forwarded already or about to be. The
+  test is on the listener, not on the address text.
 - Messages: an added entry prints `Adding host endpoints to the running session: <names> -> <address>`, one line per
   entry, and then `warning: the relay was restarted; open forwarded connections were closed`. An entry without names,
   such as a retained entry that is no longer configured, is printed as its address alone, in these lines and in the
@@ -147,7 +150,8 @@ was there at creation or added later, is therefore gone after a restart. This is
 a new session.
 
 A launch with `--force-exec` and a fingerprint mismatch never grows the set and keeps today's behaviour. A forced
-restart of a stopped session rebuilds the relay from the creation set only.
+restart of a stopped session rebuilds the relay from the creation set only: the endpoints recorded in
+`agents-safe.host-mcp`, with no entry added or dropped.
 
 A restart of a stopped session prints `Adding host endpoints to the running session: ...` for each entry added since
 creation, after the relay is rebuilt and before the command starts, and does not print the relay-restart warning,
@@ -172,12 +176,15 @@ A joining or restarting launch checks only the relay set:
   is forwarded after the session restarts.
 - Built-in port: omitted with the existing warning, `warning: built-in host port ollama (localhost:11434) is not
   forwarded: <cause>`.
-- New MCP endpoints are not in the relay set, so they never cause a collision error in a live session.
+- New MCP endpoints are not in the relay set, so they never cause a collision error in a live session. Discovery
+  deduplicates but does not check collisions: two discovered endpoints that need one listener, within one product or
+  across products, fail a new session's creation and are only warned about as new MCP endpoints when a launch joins.
 
 Bind failures are tracked per listen address, not per entry:
 
 - Bootstrap: as today. A failed address fails bootstrap, except a derived `localhost` leg whose address family is
-  unavailable, which is skipped.
+  unavailable, which is skipped. Creation validates the whole merged set, discovered endpoints included, and reports the
+  collision before any image build.
 - Live growth: an address of an added entry that fails because a process inside the session already uses it does
   not fail the launch, because the session already holds work. Addresses that bound stay bound, also when another
   leg of the same `localhost` entry failed.
@@ -194,7 +201,9 @@ Bind failures are tracked per listen address, not per entry:
   session gets no channel and no relay. The fingerprint records the resolved "forwarding disabled" value, so a launch
   that enables forwarding is a mismatch.
 - No usable channel directory at creation (no valid `XDG_RUNTIME_DIR`, or a socket path over the limit):
-  - explicit entries in the resolution: the launch fails, as today, and the message names `--no-host-ports`;
+  - explicit entries in the resolution: the launch fails, as today, and the message names `--no-host-ports`. The
+    socket-path check always includes one endpoint-length socket name, also for an empty set, so a session that gets a
+    channel can always grow;
   - empty set or the built-in port only: the session is created without a channel, and the launch prints `warning: no
     host port channel is available; this session cannot forward ports added later`.
 - Joining a session without a channel: a launch with growable entries the session lacks prints one warning that
@@ -237,10 +246,13 @@ The lease carries the endpoint list from the relay to `serve`, and bind status b
 After the role byte, the lease and the probe reply carry newline-delimited JSON frames. The launcher reads the status
 from the probe, prints one warning per `failed` address, and never prints one for `skipped`.
 
-`serve` keys its listeners by listen address. A listener dials the socket of the entry that owns its address in the
+`serve` keys its listeners by the canonical listener socket, the same form the launcher uses to detect collisions:
+`[0:0:0:0:0:0:0:1]:4000` and `[::1]:4000` are one listener. Status reports the spelling the latest list uses. A
+listener dials the socket of the entry that owns its address in the
 latest list. When an entry leaves the set (section 1) and another entry with the same address joins, for example
 `127.0.0.1:4000` from an MCP server replaced by `[host_ports] tool = 4000`, the existing listener moves to the new
-entry's socket; it is not a bind failure.
+entry's socket; it is not a bind failure. An address that leaves the list keeps its listener and loses its status;
+when it returns, the reused listener is reported `bound` again.
 
 The list replaces `AGENTS_SAFE_HOST_MCP` as the source of the set. The environment variable keeps only the channel
 location. At bootstrap `serve` still takes the lease, receives the list, and binds before it opens the manager
@@ -273,9 +285,12 @@ mutable tag, so a new launcher can meet an image built before this design.
   docker-build)`. The check runs only for a session that gets a channel.
 - Legacy session: a session created by an earlier launcher has a fingerprint of an earlier schema, so only
   `--force-exec` reaches it. Such a launch joins a running legacy session, prints the mismatch warning, and leaves
-  its relay untouched and unprobed. A legacy session is never grown. The launcher has no compatibility path for
-  rebuilding the relay of a stopped legacy session, because its image holds the earlier `serve`; recreate that
-  session.
+  its relay untouched and unprobed. A legacy session is never grown.
+- Stopped legacy session: `--force-exec` can restart it. The launcher rebuilds the sidecar from the session's own
+  image, which holds the legacy relay, with the endpoints recorded in `agents-safe.host-mcp`. The command line of
+  the relay is unchanged, so the legacy relay and the legacy `serve` speak their own protocol to each other, as
+  before this design, and nothing grows or is probed. The creation-set-only rebuild of section 1 applies only under
+  `--force-exec` with a fingerprint mismatch.
 
 ### 9. Read-only Launcher Configuration
 
@@ -288,7 +303,9 @@ The launcher therefore mounts the active worktree's `.agents-safe` directory rea
 - Target: the same absolute path as the directory on the host, so the files read inside the session are the files
   the launcher reads.
 - Absent directory: the launcher creates an empty `.agents-safe` directory on the host, owned by the invoking user,
-  and mounts it. Without it an agent could create the directory in the writable worktree.
+  and mounts it. Without it an agent could create the directory in the writable worktree. A restart of a stopped
+  session creates it again before `docker start`: the empty directory is untracked, so `git clean -fd` on the host
+  removes it while the session is stopped, and Docker cannot start on a missing bind source. A join does not create it.
 - Linked worktree: the primary checkout is already read-only as a whole, so its `.agents-safe` needs no mount of
   its own.
 - Fingerprint: the mount is part of the mount plan and therefore of the creation fingerprint.
@@ -297,6 +314,9 @@ Consequences:
 
 - A Git operation in the session that writes into `.agents-safe`, such as a checkout of a branch with another
   `common.toml`, fails. The developer runs it on the host.
+- `git clean -fd` in the session cannot remove the mount point and reports an error in every repository that has no
+  `.agents-safe` of its own. On the host it removes an empty `.agents-safe`, which the next cold create or restart
+  creates again.
 - `agents-safe init` and every edit of the launcher configuration happen on the host, as they do today.
 
 This guards against mistakes, not against a hostile agent. [Safe Environment](agents-safe.md#boundaries-and-non-goals)
@@ -375,18 +395,21 @@ Unit tests:
   dropped when the relay is rebuilt without a sidecar; a creation entry still configured is kept.
 - Growable entries: a `[host_ports]` entry and the built-in port are added; a new MCP endpoint is warned about and
   never added, also when the sidecar is missing. The `[host_ports]` hint appears only for a `localhost`,
-  `127.0.0.1`, or `::1` endpoint.
+  `127.0.0.1`, or `::1` endpoint; the last two add the instruction to remove the entry before the next new session.
 - Removal: a retained entry that is no longer configured is warned about by address and stays.
 - Collisions: an added entry that collides with a configured entry fails without touching the session; one that
-  collides with an unconfigured retained entry is skipped with a warning; a new MCP endpoint that collides causes no
-  error.
+  collides with an unconfigured retained entry is skipped with a warning; a new MCP endpoint that collides, also with
+  another discovered endpoint, causes no error at a join and fails a cold create. A new MCP endpoint whose listeners
+  are all claimed by a relay entry is not reported.
 - No channel: explicit entries fail at creation; the built-in port alone creates a session without a channel and a
   warning; a later launch with growable entries warns and starts its command.
 - Fingerprint: two resolutions that differ only in endpoints produce the same fingerprint; each way to disable
   forwarding changes it.
 - Socket names: stable for one address and distinct for the addresses of one set.
 - Image label: creation fails for an image without it; a legacy session gets today's relay command line.
-- Mount plan: the active worktree gets a read-only `.agents-safe` mount, and an absent directory is created.
+- Socket-path limit: an empty set fails the check exactly where one endpoint does.
+- Mount plan: the active worktree gets a read-only `.agents-safe` mount, and an absent directory is created on a cold
+  create and on a restart, but not on a join.
 - Relay: starts with zero endpoints, binds `control.sock`, sends the list on each lease, and answers probes with the
   latest status.
 - `serve`: binds new entries from a second list, keeps existing listeners, reports a failed address, reports the
@@ -394,6 +417,8 @@ Unit tests:
 - Partial `localhost` growth: one leg occupied, the other free; the free leg serves, the occupied leg is reported and
   retried. At bootstrap the same case fails, as today.
 - Fatal bootstrap: an occupied leg at bootstrap closes the lease without a status, and a probe never answers `Ready`.
+- Respelled address: an address listed as `[0:0:0:0:0:0:0:1]:4000` and then as `[::1]:4000` keeps its one listener.
+- Returning address: an address that leaves the list and returns is reported `bound`.
 - Address handover: after a sidecar loss, an MCP entry on `127.0.0.1:4000` replaced by `[host_ports] tool = 4000`
   keeps the existing listener, which now dials the new socket.
 

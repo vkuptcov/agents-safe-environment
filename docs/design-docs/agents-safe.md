@@ -302,10 +302,13 @@ tmpfs targets that would cover any part of the registry are rejected.
 The active worktree's `.agents-safe` directory is mounted read-only at its own absolute path, over the writable
 worktree mount. The files the next host launch reads, `config.toml`, `common.toml`, and the project `Dockerfile`
 reference they hold, therefore cannot be edited from the session by mistake. When the directory is absent, a cold
-create makes an empty one, owned by the invoking user, so an agent cannot create it in the writable worktree. A linked
+create makes an empty one, owned by the invoking user, so an agent cannot create it in the writable worktree; a
+restart of a stopped persistent session makes it again before `docker start`, because `git clean -fd` on the host
+removes an empty untracked directory. A linked
 worktree's primary checkout is already read-only as a whole. The mount is part of the creation fingerprint. This
-guards against mistakes, not against a hostile agent, and a Git operation in the session that writes there fails; the
-developer runs it on the host. See [Growing the Forwarded Set](host-port-growth.md#9-read-only-launcher-configuration).
+guards against mistakes, not against a hostile agent, and a Git operation in the session that writes there fails, as
+does `git clean -fd` where the repository has no `.agents-safe` of its own; the developer runs it on the host. See
+[Growing the Forwarded Set](host-port-growth.md#9-read-only-launcher-configuration).
 
 #### Shared user mounts
 
@@ -752,10 +755,12 @@ sidecar is ensured from the stopped session's own image ID, serving the relay se
 Set](host-port-growth.md#1-growth-on-launch): the creation entries the launch still resolves plus the `[host_ports]`
 entries and built-in port it adds), runs `docker start`, and then continues through the ordinary readiness and host
 MCP reuse steps. A fingerprint mismatch fails with the usual mismatch error extended by the `docker rm` hint. Under
-`--force-exec` the stopped container is still restarted with its own creation-time contract, and because bootstrap
-cannot complete without a relay to lease from, its relay is rebuilt from the endpoint set recorded in
-`agents-safe.host-mcp`, never from the current launch's resolution, which may differ or forward nothing, and it adds
-nothing. A persistent session that shuts down under an exec is restarted and the command retried once, exactly as an
+`--force-exec` with a fingerprint mismatch the stopped container is still restarted with its own creation-time
+contract, and because bootstrap cannot complete without a relay to lease from, its relay is rebuilt from the
+endpoint set recorded in `agents-safe.host-mcp`, never from the current launch's resolution, which may differ or
+forward nothing, and it adds nothing. The sidecar runs the session's own image, so a stopped session created before
+growth existed gets its legacy relay back, which speaks its own protocol to its own `serve`. A persistent session
+that shuts down under an exec is restarted and the command retried once, exactly as an
 auto-remove session is replaced. Two launchers racing to restart one container both succeed, because `docker start` on
 a running container is a no-op.
 
