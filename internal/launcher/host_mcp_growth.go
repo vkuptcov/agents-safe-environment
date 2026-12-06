@@ -14,6 +14,11 @@ import (
 // growHostMCP applies a joining launch's resolution to a running session's relay and reports it. It leaves
 // attempt.hostMCP.set as the creation set: an exec retry can still go cold and must create from it.
 func (attempt *launchAttempt) growHostMCP(ctx context.Context, inspection dockercli.ContainerInspection) error {
+	// Joining makes any candidate generation of this attempt unused, whatever the join then changes: the launch
+	// succeeds, so no later cleanup would remove it.
+	if err := attempt.hostMCP.removeCandidate(); err != nil {
+		return err
+	}
 	if inspection.Config.Labels[hostMCPChannelLabel] == "" {
 		attempt.warnSessionCannotGrow(inspection)
 		return nil

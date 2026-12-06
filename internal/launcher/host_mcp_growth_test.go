@@ -624,3 +624,45 @@ func TestColdLaunchReportsCreationCollisionBeforeImagePreparation(t *testing.T) 
 			runner.combinedCalls, runner.runCalls)
 	}
 }
+
+// A join that changes nothing must still drop the candidate generation an earlier cold attempt allocated: the
+// launch succeeds, so nothing else would remove it.
+func TestJoinThatChangesNothingRemovesTheCandidate(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		channelLabel bool
+		outputs      []commandResult
+	}{
+		"no growth":  {channelLabel: true, outputs: []commandResult{sidecarRunning(t, "localhost:11434")}},
+		"no channel": {channelLabel: false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			session := newGrowthSession(t, "", []projectenv.HostPort{ollamaPort}, false, test.outputs...)
+			attempt := session.attempt
+			if err := attempt.decideColdChannel(); err != nil {
+				t.Fatal(err)
+			}
+			if err := attempt.allocateHostMCPCandidate(true); err != nil {
+				t.Fatal(err)
+			}
+			candidate := attempt.hostMCP.channel.Generation
+			if _, err := os.Stat(candidate); err != nil {
+				t.Fatalf("candidate directory: %v", err)
+			}
+			inspection := session.inspection("localhost:11434")
+			if !test.channelLabel {
+				delete(inspection.Config.Labels, hostMCPChannelLabel)
+			}
+			if err := attempt.reuseHostMCP(context.Background(), inspection); err != nil {
+				t.Fatal(err)
+			}
+			if attempt.hostMCP.candidate {
+				t.Fatal("candidate = true, want the join to have dropped it")
+			}
+			if _, err := os.Stat(candidate); !os.IsNotExist(err) {
+				t.Fatalf("candidate directory stat error = %v, want it removed", err)
+			}
+		})
+	}
+}
