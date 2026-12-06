@@ -173,8 +173,8 @@ func (err *CollisionError) Error() string {
 func rejectCollisions(endpoints []Endpoint) error {
 	claimed := make(map[string]Endpoint, len(endpoints)*2)
 	for _, endpoint := range endpoints {
-		if socket, holder, collides := heldSocket(claimed, endpoint); collides {
-			return &CollisionError{First: holder, Second: endpoint, Address: socket}
+		if held := heldSockets(claimed, endpoint); len(held) > 0 {
+			return &CollisionError{First: held[0].holder, Second: endpoint, Address: held[0].socket}
 		}
 		claimSockets(claimed, endpoint)
 	}

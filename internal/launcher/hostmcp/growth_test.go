@@ -20,6 +20,14 @@ func setOf(endpoints ...hostmcp.Endpoint) hostmcp.Set {
 	return hostmcp.Set{Endpoints: endpoints}
 }
 
+func newMCPEndpoints(growth hostmcp.Growth) []hostmcp.Endpoint {
+	var endpoints []hostmcp.Endpoint
+	for _, item := range growth.NewMCP {
+		endpoints = append(endpoints, item.Endpoint)
+	}
+	return endpoints
+}
+
 func TestRetainCreation(t *testing.T) {
 	creation := setOf(bare("127.0.0.1", 8080), bare("localhost", 11434), bare("localhost", 4000))
 	discovered := setOf(mcpEndpoint("127.0.0.1", 8080, "codex:a"), mcpEndpoint("127.0.0.1", 9999, "codex:new"))
@@ -63,7 +71,9 @@ func TestPlanGrowth(t *testing.T) {
 		remote := mcpEndpoint("127.0.0.2", 9998, "codex:other")
 		growth, err := hostmcp.PlanGrowth(hostmcp.Set{}, setOf(remote, local), hostmcp.Set{}, false)
 		require.NoError(t, err)
-		require.Equal(t, []hostmcp.Endpoint{remote, local}, growth.NewMCP)
+		require.Equal(t, []hostmcp.Endpoint{remote, local}, newMCPEndpoints(growth))
+		require.Equal(t, hostmcp.HostPortsHint(remote), growth.NewMCP[0].HostPortsHint)
+		require.Equal(t, hostmcp.HostPortsHint(local), growth.NewMCP[1].HostPortsHint)
 		require.Empty(t, growth.Relay.Endpoints)
 		const hint = "; add its port to [host_ports] to forward it now"
 		require.Equal(t, hint+" and remove that entry before the next new session", hostmcp.HostPortsHint(local),
@@ -87,7 +97,22 @@ func TestPlanGrowth(t *testing.T) {
 		local := mcpEndpoint("localhost", 4000, "codex:a")
 		growth, err := hostmcp.PlanGrowth(setOf(bare("127.0.0.1", 4000)), setOf(local), hostmcp.Set{}, false)
 		require.NoError(t, err)
-		require.Equal(t, []hostmcp.Endpoint{local}, growth.NewMCP, "its ::1 listener is unclaimed")
+		require.Equal(t, []hostmcp.Endpoint{local}, newMCPEndpoints(growth), "its ::1 listener is unclaimed")
+	})
+	t.Run("new MCP endpoint whose port a configured relay entry holds gets no hint", func(t *testing.T) {
+		held := mcpEndpoint("127.0.0.1", 4000, "codex:a")
+		wanted := mcpEndpoint("localhost", 4000, "claude:user:b")
+		growth, err := hostmcp.PlanGrowth(setOf(bare("127.0.0.1", 4000)), setOf(held, wanted), hostmcp.Set{}, false)
+		require.NoError(t, err)
+		require.Len(t, growth.NewMCP, 1)
+		require.Equal(t, wanted, growth.NewMCP[0].Endpoint)
+		require.Empty(t, growth.NewMCP[0].HostPortsHint, "a localhost entry would collide with 127.0.0.1:4000")
+
+		other := mcpEndpoint("127.0.0.1", 4001, "codex:c")
+		growth, err = hostmcp.PlanGrowth(setOf(bare("::1", 4001)), setOf(other), hostmcp.Set{}, false)
+		require.NoError(t, err)
+		require.Len(t, growth.NewMCP, 1)
+		require.Empty(t, growth.NewMCP[0].HostPortsHint, "the ::1 socket of the port is held too")
 	})
 	t.Run("empty retained admits every growable entry", func(t *testing.T) {
 		growth, err := hostmcp.PlanGrowth(hostmcp.Set{}, hostmcp.Set{}, setOf(ollama), false)
@@ -117,6 +142,29 @@ func TestPlanGrowth(t *testing.T) {
 		var collision *hostmcp.CollisionError
 		require.ErrorAs(t, err, &collision)
 		require.Equal(t, "[::1]:11434", collision.Address)
+	})
+	t.Run("collision with any configured holder fails even when another holder is unconfigured", func(t *testing.T) {
+		retained := setOf(bare("127.0.0.1", 5000), bare("::1", 5000))
+		configured := mcpEndpoint("::1", 5000, "codex:b")
+		tool := hostmcp.PortEndpoint("tool", 5000)
+		_, err := hostmcp.PlanGrowth(retained, setOf(configured), setOf(tool), false)
+		var collision *hostmcp.CollisionError
+		require.ErrorAs(t, err, &collision)
+		require.Equal(t, "[::1]:5000", collision.First.Address(), "the error names the configured holder")
+		require.Equal(t, "[::1]:5000", collision.Address)
+
+		growth, err := hostmcp.PlanGrowth(retained, setOf(configured), setOf(tool), true)
+		require.NoError(t, err)
+		require.ErrorAs(t, growth.BuiltinOmitted, &collision, "the built-in port is omitted, not skipped")
+		require.Empty(t, growth.Skipped)
+	})
+	t.Run("collision with several unconfigured holders is skipped", func(t *testing.T) {
+		retained := setOf(bare("127.0.0.1", 5000), bare("::1", 5000))
+		tool := hostmcp.PortEndpoint("tool", 5000)
+		growth, err := hostmcp.PlanGrowth(retained, hostmcp.Set{}, setOf(tool), false)
+		require.NoError(t, err)
+		require.Equal(t, []hostmcp.SkippedEntry{{Entry: tool, Holder: bare("127.0.0.1", 5000)}}, growth.Skipped)
+		require.Empty(t, growth.Added)
 	})
 	t.Run("built-in collision with an unconfigured holder is skipped", func(t *testing.T) {
 		growth, err := hostmcp.PlanGrowth(setOf(bare("::1", 11434)), hostmcp.Set{}, setOf(ollama), true)

@@ -17,12 +17,21 @@ type Growth struct {
 	Removed []Endpoint
 	// NewMCP are discovered MCP endpoints the retained set lacks. They never enter Relay: MCP endpoints
 	// enter a session only at its creation.
-	NewMCP []Endpoint
+	NewMCP []NewMCPEndpoint
 	// Skipped are added entries dropped because a retained entry that is no longer configured holds
 	// their listener. They are forwarded after the session restarts.
 	Skipped []SkippedEntry
 	// BuiltinOmitted is the collision that dropped the built-in port, for the launcher to warn about.
 	BuiltinOmitted error
+}
+
+// NewMCPEndpoint is a discovered MCP endpoint a live session lacks, with the advice for forwarding it now.
+type NewMCPEndpoint struct {
+	Endpoint
+	// HostPortsHint is the suffix of the warning that names the [host_ports] entry that forwards it now. It is
+	// empty when no entry can: following the advice would make every later launch fail on a collision with a
+	// relay entry that holds a loopback listener of the port.
+	HostPortsHint string
 }
 
 // SkippedEntry is an added entry that was not admitted and the retained entry that holds its listener.
@@ -101,17 +110,22 @@ func PlanGrowth(retained, discovered, growable Set, builtin bool) (Growth, error
 			continue
 		}
 		entry := resolved[candidate.Address()]
-		socket, holder, collides := heldSocket(claimed, entry)
-		if collides {
-			if _, configured := resolved[holder.Address()]; !configured {
-				growth.Skipped = append(growth.Skipped, SkippedEntry{Entry: entry, Holder: holder})
+		held := heldSockets(claimed, entry)
+		if len(held) > 0 {
+			// One configured holder among several is enough to fail: restarting would hit it, so the warning for
+			// an unconfigured holder alone would promise a forwarding that never happens.
+			if index := slices.IndexFunc(held, func(held heldListener) bool {
+				_, configured := resolved[held.holder.Address()]
+				return configured
+			}); index >= 0 {
+				collision := &CollisionError{First: held[index].holder, Second: entry, Address: held[index].socket}
+				if !builtin {
+					return Growth{}, collision
+				}
+				growth.BuiltinOmitted = collision
 				continue
 			}
-			collision := &CollisionError{First: holder, Second: entry, Address: socket}
-			if !builtin {
-				return Growth{}, collision
-			}
-			growth.BuiltinOmitted = collision
+			growth.Skipped = append(growth.Skipped, SkippedEntry{Entry: entry, Holder: held[0].holder})
 			continue
 		}
 		claimSockets(claimed, entry)
@@ -123,7 +137,10 @@ func PlanGrowth(retained, discovered, growable Set, builtin bool) (Growth, error
 		if retainedAddresses[endpoint.Address()] || growableAddresses[endpoint.Address()] || allSocketsClaimed(claimed, endpoint) {
 			continue
 		}
-		growth.NewMCP = append(growth.NewMCP, resolved[endpoint.Address()])
+		growth.NewMCP = append(growth.NewMCP, NewMCPEndpoint{
+			Endpoint:      resolved[endpoint.Address()],
+			HostPortsHint: hostPortsHint(claimed, endpoint),
+		})
 	}
 	sortEndpoints(relay)
 	growth.Relay = Set{Endpoints: relay}
@@ -136,15 +153,32 @@ func claimSockets(claimed map[string]Endpoint, endpoint Endpoint) {
 	}
 }
 
-// heldSocket returns the first listener socket of the endpoint that another endpoint already claims.
-func heldSocket(claimed map[string]Endpoint, endpoint Endpoint) (socket string, holder Endpoint, found bool) {
+// heldListener is a listener socket of an endpoint that another endpoint already claims.
+type heldListener struct {
+	socket string
+	holder Endpoint
+}
+
+// heldSockets returns every listener socket of the endpoint that another endpoint already claims, in listener
+// order.
+func heldSockets(claimed map[string]Endpoint, endpoint Endpoint) []heldListener {
+	var held []heldListener
 	for _, address := range endpoint.Listen() {
-		socket = mcpchannel.ListenerKey(address)
-		if holder, found = claimed[socket]; found {
-			return socket, holder, true
+		socket := mcpchannel.ListenerKey(address)
+		if holder, found := claimed[socket]; found {
+			held = append(held, heldListener{socket: socket, holder: holder})
 		}
 	}
-	return "", Endpoint{}, false
+	return held
+}
+
+// hostPortsHint is HostPortsHint, withheld when a relay entry already holds a loopback listener of the port: the
+// localhost entry the hint asks for would collide with it.
+func hostPortsHint(claimed map[string]Endpoint, endpoint Endpoint) string {
+	if len(heldSockets(claimed, Endpoint{Host: localhostName, Port: endpoint.Port})) > 0 {
+		return ""
+	}
+	return HostPortsHint(endpoint)
 }
 
 // allSocketsClaimed reports that a relay entry already holds every listener socket of the endpoint, so it is

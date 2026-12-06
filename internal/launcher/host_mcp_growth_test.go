@@ -666,3 +666,19 @@ func TestJoinThatChangesNothingRemovesTheCandidate(t *testing.T) {
 		})
 	}
 }
+
+// The [host_ports] hint is withheld for a new MCP endpoint whose port a configured relay entry holds: the entry
+// it asks for would make every later launch fail on the collision.
+func TestJoinWithholdsHintForNewMCPEndpointOnAHeldListener(t *testing.T) {
+	t.Parallel()
+	session := newGrowthSession(t, collidingCodexServers, []projectenv.HostPort{}, false,
+		sidecarRunning(t, "127.0.0.1:64342"))
+	if err := session.join(t, "127.0.0.1:64342"); err != nil {
+		t.Fatal(err)
+	}
+	const want = "warning: MCP endpoint codex:byName -> localhost:64342 is forwarded only in a new session\n" +
+		"Forwarding host endpoints: codex:byAddress -> 127.0.0.1:64342\n"
+	if session.stderr.String() != want {
+		t.Fatalf("stderr = %q, want %q", session.stderr.String(), want)
+	}
+}

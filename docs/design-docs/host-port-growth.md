@@ -135,7 +135,9 @@ The outcomes:
   `localhost` it appends `; add its port to [host_ports] to forward it now`. For `127.0.0.1` or `::1` it appends
   `; add its port to [host_ports] to forward it now and remove that entry before the next new session`, because the
   `localhost` entry and the MCP endpoint need one listener and a new session cannot be created with both. A
-  `[host_ports]` entry is a `localhost` endpoint and does not reach another loopback address. An endpoint is not
+  `[host_ports]` entry is a `localhost` endpoint and does not reach another loopback address. No hint is
+  appended when a relay entry already holds a loopback listener of the port, because the `localhost` entry it asks for
+  would collide with that entry and fail every later launch. An endpoint is not
   reported when every one of its listener sockets is claimed by an entry of the relay set, retained or added, such as
   `127.0.0.1:4000` against a `localhost:4000` entry on its IPv4 socket: it is forwarded already or about to be. The
   test is on the listener, not on the address text.
@@ -169,9 +171,10 @@ whole resolution.
 A joining or restarting launch checks only the relay set:
 
 - Explicit entry: an added `[host_ports]` entry that needs a listener owned by another entry of the relay set fails
-  preflight with the named collision, when that other entry is still configured. The session is not changed.
-- Retained entry no longer configured: an added entry that collides with it is skipped with one warning naming both
-  addresses: `warning: <added address> is not forwarded: <held address> holds its listener until the session
+  preflight with the named collision, when any entry that holds one of its listeners is still configured. The
+  session is not changed.
+- Retained entry no longer configured: an added entry whose listeners are all held by such entries is skipped with
+  one warning naming both addresses, the first holder when several hold it: `warning: <added address> is not forwarded: <held address> holds its listener until the session
   restarts`. Failing here would block every later launch for an entry the developer already removed. The added entry
   is forwarded after the session restarts.
 - Built-in port: omitted with the existing warning, `warning: built-in host port ollama (localhost:11434) is not
@@ -395,7 +398,8 @@ Unit tests:
   dropped when the relay is rebuilt without a sidecar; a creation entry still configured is kept.
 - Growable entries: a `[host_ports]` entry and the built-in port are added; a new MCP endpoint is warned about and
   never added, also when the sidecar is missing. The `[host_ports]` hint appears only for a `localhost`,
-  `127.0.0.1`, or `::1` endpoint; the last two add the instruction to remove the entry before the next new session.
+  `127.0.0.1`, or `::1` endpoint whose port no relay entry holds; the last two add the instruction to remove the entry
+  before the next new session.
 - Removal: a retained entry that is no longer configured is warned about by address and stays.
 - Collisions: an added entry that collides with a configured entry fails without touching the session; one that
   collides with an unconfigured retained entry is skipped with a warning; a new MCP endpoint that collides, also with
