@@ -336,3 +336,8 @@ Tasks:
   `docs/reviews/feature-review/2026-12-06-host-port-forwarding-implementation-review.md`. Both findings fixed:
   listener collisions compare sockets instead of address text, and `Encode` keeps an explicitly empty
   `[host_ports]` section. Gates rerun with the same results; `make test-smoke-go` still not run.
+- 2026-12-06: simplification pass (`faf3faf`) after four cleanup reviews, then review round 3 by Claude Code and
+  Codex (`gpt-6-astra`): approved, one missing test added. Report:
+  `docs/reviews/feature-review/2026-12-06-host-port-forwarding-simplify-and-round-3-review.md`. The smoke fixture
+  now tracks the empty `[host_ports]` section in its baseline commit. Gates rerun with the same results;
+  `make test-smoke-go` still not run.

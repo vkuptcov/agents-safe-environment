@@ -357,3 +357,16 @@ func TestRunProductForwardsUpdateAfterSeparatorToTheLaunch(t *testing.T) {
 		t.Fatalf("RunProduct(-- update) = %d, command = %#v", exit, recording.Command)
 	}
 }
+
+func TestRunProductUpdateHelpPrintsUpdateUsage(t *testing.T) {
+	t.Parallel()
+	stdout := new(bytes.Buffer)
+	exit := cli.RunProduct(context.Background(), productConfig(), []string{"update", "--help"}, stdout, io.Discard,
+		cli.ProductDependencies{Update: func(context.Context, string, io.Writer, io.Writer) error {
+			t.Fatal("update --help must not run the updater")
+			return nil
+		}})
+	if exit != 0 || stdout.String() != "update usage\n" {
+		t.Fatalf("RunProduct(update --help) = %d, stdout = %q; want 0 and the update usage", exit, stdout.String())
+	}
+}
