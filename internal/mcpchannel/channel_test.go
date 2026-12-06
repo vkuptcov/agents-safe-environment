@@ -3,6 +3,8 @@ package mcpchannel
 import (
 	"bufio"
 	"bytes"
+	"errors"
+	"io"
 	"reflect"
 	"testing"
 )
@@ -84,5 +86,18 @@ func TestFrameKeysArePinned(t *testing.T) {
 		`{"addresses":[{"address":"127.0.0.1:1","state":"bound","error":""}]}` + "\n"
 	if buffer.String() != want {
 		t.Fatalf("wire frames = %q, want %q", buffer.String(), want)
+	}
+}
+
+// Only an EOF at a frame boundary means the peer closed cleanly. A half-written line is a torn frame,
+// and a reader that took it for a clean close would treat a crashed peer as a departed one.
+func TestReadFrameDistinguishesCleanEOFFromTornFrame(t *testing.T) {
+	var status Status
+	if err := ReadFrame(bufio.NewReader(bytes.NewReader(nil)), &status); !errors.Is(err, io.EOF) {
+		t.Fatalf("empty stream error = %v, want io.EOF", err)
+	}
+	err := ReadFrame(bufio.NewReader(bytes.NewReader([]byte(`{"addresses":`))), &status)
+	if err == nil || errors.Is(err, io.EOF) || !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("partial line error = %v, want io.ErrUnexpectedEOF and not io.EOF", err)
 	}
 }

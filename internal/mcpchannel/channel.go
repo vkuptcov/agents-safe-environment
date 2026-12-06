@@ -1,5 +1,6 @@
 // Package mcpchannel holds the wire contract of the host-MCP channel: the socket names inside one
-// generation directory, and the one-byte control protocol spoken on control.sock.
+// generation directory, and the control protocol spoken on control.sock. A connection opens with one
+// role byte; the lease and the probe reply then carry newline-delimited JSON frames.
 //
 // The launcher, the relay sidecar, and the session's `serve` are three processes implementing one
 // private protocol across a bind mount. They agree here, in a package with no dependencies of its
@@ -12,6 +13,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -22,9 +24,10 @@ import (
 // whole endpoint set is bound, which is why nothing else may be named this.
 const ControlSocketName = "control.sock"
 
-// The control protocol is one byte in each direction. A connection announces its role; a probe
-// additionally reads one readiness byte. The lease sends its role byte and no further data, and its
-// EOF is the session's death certificate.
+// A control connection announces its role with one byte. A probe reads one reply byte, and
+// ReadyWithStatus is followed by one Status frame. The lease then carries frames in both directions:
+// the relay sends one EndpointList, and the session sends a Status after binding and after each
+// change. The lease's EOF is the session's death certificate.
 const (
 	// RoleLease is sent by `serve` on the single connection it holds for the session's life.
 	RoleLease byte = 'L'
@@ -103,10 +106,15 @@ func WriteFrame(w io.Writer, value any) error {
 	return err
 }
 
-// ReadFrame reads one newline-terminated JSON line into value.
+// ReadFrame reads one newline-terminated JSON line into value. It returns io.EOF only when the stream
+// ends at a frame boundary; a stream that ends inside a line returns io.ErrUnexpectedEOF, so a peer
+// that crashed mid-write is not mistaken for one that closed cleanly.
 func ReadFrame(r *bufio.Reader, value any) error {
 	line, err := r.ReadBytes('\n')
 	if err != nil {
+		if errors.Is(err, io.EOF) && len(line) > 0 {
+			return io.ErrUnexpectedEOF
+		}
 		return err
 	}
 	return json.Unmarshal(line, value)

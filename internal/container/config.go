@@ -10,8 +10,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/vkuptcov/agents-safe-environment/internal/mcpchannel"
 )
 
 const (
@@ -53,9 +51,9 @@ type Config struct {
 	DockerReadyTimeout time.Duration
 	// DockerShutdownTimeout bounds graceful nested-daemon shutdown.
 	DockerShutdownTimeout time.Duration
-	// HostMCP is the forwarded endpoint set, fixed at container creation and empty for a session
-	// that forwards nothing.
-	HostMCP []mcpchannel.Endpoint
+	// HostMCPDir is the channel directory inside the container. It is empty for a session without a
+	// channel, which takes no lease and binds nothing; the forwarded set arrives on the lease.
+	HostMCPDir string
 	// TmpfsMounts repeats Docker's creation-time tmpfs plan inside privileged bootstrap. Sysbox
 	// may attach the broader idmapped worktree bind after Docker's tmpfs and cover it.
 	TmpfsMounts []TmpfsMount
@@ -104,7 +102,7 @@ func ConfigFromEnvironment(lookup func(string) (string, bool)) (Config, error) {
 		return Config{}, err
 	}
 
-	hostMCP, err := hostMCPEndpointsFromEnvironment(lookup)
+	hostMCPDir, _, err := hostMCPChannelFromEnvironment(lookup)
 	if err != nil {
 		return Config{}, err
 	}
@@ -121,7 +119,7 @@ func ConfigFromEnvironment(lookup func(string) (string, bool)) (Config, error) {
 		HostHome:              hostHome,
 		DockerReadyTimeout:    readyTimeout,
 		DockerShutdownTimeout: defaultDockerShutdownTimeout,
-		HostMCP:               hostMCP,
+		HostMCPDir:            hostMCPDir,
 		TmpfsMounts:           tmpfsMounts,
 	}, nil
 }

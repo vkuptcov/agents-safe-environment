@@ -1,7 +1,9 @@
 package container
 
 import (
+	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -9,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -17,7 +20,19 @@ import (
 
 const testBound = 10 * time.Second
 
+// testRetry is the shortened pace tests give the channel, so reconnection and retry are observable
+// without waiting the production two seconds.
+const testRetry = 20 * time.Millisecond
+
 func discardLog() *log.Logger { return log.New(io.Discard, "", 0) }
+
+// fastRetry shortens the channel's retry pace for one test.
+func fastRetry(t *testing.T) {
+	t.Helper()
+	previous := retryInterval
+	retryInterval = testRetry
+	t.Cleanup(func() { retryInterval = previous })
+}
 
 // shortRoot keeps the channel's socket paths inside the 108-byte sockaddr_un limit, which a
 // descriptive Go test name embedded by t.TempDir() is enough to breach on its own.
@@ -31,25 +46,73 @@ func shortRoot(t *testing.T) string {
 	return root
 }
 
-// fakeSidecar stands in for the relay: it serves control.sock and one endpoint socket, answering an
-// endpoint connection with a canned reply so the forwarder's byte path is assertable.
+// fakeLease is the relay's end of one lease: the connection and a reader for the status frames.
+type fakeLease struct {
+	connection net.Conn
+	reader     *bufio.Reader
+}
+
+// nextStatus reads the next status frame, failing the test when none arrives in time.
+func (lease *fakeLease) nextStatus(t *testing.T) mcpchannel.Status {
+	t.Helper()
+	_ = lease.connection.SetReadDeadline(time.Now().Add(testBound))
+	var status mcpchannel.Status
+	if err := mcpchannel.ReadFrame(lease.reader, &status); err != nil {
+		t.Fatalf("read status: %v", err)
+	}
+	return status
+}
+
+// fakeSidecar stands in for the relay: it serves control.sock, sends the current list on every lease,
+// and serves endpoint sockets that answer a connection with "<socket name>:<request>", so a test can
+// tell which socket a listener dialled.
 type fakeSidecar struct {
 	dir     string
-	socket  string
 	control net.Listener
-	leases  chan net.Conn
+	leases  chan *fakeLease
+
+	mutex sync.Mutex
+	list  mcpchannel.EndpointList
 }
 
 func newFakeSidecar(t *testing.T) *fakeSidecar {
 	t.Helper()
 	dir := shortRoot(t)
-	sidecar := &fakeSidecar{
-		dir:    dir,
-		socket: filepath.Join(dir, mcpchannel.SocketName(0)),
-		leases: make(chan net.Conn, 4),
+	sidecar := &fakeSidecar{dir: dir, leases: make(chan *fakeLease, 8)}
+	control, err := net.Listen("unix", filepath.Join(dir, mcpchannel.ControlSocketName))
+	if err != nil {
+		t.Fatalf("bind control socket: %v", err)
 	}
+	sidecar.control = control
+	t.Cleanup(func() { _ = control.Close() })
+	go func() {
+		for {
+			connection, err := control.Accept()
+			if err != nil {
+				return
+			}
+			role := make([]byte, 1)
+			if _, err := io.ReadFull(connection, role); err != nil || role[0] != mcpchannel.RoleLease {
+				_ = connection.Close()
+				continue
+			}
+			sidecar.mutex.Lock()
+			list := sidecar.list
+			sidecar.mutex.Unlock()
+			if err := mcpchannel.WriteFrame(connection, list); err != nil {
+				_ = connection.Close()
+				continue
+			}
+			sidecar.leases <- &fakeLease{connection: connection, reader: bufio.NewReader(connection)}
+		}
+	}()
+	return sidecar
+}
 
-	endpoint, err := net.Listen("unix", sidecar.socket)
+// addSocket serves one endpoint socket under its bare name and returns that name.
+func (sidecar *fakeSidecar) addSocket(t *testing.T, name string) string {
+	t.Helper()
+	endpoint, err := net.Listen("unix", filepath.Join(sidecar.dir, name))
 	if err != nil {
 		t.Fatalf("bind endpoint socket: %v", err)
 	}
@@ -68,40 +131,33 @@ func newFakeSidecar(t *testing.T) *fakeSidecar {
 				if err != nil {
 					return
 				}
-				_, _ = fmt.Fprintf(connection, "relayed:%s", strings.TrimSpace(string(request)))
+				_, _ = fmt.Fprintf(connection, "%s:%s", name, strings.TrimSpace(string(request)))
 			}()
 		}
 	}()
-
-	control, err := net.Listen("unix", filepath.Join(dir, mcpchannel.ControlSocketName))
-	if err != nil {
-		t.Fatalf("bind control socket: %v", err)
-	}
-	sidecar.control = control
-	t.Cleanup(func() { _ = control.Close() })
-	go func() {
-		for {
-			connection, err := control.Accept()
-			if err != nil {
-				return
-			}
-			role := make([]byte, 1)
-			if _, err := io.ReadFull(connection, role); err != nil {
-				_ = connection.Close()
-				continue
-			}
-			if role[0] == mcpchannel.RoleLease {
-				sidecar.leases <- connection
-				continue
-			}
-			_ = connection.Close()
-		}
-	}()
-	return sidecar
+	return name
 }
 
-func (sidecar *fakeSidecar) endpoint(listen ...string) mcpchannel.Endpoint {
-	return mcpchannel.Endpoint{Listen: listen, Socket: sidecar.socket}
+// setList replaces the list sent on the next lease.
+func (sidecar *fakeSidecar) setList(entries ...mcpchannel.ListedEndpoint) {
+	sidecar.mutex.Lock()
+	defer sidecar.mutex.Unlock()
+	sidecar.list = mcpchannel.EndpointList{Endpoints: entries}
+}
+
+func (sidecar *fakeSidecar) nextLease(t *testing.T) *fakeLease {
+	t.Helper()
+	select {
+	case lease := <-sidecar.leases:
+		return lease
+	case <-time.After(testBound):
+		t.Fatal("serve must open a lease")
+		return nil
+	}
+}
+
+func entry(socket string, listen ...string) mcpchannel.ListedEndpoint {
+	return mcpchannel.ListedEndpoint{Socket: socket, Listen: listen}
 }
 
 // freePort reserves a loopback port and releases it, so a test can bind it deliberately.
@@ -116,23 +172,28 @@ func freePort(t *testing.T) string {
 	return port
 }
 
-func TestHostMCPForwarderCopiesBytesToItsChannel(t *testing.T) {
-	sidecar := newFakeSidecar(t)
-	port := freePort(t)
-	address := net.JoinHostPort("127.0.0.1", port)
+func freeAddress(t *testing.T) string { return net.JoinHostPort("127.0.0.1", freePort(t)) }
 
+// start runs startHostMCP against the sidecar and closes the channel with the test.
+func start(t *testing.T, sidecar *fakeSidecar) *hostMCPChannel {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	channel, err := startHostMCP(ctx, ctx, []mcpchannel.Endpoint{sidecar.endpoint(address)}, discardLog())
+	t.Cleanup(cancel)
+	channel, err := startHostMCP(ctx, ctx, sidecar.dir, discardLog())
 	if err != nil {
 		t.Fatalf("startHostMCP() error = %v", err)
 	}
-	defer channel.close()
+	t.Cleanup(channel.close)
+	return channel
+}
 
-	// Codex would dial exactly the address its URL names.
+// exchange sends one request to address and returns the reply, half-closing as Codex's HTTP client
+// would so the request/response exchange completes in both directions.
+func exchange(t *testing.T, address string) string {
+	t.Helper()
 	connection, err := net.DialTimeout("tcp", address, testBound)
 	if err != nil {
-		t.Fatalf("the container listener must accept: %v", err)
+		t.Fatalf("the container listener %s must accept: %v", address, err)
 	}
 	defer connection.Close()
 	_ = connection.SetDeadline(time.Now().Add(testBound))
@@ -144,31 +205,62 @@ func TestHostMCPForwarderCopiesBytesToItsChannel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read response: %v", err)
 	}
-	if strings.TrimSpace(string(answer)) != "relayed:request" {
-		t.Fatalf("response = %q, want the sidecar's reply", answer)
+	return strings.TrimSpace(string(answer))
+}
+
+func statusOf(status mcpchannel.Status, address string) mcpchannel.AddressStatus {
+	for _, candidate := range status.Addresses {
+		if candidate.Address == address {
+			return candidate
+		}
+	}
+	return mcpchannel.AddressStatus{}
+}
+
+func TestServeBindsFromLeaseList(t *testing.T) {
+	sidecar := newFakeSidecar(t)
+	socket := sidecar.addSocket(t, "ea.sock")
+	address := freeAddress(t)
+	sidecar.setList(entry(socket, address))
+
+	start(t, sidecar)
+	lease := sidecar.nextLease(t)
+
+	// Codex would dial exactly the address its URL names.
+	if got := exchange(t, address); got != "ea.sock:request" {
+		t.Fatalf("response = %q, want the entry's socket reply", got)
+	}
+	status := lease.nextStatus(t)
+	if got := statusOf(status, address); got.State != mcpchannel.StateBound {
+		t.Fatalf("status of %s = %+v, want bound", address, got)
+	}
+}
+
+// An empty list is a session with a channel and nothing to forward: the lease is still held, and the
+// relay still gets its first status.
+func TestServeEmptyListHoldsLease(t *testing.T) {
+	sidecar := newFakeSidecar(t)
+	channel := start(t, sidecar)
+	lease := sidecar.nextLease(t)
+
+	if status := lease.nextStatus(t); len(status.Addresses) != 0 {
+		t.Fatalf("status = %+v, want no addresses", status)
+	}
+	if len(channel.listeners) != 0 {
+		t.Fatalf("listeners = %d, want none", len(channel.listeners))
+	}
+	// A held lease reads as silence. EOF here would tell the relay the session is gone.
+	_ = lease.connection.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+	if _, err := lease.reader.ReadByte(); err == nil || err == io.EOF {
+		t.Fatalf("lease read = %v, want a timeout from a lease that stays open", err)
 	}
 }
 
 // serve opens exactly one lease and holds it for the session's life.
-func TestHostMCPOpensExactlyOneLease(t *testing.T) {
+func TestServeOpensExactlyOneLease(t *testing.T) {
 	sidecar := newFakeSidecar(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	channel, err := startHostMCP(ctx, ctx,
-		[]mcpchannel.Endpoint{sidecar.endpoint(net.JoinHostPort("127.0.0.1", freePort(t)))}, discardLog())
-	if err != nil {
-		t.Fatalf("startHostMCP() error = %v", err)
-	}
-	defer channel.close()
-
-	select {
-	case lease := <-sidecar.leases:
-		if lease == nil {
-			t.Fatal("the lease must be a live connection")
-		}
-	case <-time.After(testBound):
-		t.Fatal("serve must open the lease during bootstrap")
-	}
+	start(t, sidecar)
+	sidecar.nextLease(t)
 	select {
 	case <-sidecar.leases:
 		t.Fatal("serve must open exactly one lease")
@@ -176,23 +268,200 @@ func TestHostMCPOpensExactlyOneLease(t *testing.T) {
 	}
 }
 
-// An explicitly configured address is all-or-nothing: the user named it.
-func TestHostMCPFailsWhenAnExplicitListenerCannotBind(t *testing.T) {
+func TestServeSecondListAddsListenersAndKeepsOld(t *testing.T) {
+	fastRetry(t)
 	sidecar := newFakeSidecar(t)
+	first := sidecar.addSocket(t, "ea.sock")
+	second := sidecar.addSocket(t, "eb.sock")
+	firstAddress, secondAddress := freeAddress(t), freeAddress(t)
+	sidecar.setList(entry(first, firstAddress))
+	start(t, sidecar)
+	lease := sidecar.nextLease(t)
+	lease.nextStatus(t)
+
+	// The relay is rebuilt with a larger set; the old lease dies with it.
+	sidecar.setList(entry(first, firstAddress), entry(second, secondAddress))
+	_ = lease.connection.Close()
+	next := sidecar.nextLease(t)
+	status := next.nextStatus(t)
+
+	if len(status.Addresses) != 2 || statusOf(status, secondAddress).State != mcpchannel.StateBound {
+		t.Fatalf("status = %+v, want both addresses bound", status)
+	}
+	if got := exchange(t, firstAddress); got != "ea.sock:request" {
+		t.Fatalf("existing listener answered %q after growth", got)
+	}
+	if got := exchange(t, secondAddress); got != "eb.sock:request" {
+		t.Fatalf("new listener answered %q", got)
+	}
+}
+
+// An address that passes from a removed entry to a new one keeps its listener, which now dials the
+// new owner's socket. Rebinding would be a bind failure the developer never caused.
+func TestServeMovesListenerToNewOwner(t *testing.T) {
+	fastRetry(t)
+	sidecar := newFakeSidecar(t)
+	old := sidecar.addSocket(t, "eold.sock")
+	replacement := sidecar.addSocket(t, "enew.sock")
+	address := freeAddress(t)
+	sidecar.setList(entry(old, address))
+	channel := start(t, sidecar)
+	lease := sidecar.nextLease(t)
+	lease.nextStatus(t)
+	if got := exchange(t, address); got != "eold.sock:request" {
+		t.Fatalf("before the move: %q", got)
+	}
+	before := channel.listeners[address]
+
+	sidecar.setList(entry(replacement, address))
+	_ = lease.connection.Close()
+	status := sidecar.nextLease(t).nextStatus(t)
+
+	if got := statusOf(status, address); got.State != mcpchannel.StateBound {
+		t.Fatalf("a moved address must stay bound, got %+v", got)
+	}
+	if got := exchange(t, address); got != "enew.sock:request" {
+		t.Fatalf("after the move: %q, want the new owner's socket", got)
+	}
+	channel.stateMutex.Lock()
+	same := channel.listeners[address] == before
+	channel.stateMutex.Unlock()
+	if !same {
+		t.Fatal("the listener must be kept, not rebound")
+	}
+}
+
+// serve never closes a listener nobody owns; it closes each connection instead.
+func TestServeListenerWithoutOwnerClosesConnections(t *testing.T) {
+	fastRetry(t)
+	sidecar := newFakeSidecar(t)
+	socket := sidecar.addSocket(t, "ea.sock")
+	address := freeAddress(t)
+	sidecar.setList(entry(socket, address))
+
+	var logs strings.Builder
+	var logMutex sync.Mutex
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	channel, err := startHostMCP(ctx, ctx, sidecar.dir, log.New(&lockedWriter{&logMutex, &logs}, "", 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer channel.close()
+	lease := sidecar.nextLease(t)
+	lease.nextStatus(t)
+
+	sidecar.setList()
+	_ = lease.connection.Close()
+	sidecar.nextLease(t).nextStatus(t)
+
+	connection, err := net.DialTimeout("tcp", address, testBound)
+	if err != nil {
+		t.Fatalf("an unowned listener must stay bound: %v", err)
+	}
+	defer connection.Close()
+	_ = connection.SetDeadline(time.Now().Add(testBound))
+	if data, err := io.ReadAll(connection); err != nil || len(data) != 0 {
+		t.Fatalf("the connection must be closed without data, got %q / %v", data, err)
+	}
+	logMutex.Lock()
+	defer logMutex.Unlock()
+	if !strings.Contains(logs.String(), "no longer forwarded") {
+		t.Fatalf("the closed connection must be logged, got %q", logs.String())
+	}
+}
+
+type lockedWriter struct {
+	mutex  *sync.Mutex
+	target *strings.Builder
+}
+
+func (writer *lockedWriter) Write(data []byte) (int, error) {
+	writer.mutex.Lock()
+	defer writer.mutex.Unlock()
+	return writer.target.Write(data)
+}
+
+// A literal that cannot bind at bootstrap fails serve, and the relay learns of it from the lease
+// closing, not from a status.
+func TestServeFatalBootstrapSendsNoStatus(t *testing.T) {
+	sidecar := newFakeSidecar(t)
+	socket := sidecar.addSocket(t, "ea.sock")
 	taken, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("occupy a port: %v", err)
 	}
 	defer taken.Close()
+	sidecar.setList(entry(socket, taken.Addr().String()))
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	_, err = startHostMCP(ctx, ctx, []mcpchannel.Endpoint{sidecar.endpoint(taken.Addr().String())}, discardLog())
-	if err == nil {
-		t.Fatal("a listener that cannot bind must fail serve")
-	}
-	if !strings.Contains(err.Error(), "bind host MCP listener") {
+	_, err = startHostMCP(ctx, ctx, sidecar.dir, discardLog())
+	if err == nil || !strings.Contains(err.Error(), "bind host MCP listener") {
 		t.Fatalf("the diagnostic must name the bind failure, got %v", err)
+	}
+	lease := sidecar.nextLease(t)
+	_ = lease.connection.SetReadDeadline(time.Now().Add(testBound))
+	var status mcpchannel.Status
+	if err := mcpchannel.ReadFrame(lease.reader, &status); !errors.Is(err, io.EOF) {
+		t.Fatalf("lease read = %v / %+v, want a clean EOF with no status", err, status)
+	}
+}
+
+// A bind that fails during growth must not fail anything: the session already holds work. It is
+// reported, retried in the background, and reported again once it binds.
+func TestServeReportsAndRetriesOccupiedLegDuringGrowth(t *testing.T) {
+	fastRetry(t)
+	sidecar := newFakeSidecar(t)
+	first := sidecar.addSocket(t, "ea.sock")
+	second := sidecar.addSocket(t, "eb.sock")
+	firstAddress := freeAddress(t)
+	sidecar.setList(entry(first, firstAddress))
+	start(t, sidecar)
+	lease := sidecar.nextLease(t)
+	lease.nextStatus(t)
+
+	occupier, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("occupy a port: %v", err)
+	}
+	occupiedAddress := occupier.Addr().String()
+	sidecar.setList(entry(first, firstAddress), entry(second, occupiedAddress))
+	_ = lease.connection.Close()
+	next := sidecar.nextLease(t)
+	status := next.nextStatus(t)
+
+	if got := statusOf(status, occupiedAddress); got.State != mcpchannel.StateFailed || got.Error == "" {
+		t.Fatalf("status of the occupied address = %+v, want failed with its error", got)
+	}
+	if got := statusOf(status, firstAddress); got.State != mcpchannel.StateBound {
+		t.Fatalf("a failing neighbour must not unbind %s: %+v", firstAddress, got)
+	}
+
+	_ = occupier.Close()
+	changed := next.nextStatus(t)
+	if got := statusOf(changed, occupiedAddress); got.State != mcpchannel.StateBound {
+		t.Fatalf("status after the port was freed = %+v, want bound", got)
+	}
+	if got := exchange(t, occupiedAddress); got != "eb.sock:request" {
+		t.Fatalf("retried listener answered %q", got)
+	}
+}
+
+// Listeners are the session's, not the lease's. A dead relay must not take forwarding down with it.
+func TestServeListenerSurvivesLeaseLoss(t *testing.T) {
+	sidecar := newFakeSidecar(t)
+	socket := sidecar.addSocket(t, "ea.sock")
+	address := freeAddress(t)
+	sidecar.setList(entry(socket, address))
+	start(t, sidecar)
+	lease := sidecar.nextLease(t)
+	lease.nextStatus(t)
+
+	_ = lease.connection.Close()
+	// The production retry interval applies, so no new lease can arrive during this exchange.
+	if got := exchange(t, address); got != "ea.sock:request" {
+		t.Fatalf("the listener must keep forwarding with no lease, got %q", got)
 	}
 }
 
@@ -200,84 +469,58 @@ func TestHostMCPFailsWhenAnExplicitListenerCannotBind(t *testing.T) {
 //
 // 240.0.0.1 is unassignable and its bind fails with "cannot assign requested address", the same
 // class of error addressFamilyUnavailable matches for a missing IPv6 stack, so it stands in for a
-// loopback leg whose family the container lacks. The skip must be logged, and the available leg must
-// still bind and serve.
-func TestHostMCPLocalhostSkipsAnUnavailableLegAndLogsIt(t *testing.T) {
+// loopback leg whose family the container lacks. The skip must be logged and reported, and the
+// available leg must still bind and serve.
+func TestServeLocalhostSkipsAnUnavailableLegAndReportsIt(t *testing.T) {
 	sidecar := newFakeSidecar(t)
+	socket := sidecar.addSocket(t, "ea.sock")
 	port := freePort(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	good, skipped := net.JoinHostPort("127.0.0.1", port), net.JoinHostPort("240.0.0.1", port)
+	sidecar.setList(entry(socket, good, skipped))
 
 	var logs strings.Builder
-	logger := log.New(&logs, "", 0)
-	endpoint := mcpchannel.Endpoint{
-		Listen: []string{net.JoinHostPort("127.0.0.1", port), net.JoinHostPort("240.0.0.1", port)},
-		Socket: sidecar.socket,
-	}
-	channel, err := startHostMCP(ctx, ctx, []mcpchannel.Endpoint{endpoint}, logger)
+	var logMutex sync.Mutex
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	channel, err := startHostMCP(ctx, ctx, sidecar.dir, log.New(&lockedWriter{&logMutex, &logs}, "", 0))
 	if err != nil {
 		t.Fatalf("a derived leg that cannot bind must be skipped, not fail serve: %v", err)
 	}
 	defer channel.close()
+	status := sidecar.nextLease(t).nextStatus(t)
+
 	if len(channel.listeners) != 1 {
 		t.Fatalf("listeners = %d, want only the available leg", len(channel.listeners))
 	}
+	if got := statusOf(status, skipped); got.State != mcpchannel.StateSkipped {
+		t.Fatalf("status of the unavailable leg = %+v, want skipped", got)
+	}
+	logMutex.Lock()
+	defer logMutex.Unlock()
 	if !strings.Contains(logs.String(), "skipping") || !strings.Contains(logs.String(), "240.0.0.1") {
 		t.Fatalf("the skipped leg must be logged, got %q", logs.String())
 	}
-	connection, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", port), testBound)
-	if err != nil {
-		t.Fatalf("the surviving leg must serve: %v", err)
-	}
-	_ = connection.Close()
 }
 
 // A localhost endpoint with both loopback families available binds both and forwards on each, which
 // is the ordinary case the skip above is the exception to.
-func TestHostMCPLocalhostBindsBothLoopbackLegs(t *testing.T) {
+func TestServeLocalhostBindsBothLoopbackLegs(t *testing.T) {
 	if !ipv6LoopbackAvailable(t) {
 		t.Skip("this host has no usable [::1], so the dual-bind case cannot be exercised")
 	}
 	sidecar := newFakeSidecar(t)
+	socket := sidecar.addSocket(t, "ea.sock")
 	port := freePort(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	endpoint := mcpchannel.Endpoint{
-		Listen: []string{net.JoinHostPort("127.0.0.1", port), net.JoinHostPort("::1", port)},
-		Socket: sidecar.socket,
-	}
-	channel, err := startHostMCP(ctx, ctx, []mcpchannel.Endpoint{endpoint}, discardLog())
-	if err != nil {
-		t.Fatalf("both loopback legs must bind: %v", err)
-	}
-	defer channel.close()
+	legs := []string{net.JoinHostPort("127.0.0.1", port), net.JoinHostPort("::1", port)}
+	sidecar.setList(entry(socket, legs...))
+	channel := start(t, sidecar)
 	if len(channel.listeners) != 2 {
 		t.Fatalf("listeners = %d, want both loopback legs", len(channel.listeners))
 	}
-	// Both concrete addresses must reach the one socket for this endpoint.
-	for _, address := range []string{net.JoinHostPort("127.0.0.1", port), net.JoinHostPort("::1", port)} {
-		connection, err := net.DialTimeout("tcp", address, testBound)
-		if err != nil {
-			t.Fatalf("leg %s must serve: %v", address, err)
+	for _, address := range legs {
+		if got := exchange(t, address); got != "ea.sock:request" {
+			t.Fatalf("leg %s answered %q", address, got)
 		}
-		_ = connection.Close()
-	}
-}
-
-// An explicit literal binds only itself, never a second family.
-func TestHostMCPLiteralBindsOnlyItself(t *testing.T) {
-	sidecar := newFakeSidecar(t)
-	port := freePort(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	endpoint := mcpchannel.Endpoint{Listen: []string{net.JoinHostPort("127.0.0.1", port)}, Socket: sidecar.socket}
-	channel, err := startHostMCP(ctx, ctx, []mcpchannel.Endpoint{endpoint}, discardLog())
-	if err != nil {
-		t.Fatalf("a literal endpoint must bind: %v", err)
-	}
-	defer channel.close()
-	if len(channel.listeners) != 1 {
-		t.Fatalf("a literal endpoint binds exactly one listener, got %d", len(channel.listeners))
 	}
 }
 
@@ -292,149 +535,149 @@ func ipv6LoopbackAvailable(t *testing.T) bool {
 }
 
 // If no leg binds at all there is nothing to forward, and that is a launch failure.
-func TestHostMCPFailsWhenNoDerivedLegCanBind(t *testing.T) {
+func TestServeFailsWhenNoDerivedLegCanBind(t *testing.T) {
 	sidecar := newFakeSidecar(t)
+	socket := sidecar.addSocket(t, "ea.sock")
 	port := freePort(t)
+	sidecar.setList(entry(socket, net.JoinHostPort("240.0.0.1", port), net.JoinHostPort("240.0.0.2", port)))
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	endpoint := mcpchannel.Endpoint{
-		Listen: []string{net.JoinHostPort("240.0.0.1", port), net.JoinHostPort("240.0.0.2", port)},
-		Socket: sidecar.socket,
-	}
-	if _, err := startHostMCP(ctx, ctx, []mcpchannel.Endpoint{endpoint}, discardLog()); err == nil {
+	if _, err := startHostMCP(ctx, ctx, sidecar.dir, discardLog()); err == nil {
 		t.Fatal("an endpoint with no bindable leg must fail serve")
 	}
 }
 
 // A sidecar that never binds must fail bootstrap with the lease's own diagnostic, not leave serve
 // retrying forever for the launcher to blame on a readiness timeout.
-func TestHostMCPInitialLeaseIsBoundedByTheBootstrapDeadline(t *testing.T) {
+func TestServeInitialLeaseIsBoundedByTheBootstrapDeadline(t *testing.T) {
+	fastRetry(t)
 	dir := shortRoot(t)
-	endpoint := mcpchannel.Endpoint{
-		Listen: []string{net.JoinHostPort("127.0.0.1", freePort(t))},
-		Socket: filepath.Join(dir, mcpchannel.SocketName(0)),
-	}
-
 	sessionContext, cancelSession := context.WithCancel(context.Background())
 	defer cancelSession()
 	bootstrapContext, cancelBootstrap := context.WithTimeout(context.Background(), 150*time.Millisecond)
 	defer cancelBootstrap()
 
 	started := time.Now()
-	_, err := startHostMCP(sessionContext, bootstrapContext, []mcpchannel.Endpoint{endpoint}, discardLog())
+	_, err := startHostMCP(sessionContext, bootstrapContext, dir, discardLog())
 	if err == nil {
 		t.Fatal("a lease that never opens must fail bootstrap")
 	}
 	if !strings.Contains(err.Error(), "open host MCP lease") {
 		t.Fatalf("the diagnostic must name the lease, got %v", err)
 	}
-	// The bound is the deadline itself, not merely "eventually". An implementation that ignored
-	// cancellation for several seconds must fail this, so allow only a small margin over 150ms.
 	if elapsed := time.Since(started); elapsed > 2*time.Second {
 		t.Fatalf("the initial lease must return close to its 150ms deadline, waited %s", elapsed)
 	}
 }
 
-// The sidecar can die while the session lives. serve must reopen the lease in the background so a
-// replacement sidecar is leased without replacing the session container, and it must do so without
-// racing the supervisor's own shutdown.
-func TestHostMCPReopensTheLeaseAfterTheSidecarDies(t *testing.T) {
-	sidecar := newFakeSidecar(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	channel, err := startHostMCP(ctx, ctx,
-		[]mcpchannel.Endpoint{sidecar.endpoint(net.JoinHostPort("127.0.0.1", freePort(t)))}, discardLog())
+// A relay that accepts the lease and never sends the list must not outlast the bootstrap deadline.
+func TestServeListReadIsBoundedByTheBootstrapDeadline(t *testing.T) {
+	dir := shortRoot(t)
+	control, err := net.Listen("unix", filepath.Join(dir, mcpchannel.ControlSocketName))
 	if err != nil {
-		t.Fatalf("startHostMCP() error = %v", err)
+		t.Fatal(err)
 	}
-
-	first := <-sidecar.leases
-	// The sidecar dies, taking the lease with it.
-	_ = first.Close()
-
-	select {
-	case second := <-sidecar.leases:
-		if second == nil {
-			t.Fatal("the reopened lease must be a live connection")
+	defer control.Close()
+	go func() {
+		for {
+			connection, err := control.Accept()
+			if err != nil {
+				return
+			}
+			defer connection.Close()
 		}
-	case <-time.After(4 * LeaseRetryInterval):
-		t.Fatal("serve must reopen the lease after the sidecar dies")
-	}
+	}()
+	sessionContext, cancelSession := context.WithCancel(context.Background())
+	defer cancelSession()
+	bootstrapContext, cancelBootstrap := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancelBootstrap()
 
-	// Closing while the retry loop is live is the ordinary shutdown ordering.
-	channel.close()
+	started := time.Now()
+	if _, err := startHostMCP(sessionContext, bootstrapContext, dir, discardLog()); err == nil {
+		t.Fatal("a relay that never sends the list must fail bootstrap")
+	}
+	if elapsed := time.Since(started); elapsed > 2*time.Second {
+		t.Fatalf("the list read must honour the deadline, waited %s", elapsed)
+	}
 }
 
 // Closing the channel must terminate the lease retry loop even while every reconnect is failing --
-// which is exactly what happens once the sidecar has removed control.sock. Before the done signal,
-// the inner loop consulted only the parent context and would retry every 2s forever.
-func TestHostMCPCloseTerminatesLeaseRetry(t *testing.T) {
-	dir := shortRoot(t)
-	// No sidecar exists, so every attach the retry loop makes will fail.
-	channel := &hostMCPChannel{log: discardLog(), done: make(chan struct{})}
+// which is exactly what happens once the sidecar has removed control.sock.
+func TestServeCloseTerminatesLeaseRetry(t *testing.T) {
+	fastRetry(t)
+	sidecar := newFakeSidecar(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	channel, err := startHostMCP(ctx, ctx, sidecar.dir, discardLog())
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease := sidecar.nextLease(t)
+	lease.nextStatus(t)
 
-	// Prime the loop with a lease that is already closed, so it drops straight into the failing
-	// retry loop rather than blocking on a live read.
-	local, remote := net.Pipe()
-	_ = remote.Close()
-	channel.lease = local
+	// The sidecar dies and removes control.sock, so every reattach fails.
+	_ = sidecar.control.Close()
+	_ = os.Remove(filepath.Join(sidecar.dir, mcpchannel.ControlSocketName))
+	_ = lease.connection.Close()
+	time.Sleep(5 * testRetry)
 
-	returned := make(chan struct{})
-	go func() {
-		channel.holdLease(context.Background(), filepath.Join(dir, mcpchannel.SocketName(0)))
-		close(returned)
-	}()
-
-	// Let it reach the failing retry loop, then close the channel.
-	time.Sleep(50 * time.Millisecond)
 	channel.close()
 
+	// A sidecar that comes back after close must find nobody reattaching.
+	revived, err := net.Listen("unix", filepath.Join(sidecar.dir, mcpchannel.ControlSocketName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer revived.Close()
+	accepted := make(chan struct{}, 1)
+	go func() {
+		if connection, err := revived.Accept(); err == nil {
+			_ = connection.Close()
+			accepted <- struct{}{}
+		}
+	}()
 	select {
-	case <-returned:
-	case <-time.After(4 * LeaseRetryInterval):
-		t.Fatal("close() must terminate the lease retry loop, not leave it spinning")
+	case <-accepted:
+		t.Fatal("a closed channel must stop retrying the lease")
+	case <-time.After(10 * testRetry):
 	}
 }
 
-// An empty set is the zero-cost path.
-func TestHostMCPEmptySetOpensNoLeaseAndNoListener(t *testing.T) {
-	channel, err := startHostMCP(context.Background(), context.Background(), nil, discardLog())
+// An absent channel is the zero-cost path.
+func TestServeWithoutChannelOpensNoLeaseAndNoListener(t *testing.T) {
+	channel, err := startHostMCP(context.Background(), context.Background(), "", discardLog())
 	if err != nil {
-		t.Fatalf("an empty set must not fail: %v", err)
+		t.Fatalf("no channel must not fail: %v", err)
 	}
 	if channel != nil {
-		t.Fatal("an empty set must create no channel")
+		t.Fatal("no channel directory must create no channel")
 	}
 	channel.close()
 }
 
-func TestHostMCPEndpointsFromEnvironment(t *testing.T) {
+func TestHostMCPChannelFromEnvironment(t *testing.T) {
 	t.Run("absent", func(t *testing.T) {
-		endpoints, err := hostMCPEndpointsFromEnvironment(func(string) (string, bool) { return "", false })
-		if err != nil || endpoints != nil {
-			t.Fatalf("an absent variable means no forwarding, got %#v / %v", endpoints, err)
+		dir, enabled, err := hostMCPChannelFromEnvironment(func(string) (string, bool) { return "", false })
+		if err != nil || enabled || dir != "" {
+			t.Fatalf("an absent variable means no channel, got %q / %v / %v", dir, enabled, err)
 		}
 	})
-	t.Run("decoded", func(t *testing.T) {
-		raw := `[{"listen":["127.0.0.1:64342","[::1]:64342"],"socket":"/run/agents-safe-host-mcp/e0.sock"}]`
-		endpoints, err := hostMCPEndpointsFromEnvironment(func(string) (string, bool) { return raw, true })
-		if err != nil {
-			t.Fatalf("a valid set must decode: %v", err)
-		}
-		if len(endpoints) != 1 || len(endpoints[0].Listen) != 2 ||
-			endpoints[0].Socket != "/run/agents-safe-host-mcp/e0.sock" {
-			t.Fatalf("decoded = %#v", endpoints)
+	t.Run("blank", func(t *testing.T) {
+		_, enabled, err := hostMCPChannelFromEnvironment(func(string) (string, bool) { return "  ", true })
+		if err != nil || enabled {
+			t.Fatalf("a blank variable means no channel, got %v / %v", enabled, err)
 		}
 	})
-	t.Run("malformed", func(t *testing.T) {
-		if _, err := hostMCPEndpointsFromEnvironment(func(string) (string, bool) { return "{", true }); err == nil {
-			t.Fatal("malformed JSON must fail bootstrap")
+	t.Run("directory", func(t *testing.T) {
+		dir, enabled, err := hostMCPChannelFromEnvironment(
+			func(string) (string, bool) { return "/run/agents-safe-host-mcp", true })
+		if err != nil || !enabled || dir != "/run/agents-safe-host-mcp" {
+			t.Fatalf("decoded = %q / %v / %v", dir, enabled, err)
 		}
 	})
-	t.Run("relative socket", func(t *testing.T) {
-		raw := `[{"listen":["127.0.0.1:1"],"socket":"e0.sock"}]`
-		if _, err := hostMCPEndpointsFromEnvironment(func(string) (string, bool) { return raw, true }); err == nil {
-			t.Fatal("a relative socket path must fail bootstrap")
+	t.Run("relative", func(t *testing.T) {
+		if _, _, err := hostMCPChannelFromEnvironment(func(string) (string, bool) { return "host-mcp", true }); err == nil {
+			t.Fatal("a relative directory must fail bootstrap")
 		}
 	})
 }

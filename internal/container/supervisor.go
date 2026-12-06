@@ -105,7 +105,7 @@ func (supervisor *Supervisor) Serve(ctx context.Context) error {
 	// The listeners and the lease come before dockerd, which keeps that daemon's ready timeout out
 	// of the cold-start budget. Neither needs it. The channel's own lifetime is the session's, so it
 	// takes ctx rather than the bootstrap deadline.
-	channel, err := startHostMCP(ctx, bootstrapContext, supervisor.config.HostMCP, supervisor.log)
+	channel, err := startHostMCP(ctx, bootstrapContext, supervisor.config.HostMCPDir, supervisor.log)
 	if err != nil {
 		return fmt.Errorf("start host MCP forwarding: %w", err)
 	}
