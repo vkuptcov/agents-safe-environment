@@ -156,6 +156,18 @@ func (sidecar *fakeSidecar) nextLease(t *testing.T) *fakeLease {
 	}
 }
 
+func listenerCount(channel *hostMCPChannel) int {
+	channel.stateMutex.Lock()
+	defer channel.stateMutex.Unlock()
+	return len(channel.listeners)
+}
+
+func listenerFor(channel *hostMCPChannel, address string) *forwardedListener {
+	channel.stateMutex.Lock()
+	defer channel.stateMutex.Unlock()
+	return channel.listeners[address]
+}
+
 func entry(socket string, listen ...string) mcpchannel.ListedEndpoint {
 	return mcpchannel.ListedEndpoint{Socket: socket, Listen: listen}
 }
@@ -246,8 +258,8 @@ func TestServeEmptyListHoldsLease(t *testing.T) {
 	if status := lease.nextStatus(t); len(status.Addresses) != 0 {
 		t.Fatalf("status = %+v, want no addresses", status)
 	}
-	if len(channel.listeners) != 0 {
-		t.Fatalf("listeners = %d, want none", len(channel.listeners))
+	if got := listenerCount(channel); got != 0 {
+		t.Fatalf("listeners = %d, want none", got)
 	}
 	// A held lease reads as silence. EOF here would tell the relay the session is gone.
 	_ = lease.connection.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
@@ -311,7 +323,7 @@ func TestServeMovesListenerToNewOwner(t *testing.T) {
 	if got := exchange(t, address); got != "eold.sock:request" {
 		t.Fatalf("before the move: %q", got)
 	}
-	before := channel.listeners[address]
+	before := listenerFor(channel, address)
 
 	sidecar.setList(entry(replacement, address))
 	_ = lease.connection.Close()
@@ -323,10 +335,7 @@ func TestServeMovesListenerToNewOwner(t *testing.T) {
 	if got := exchange(t, address); got != "enew.sock:request" {
 		t.Fatalf("after the move: %q, want the new owner's socket", got)
 	}
-	channel.stateMutex.Lock()
-	same := channel.listeners[address] == before
-	channel.stateMutex.Unlock()
-	if !same {
+	if listenerFor(channel, address) != before {
 		t.Fatal("the listener must be kept, not rebound")
 	}
 }
@@ -489,8 +498,8 @@ func TestServeLocalhostSkipsAnUnavailableLegAndReportsIt(t *testing.T) {
 	defer channel.close()
 	status := sidecar.nextLease(t).nextStatus(t)
 
-	if len(channel.listeners) != 1 {
-		t.Fatalf("listeners = %d, want only the available leg", len(channel.listeners))
+	if got := listenerCount(channel); got != 1 {
+		t.Fatalf("listeners = %d, want only the available leg", got)
 	}
 	if got := statusOf(status, skipped); got.State != mcpchannel.StateSkipped {
 		t.Fatalf("status of the unavailable leg = %+v, want skipped", got)
@@ -514,8 +523,8 @@ func TestServeLocalhostBindsBothLoopbackLegs(t *testing.T) {
 	legs := []string{net.JoinHostPort("127.0.0.1", port), net.JoinHostPort("::1", port)}
 	sidecar.setList(entry(socket, legs...))
 	channel := start(t, sidecar)
-	if len(channel.listeners) != 2 {
-		t.Fatalf("listeners = %d, want both loopback legs", len(channel.listeners))
+	if got := listenerCount(channel); got != 2 {
+		t.Fatalf("listeners = %d, want both loopback legs", got)
 	}
 	for _, address := range legs {
 		if got := exchange(t, address); got != "ea.sock:request" {
@@ -680,4 +689,145 @@ func TestHostMCPChannelFromEnvironment(t *testing.T) {
 			t.Fatal("a relative directory must fail bootstrap")
 		}
 	})
+}
+
+// The relay answers Ready only after the first status, so the first status on a new lease must describe
+// the list that lease delivered. A retry that frees a failed address just as the lease is replaced must
+// not send the previous list's status in its place.
+func TestServeFirstStatusOnNewLeaseCarriesNewList(t *testing.T) {
+	fastRetry(t)
+	sidecar := newFakeSidecar(t)
+	first := sidecar.addSocket(t, "ea.sock")
+	second := sidecar.addSocket(t, "eb.sock")
+	third := sidecar.addSocket(t, "ec.sock")
+	firstAddress := freeAddress(t)
+	sidecar.setList(entry(first, firstAddress))
+	start(t, sidecar)
+	lease := sidecar.nextLease(t)
+	lease.nextStatus(t)
+
+	occupier, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	occupied := occupier.Addr().String()
+	sidecar.setList(entry(first, firstAddress), entry(second, occupied))
+	_ = lease.connection.Close()
+	lease = sidecar.nextLease(t)
+	lease.nextStatus(t)
+
+	// The retry succeeds and the relay is replaced at the same moment.
+	newAddress := freeAddress(t)
+	sidecar.setList(entry(first, firstAddress), entry(second, occupied), entry(third, newAddress))
+	_ = occupier.Close()
+	_ = lease.connection.Close()
+	status := sidecar.nextLease(t).nextStatus(t)
+	if got := statusOf(status, newAddress); got.State != mcpchannel.StateBound {
+		t.Fatalf("the first status on the new lease = %+v, want it to carry the new list's address", status)
+	}
+}
+
+// One two-leg localhost entry grown into a live session with one leg occupied: the free leg binds and
+// serves, the occupied leg is reported failed and retried, and neither takes the other down.
+func TestServeLiveGrowthOfLocalhostEntryWithOneOccupiedLeg(t *testing.T) {
+	fastRetry(t)
+	sidecar := newFakeSidecar(t)
+	socket := sidecar.addSocket(t, "ea.sock")
+	start(t, sidecar)
+	lease := sidecar.nextLease(t)
+	lease.nextStatus(t)
+
+	occupier, err := net.Listen("tcp", "127.0.0.2:0")
+	if err != nil {
+		t.Skipf("127.0.0.2 is unavailable: %v", err)
+	}
+	_, port, _ := net.SplitHostPort(occupier.Addr().String())
+	free, occupied := net.JoinHostPort("127.0.0.1", port), occupier.Addr().String()
+	sidecar.setList(entry(socket, free, occupied))
+	_ = lease.connection.Close()
+	next := sidecar.nextLease(t)
+	status := next.nextStatus(t)
+
+	if got := statusOf(status, free); got.State != mcpchannel.StateBound {
+		t.Fatalf("free leg = %+v, want bound", got)
+	}
+	if got := statusOf(status, occupied); got.State != mcpchannel.StateFailed {
+		t.Fatalf("occupied leg = %+v, want failed", got)
+	}
+	if got := exchange(t, free); got != "ea.sock:request" {
+		t.Fatalf("free leg answered %q", got)
+	}
+	_ = occupier.Close()
+	if got := statusOf(next.nextStatus(t), occupied); got.State != mcpchannel.StateBound {
+		t.Fatalf("occupied leg after release = %+v, want bound", got)
+	}
+}
+
+// Closing the channel ends the background bind retry: a freed port must stay unbound.
+func TestServeRetryStopsAfterClose(t *testing.T) {
+	fastRetry(t)
+	sidecar := newFakeSidecar(t)
+	socket := sidecar.addSocket(t, "ea.sock")
+	channel := start(t, sidecar)
+	lease := sidecar.nextLease(t)
+	lease.nextStatus(t)
+
+	occupier, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	occupied := occupier.Addr().String()
+	sidecar.setList(entry(socket, occupied))
+	_ = lease.connection.Close()
+	next := sidecar.nextLease(t)
+	if got := statusOf(next.nextStatus(t), occupied); got.State != mcpchannel.StateFailed {
+		t.Fatalf("occupied address = %+v, want failed", got)
+	}
+
+	channel.close()
+	_ = occupier.Close()
+	time.Sleep(10 * testRetry)
+	if connection, err := net.DialTimeout("tcp", occupied, 200*time.Millisecond); err == nil {
+		_ = connection.Close()
+		t.Fatal("a closed channel must not bind a failed address")
+	}
+}
+
+// close() must interrupt a reconnect handshake with a relay that accepts and never sends the list.
+func TestServeCloseInterruptsStalledReconnect(t *testing.T) {
+	fastRetry(t)
+	sidecar := newFakeSidecar(t)
+	channel := start(t, sidecar)
+	lease := sidecar.nextLease(t)
+	lease.nextStatus(t)
+
+	// Replace the relay with one that accepts and stays silent.
+	_ = sidecar.control.Close()
+	_ = os.Remove(filepath.Join(sidecar.dir, mcpchannel.ControlSocketName))
+	silent, err := net.Listen("unix", filepath.Join(sidecar.dir, mcpchannel.ControlSocketName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer silent.Close()
+	accepted := make(chan net.Conn, 1)
+	go func() {
+		if connection, err := silent.Accept(); err == nil {
+			accepted <- connection
+		}
+	}()
+	_ = lease.connection.Close()
+	connection := <-accepted
+	defer connection.Close()
+
+	channel.close()
+	_ = connection.SetReadDeadline(time.Now().Add(testBound))
+	buffer := make([]byte, 8)
+	for {
+		if _, err := connection.Read(buffer); err != nil {
+			if ne, ok := errors.AsType[net.Error](err); ok && ne.Timeout() {
+				t.Fatal("close() must abandon the stalled handshake")
+			}
+			return
+		}
+	}
 }

@@ -87,6 +87,11 @@ type hostMCPChannel struct {
 	// sessionContext is the lifetime of the listeners' accept loops and of every later bind.
 	sessionContext context.Context
 
+	// loopContext is sessionContext that close() also cancels. The background loops use it for every
+	// bind and reconnect handshake, so close() interrupts a relay that accepts and never answers.
+	loopContext context.Context
+	stopLoops   context.CancelFunc
+
 	// done is closed by close(). The retry loop selects on it during every wait and every failed
 	// attach, so closing the channel terminates recovery even when reconnection keeps failing --
 	// which it always does once the sidecar has removed control.sock.
@@ -164,7 +169,10 @@ func startHostMCP(
 	if dir == "" {
 		return nil, nil
 	}
+	loopContext, stopLoops := context.WithCancel(sessionContext)
 	channel := &hostMCPChannel{
+		loopContext:    loopContext,
+		stopLoops:      stopLoops,
 		dir:            dir,
 		log:            logger,
 		interval:       retryInterval,
@@ -177,6 +185,7 @@ func startHostMCP(
 	}
 	lease, reader, list, err := channel.dialLease(bootstrapContext)
 	if err != nil {
+		stopLoops()
 		return nil, err
 	}
 	channel.lease = lease
@@ -241,7 +250,8 @@ func (channel *hostMCPChannel) applyList(
 
 	var config net.ListenConfig
 	for _, address := range channel.addresses {
-		if channel.listeners[address] != nil || channel.statuses[address].State == mcpchannel.StateSkipped {
+		if channel.listeners[address] != nil ||
+			(channel.derived[address] && channel.statuses[address].State == mcpchannel.StateSkipped) {
 			continue
 		}
 		listener, err := config.Listen(bindContext, "tcp", address)
@@ -349,7 +359,7 @@ func (channel *hostMCPChannel) retryOnce() bool {
 		if previous.State != mcpchannel.StateFailed {
 			continue
 		}
-		listener, err := config.Listen(channel.sessionContext, "tcp", address)
+		listener, err := config.Listen(channel.loopContext, "tcp", address)
 		if err != nil {
 			if err.Error() != previous.Error {
 				channel.statuses[address] = mcpchannel.AddressStatus{
@@ -484,7 +494,7 @@ func attachLease(ctx context.Context, control string) (net.Conn, *bufio.Reader, 
 // lets the replacement be leased without replacing the session container. Listeners are not touched
 // while the lease is down: they keep forwarding to whatever sockets they last knew.
 func (channel *hostMCPChannel) holdLease(reader *bufio.Reader) {
-	ctx := channel.sessionContext
+	ctx := channel.loopContext
 	control := filepath.Join(channel.dir, mcpchannel.ControlSocketName)
 	for {
 		lease := channel.currentLease()
@@ -494,6 +504,12 @@ func (channel *hostMCPChannel) holdLease(reader *bufio.Reader) {
 		// The relay sends nothing after the list; reading to EOF is how the loss is noticed.
 		_, _ = io.Copy(io.Discard, reader)
 		_ = lease.Close()
+		// A lost lease is dropped, so a status change during the gap is not written to a dead connection.
+		channel.mutex.Lock()
+		if channel.lease == lease {
+			channel.lease = nil
+		}
+		channel.mutex.Unlock()
 		if ctx.Err() != nil || channel.isClosed() {
 			return
 		}
@@ -513,14 +529,17 @@ func (channel *hostMCPChannel) holdLease(reader *bufio.Reader) {
 			if err != nil {
 				continue
 			}
+			// The list is applied before the lease is adopted. With no lease installed, a concurrent
+			// retry cannot send the new relay a first status built from the previous list, which would
+			// make it answer Ready before this list is bound.
+			if err := channel.applyList(ctx, list, false); err != nil {
+				channel.log.Printf("host MCP: apply endpoint list: %v", err)
+			}
 			if !channel.adoptLease(connection) {
 				return
 			}
 			reader = newReader
 			channel.log.Printf("host MCP: lease re-established")
-			if err := channel.applyList(ctx, list, false); err != nil {
-				channel.log.Printf("host MCP: apply endpoint list: %v", err)
-			}
 			if err := channel.sendStatus(); err != nil {
 				channel.log.Printf("host MCP: send status: %v", err)
 			}
@@ -546,6 +565,7 @@ func (channel *hostMCPChannel) close() {
 	// Signal the retry loop before closing the lease, so a loop woken by the lease closing sees the
 	// channel is done rather than trying to reconnect to a sidecar that is gone.
 	close(channel.done)
+	channel.stopLoops()
 	if lease != nil {
 		_ = lease.Close()
 	}
