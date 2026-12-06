@@ -14,6 +14,17 @@ import (
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher/projectenv"
 )
 
+// Dependencies returns the production operations a launcher binary hands to cli.Run.
+func Dependencies() cli.Dependencies {
+	return cli.Dependencies{
+		Discover:      gitproject.Discover,
+		ResolveConfig: ResolveConfig,
+		NewLauncher: func(hostHome string) (cli.Launcher, error) {
+			return launcher.NewDockerLauncher(hostHome)
+		},
+	}
+}
+
 // ResolveConfig resolves the host environment and project configuration for one discovered project and
 // flattens the result into the view cli.Run consumes.
 func ResolveConfig(
@@ -43,17 +54,24 @@ func ResolveConfig(
 		return cli.ResolvedConfig{}, err
 	}
 	return cli.ResolvedConfig{
-		Plan:                 resolved.Resolution.Plan,
-		Image:                resolved.Config.Common.Image,
-		Options:              resolved.Options,
-		CodexArguments:       resolved.Config.Codex.Arguments,
-		ClaudeArguments:      resolved.Config.Claude.Arguments,
-		Degradations:         resolved.Resolution.Degradations,
-		Warnings:             append(warnings, resolved.Warnings...),
-		DefaultCodexHomeSet:  resolved.DefaultCodexHomeSet,
-		DefaultClaudeHomeSet: resolved.DefaultClaudeHomeSet,
-		HostHome:             host.HomeDir,
+		Plan:          resolved.Resolution.Plan,
+		Image:         resolved.Config.Common.Image,
+		Options:       resolved.Options,
+		ProjectConfig: resolved.Config,
+		Degradations:  resolved.Resolution.Degradations,
+		Warnings:      append(warnings, resolved.Warnings...),
+		DefaultRoles:  defaultRoles(resolved.Defaults),
+		HostHome:      host.HomeDir,
 	}, nil
+}
+
+// defaultRoles lists the mount roles this host's default configuration provides.
+func defaultRoles(defaults projectenv.ProjectConfig) []projectenv.MountRole {
+	roles := make([]projectenv.MountRole, 0, len(defaults.Common.Mounts))
+	for _, mount := range defaults.Common.Mounts {
+		roles = append(roles, mount.Role)
+	}
+	return roles
 }
 
 // GenerateDefaultConfig builds the complete default project configuration for a project that has no

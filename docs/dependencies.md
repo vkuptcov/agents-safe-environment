@@ -51,11 +51,13 @@ artifacts. Do not add packages merely for local convenience without documenting 
 - `dnsutils`, `file`, `iproute2`, `jq`, `lsof`, `netcat-openbsd`, `procps`, `sqlite3`, `unzip`, and `xz-utils` —
   approved by the owner on 2026-07-22 for evidence-based work inside managed sessions. Together they provide
   structured JSON and SQLite inspection, process and socket visibility, IP/DNS/TCP diagnosis, file identification,
-  and common archive extraction without adding project-specific language toolchains or linters.
+  and common archive extraction without adding project-specific language toolchains or linters. The Cline updater
+  `container/cline-safe-update` also uses `jq` to read the npm registry's package metadata.
 
 - `curl` — approved by the owner on 2026-07-21 for product update commands. Isolated maintenance containers use it to
-  download the official OpenAI and Anthropic installers and their release assets. It is not used during normal
-  session startup.
+  download the official OpenAI and Anthropic installers and their release assets, and the Cline updater
+  `container/cline-safe-update` uses it to download npm registry metadata and the Cline release tarball. It is not
+  used during normal session startup.
 
 - `docker-buildx` — approved by the owner on 2026-07-17 for the project-environment image-build contract and
   repository Docker validation inside a managed session. Ubuntu 24.04 packages it as the Docker Buildx CLI plugin;
@@ -77,6 +79,13 @@ artifacts. Do not add packages merely for local convenience without documenting 
   `claude-safe update` invokes it later without rebuilding. The installer selects the current official Linux release
   and verifies its published manifest checksum. Project sessions disable background self-update and mount the volume
   read-only.
+
+- The npm registry at `https://registry.npmjs.org` owns routine Cline updates in the `agents-safe-cline` volume,
+  approved by the owner on 2026-12-04. `container/cline-safe-update` reads the `latest` dist-tag of the `cline`
+  package, downloads the matching `@cline/cli-linux-<arch>` tarball, verifies it against the registry's
+  `dist.integrity` SHA-512, and installs it into the volume. `make docker-build` invokes it after the Claude
+  updater, and an explicit `cline-safe update` invokes it later without rebuilding. No update runs automatically at
+  session startup. Neither `npm` nor Node is installed.
 
 ### Approved Smoke-Only Images
 

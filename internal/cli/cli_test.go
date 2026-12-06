@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"reflect"
 	"strings"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"github.com/vkuptcov/agents-safe-environment/internal/cli"
 	"github.com/vkuptcov/agents-safe-environment/internal/gitproject"
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher/launchplan"
+	"github.com/vkuptcov/agents-safe-environment/internal/launcher/projectenv"
 	"github.com/vkuptcov/agents-safe-environment/internal/testutil/clitest"
 )
 
@@ -37,7 +39,7 @@ func TestRunResolvesExplicitFlagsBeforeLaunch(t *testing.T) {
 	var gotDefaultImage string
 	var gotHostHome string
 	exit := cli.Run(context.Background(), testConfig(),
-		[]string{"--project", "/project/nested", "--image", "override:image", "--no-host-mcp=false",
+		[]string{"--project", "/project/nested", "--image", "override:image", "--no-host-ports=false",
 			"--use-host-python-venv", "--keep-container", "--docker-storage=shared", "--force-exec", "cmd"},
 		new(bytes.Buffer), new(bytes.Buffer), cli.Dependencies{
 			Discover: func(_ context.Context, path string) (gitproject.Project, error) {
@@ -67,7 +69,7 @@ func TestRunResolvesExplicitFlagsBeforeLaunch(t *testing.T) {
 		t.Fatalf("Run() = %d", exit)
 	}
 	if want := (launchplan.Overrides{
-		Image: "override:image", ImageOverride: true, NoHostMCPOverride: true,
+		Image: "override:image", ImageOverride: true, NoHostPortsOverride: true,
 		UseHostPythonVenv: true, UseHostPythonVenvOverride: true,
 		KeepContainer: true, KeepContainerOverride: true,
 		DockerStorage: "shared", DockerStorageOverride: true,
@@ -83,7 +85,7 @@ func TestRunResolvesExplicitFlagsBeforeLaunch(t *testing.T) {
 	if !reflect.DeepEqual(launcher.Command, []string{"configured", "cmd"}) {
 		t.Fatalf("command = %#v", launcher.Command)
 	}
-	if launcher.Image != "resolved:image" || !launcher.Options.NoHostMCP || !launcher.Options.ForceExec {
+	if launcher.Image != "resolved:image" || !launcher.Options.NoHostPorts || !launcher.Options.ForceExec {
 		t.Fatalf("launch = image %q, options %#v", launcher.Image, launcher.Options)
 	}
 }
@@ -150,52 +152,6 @@ func TestRunPrintsDegradationsInStableRoleOrder(t *testing.T) {
 	}
 }
 
-func TestRunOrdersSyntheticCodexHomeWarningWithDegradations(t *testing.T) {
-	t.Parallel()
-	stderr := new(bytes.Buffer)
-	config := testConfig()
-	config.WarnWhenCodexHomeAbsent = true
-	deps := dependenciesFor(&clitest.RecordingLauncher{})
-	deps.ResolveConfig = func(gitproject.Project, string, launchplan.Overrides) (cli.ResolvedConfig, error) {
-		resolved := testResolvedConfig()
-		resolved.DefaultCodexHomeSet = false
-		resolved.Degradations = []launchplan.Degradation{{Role: "personal_skills"}}
-		return resolved, nil
-	}
-	if exit := cli.Run(context.Background(), config, []string{"cmd"}, new(bytes.Buffer), stderr, deps); exit != 0 {
-		t.Fatalf("Run() = %d", exit)
-	}
-	got := stderr.String()
-	codex := strings.Index(got, "host Codex state")
-	personal := strings.Index(got, "personal skills")
-	if codex < 0 || personal < 0 || codex > personal {
-		t.Fatalf("warnings = %q, want codex_home before personal_skills", got)
-	}
-}
-
-func TestRunOrdersSyntheticClaudeHomeWarningWithDegradations(t *testing.T) {
-	t.Parallel()
-	stderr := new(bytes.Buffer)
-	config := testConfig()
-	config.WarnWhenClaudeHomeAbsent = true
-	deps := dependenciesFor(&clitest.RecordingLauncher{})
-	deps.ResolveConfig = func(gitproject.Project, string, launchplan.Overrides) (cli.ResolvedConfig, error) {
-		resolved := testResolvedConfig()
-		resolved.DefaultClaudeHomeSet = false
-		resolved.Degradations = []launchplan.Degradation{{Role: "personal_skills"}}
-		return resolved, nil
-	}
-	if exit := cli.Run(context.Background(), config, []string{"cmd"}, new(bytes.Buffer), stderr, deps); exit != 0 {
-		t.Fatalf("Run() = %d", exit)
-	}
-	got := stderr.String()
-	claude := strings.Index(got, "host Claude Code state")
-	personal := strings.Index(got, "personal skills")
-	if claude < 0 || personal < 0 || claude > personal {
-		t.Fatalf("warnings = %q, want claude_home before personal_skills", got)
-	}
-}
-
 func TestRunConstructsLauncherOnlyAfterResolution(t *testing.T) {
 	t.Parallel()
 	constructed := false
@@ -256,6 +212,7 @@ func TestRunPropagatesCommandExitCode(t *testing.T) {
 func testConfig() cli.Config {
 	return cli.Config{
 		Name:         "test-safe",
+		Product:      projectenv.ProductCodex,
 		DefaultImage: "default:image",
 		Usage:        "usage",
 		ValidateInvocation: func(args []string) error {
@@ -272,13 +229,14 @@ func testConfig() cli.Config {
 
 func testResolvedConfig() cli.ResolvedConfig {
 	return cli.ResolvedConfig{
-		Plan:                 launchplan.Plan{ProjectRoot: "/project", WorkingDir: "/project"},
-		Image:                "resolved:image",
-		Options:              launchplan.Options{NoHostMCP: true},
-		CodexArguments:       []string{"configured"},
-		DefaultCodexHomeSet:  true,
-		DefaultClaudeHomeSet: true,
-		HostHome:             "/home/test",
+		Plan:          launchplan.Plan{ProjectRoot: "/project", WorkingDir: "/project"},
+		Image:         "resolved:image",
+		Options:       launchplan.Options{NoHostPorts: true},
+		ProjectConfig: projectenv.ProjectConfig{Codex: projectenv.ProductConfig{Arguments: []string{"configured"}}},
+		DefaultRoles: []projectenv.MountRole{
+			projectenv.RoleCodexHome, projectenv.RoleClaudeHome, projectenv.RoleClineState,
+		},
+		HostHome: "/home/test",
 	}
 }
 
@@ -291,5 +249,124 @@ func dependenciesFor(launcher cli.Launcher) cli.Dependencies {
 			return testResolvedConfig(), nil
 		},
 		NewLauncher: func(string) (cli.Launcher, error) { return launcher, nil },
+	}
+}
+
+func TestRunRejectsRemovedNoHostMCPFlag(t *testing.T) {
+	t.Parallel()
+	stderr := new(bytes.Buffer)
+	exit := cli.Run(context.Background(), testConfig(), []string{"--no-host-mcp", "cmd"}, new(bytes.Buffer), stderr,
+		clitest.PanicDependencies())
+	if exit != 2 || !strings.Contains(stderr.String(), "unknown flag") {
+		t.Fatalf("exit = %d, stderr = %q, want exit 2 with unknown flag", exit, stderr.String())
+	}
+}
+
+func TestRunOrdersSyntheticStateWarningWithDegradations(t *testing.T) {
+	t.Parallel()
+	for role, warning := range map[projectenv.MountRole]string{
+		projectenv.RoleCodexHome:  "host Codex state",
+		projectenv.RoleClaudeHome: "host Claude Code state",
+		projectenv.RoleClineState: "host Cline state",
+	} {
+		t.Run(string(role), func(t *testing.T) {
+			t.Parallel()
+			stderr := new(bytes.Buffer)
+			config := testConfig()
+			config.StateRole = role
+			deps := dependenciesFor(&clitest.RecordingLauncher{})
+			deps.ResolveConfig = func(gitproject.Project, string, launchplan.Overrides) (cli.ResolvedConfig, error) {
+				resolved := testResolvedConfig()
+				resolved.DefaultRoles = nil
+				resolved.Degradations = []launchplan.Degradation{{Role: "personal_skills"}}
+				return resolved, nil
+			}
+			if exit := cli.Run(context.Background(), config, []string{"cmd"}, new(bytes.Buffer), stderr, deps); exit != 0 {
+				t.Fatalf("Run() = %d", exit)
+			}
+			got := stderr.String()
+			state := strings.Index(got, warning)
+			personal := strings.Index(got, "personal skills")
+			if state < 0 || personal < 0 || state > personal {
+				t.Fatalf("warnings = %q, want %q before personal_skills", got, warning)
+			}
+		})
+	}
+}
+
+func productConfig() cli.Config {
+	config := testConfig()
+	config.UpdateUsage = "update usage"
+	return config
+}
+
+func TestRunProductUpdateBypassesProjectDiscovery(t *testing.T) {
+	t.Parallel()
+	var updated string
+	exit := cli.RunProduct(context.Background(), productConfig(), []string{"update"}, io.Discard, io.Discard,
+		cli.ProductDependencies{
+			Launch: clitest.PanicDependencies(),
+			Update: func(_ context.Context, image string, _, _ io.Writer) error {
+				updated = image
+				return nil
+			},
+		})
+	if exit != 0 || updated != "default:image" {
+		t.Fatalf("RunProduct(update) = %d, updated image %q; want 0 and the default image", exit, updated)
+	}
+}
+
+func TestRunProductUpdateRejectsArguments(t *testing.T) {
+	t.Parallel()
+	called := false
+	stderr := new(bytes.Buffer)
+	exit := cli.RunProduct(context.Background(), productConfig(), []string{"update", "latest"}, io.Discard, stderr,
+		cli.ProductDependencies{Update: func(context.Context, string, io.Writer, io.Writer) error {
+			called = true
+			return nil
+		}})
+	if exit != 2 || called || !strings.Contains(stderr.String(), "arguments are not supported") ||
+		!strings.Contains(stderr.String(), "update usage") {
+		t.Fatalf("RunProduct(update latest) = %d, called = %t, stderr = %q", exit, called, stderr.String())
+	}
+}
+
+func TestRunProductUpdatePreservesContainerExitCode(t *testing.T) {
+	t.Parallel()
+	exit := cli.RunProduct(context.Background(), productConfig(), []string{"update"}, io.Discard, io.Discard,
+		cli.ProductDependencies{Update: func(context.Context, string, io.Writer, io.Writer) error {
+			return clitest.ExitError{Code: 23}
+		}})
+	if exit != 23 {
+		t.Fatalf("RunProduct(update) = %d, want 23", exit)
+	}
+}
+
+func TestRunProductForwardsUpdateAfterSeparatorToTheLaunch(t *testing.T) {
+	t.Parallel()
+	recording := &clitest.RecordingLauncher{}
+	exit := cli.RunProduct(context.Background(), productConfig(), []string{"--", "update"}, io.Discard, io.Discard,
+		cli.ProductDependencies{
+			Launch: dependenciesFor(recording),
+			Update: func(context.Context, string, io.Writer, io.Writer) error {
+				t.Fatal("update after -- must not call the host updater")
+				return nil
+			},
+		})
+	if exit != 0 || len(recording.Command) == 0 || recording.Command[len(recording.Command)-1] != "update" {
+		t.Fatalf("RunProduct(-- update) = %d, command = %#v", exit, recording.Command)
+	}
+}
+
+func TestRunProductUpdateHelpPrintsUpdateUsage(t *testing.T) {
+	t.Parallel()
+	stdout := new(bytes.Buffer)
+	exit := cli.RunProduct(context.Background(), productConfig(), []string{"update", "--help"}, stdout, io.Discard,
+		cli.ProductDependencies{Update: func(context.Context, string, io.Writer, io.Writer) error {
+			t.Fatal("update --help must not run the updater")
+			return nil
+		}})
+	if exit != 0 || stdout.String() != "update usage\n" {
+		t.Fatalf("RunProduct(update --help) = %d, stdout = %q; want 0 and the update usage", exit, stdout.String())
 	}
 }

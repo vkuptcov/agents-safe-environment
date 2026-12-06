@@ -26,6 +26,7 @@ func TestCreateRequestUsesOnlyResolvedPhysicalMounts(t *testing.T) {
 	wantVolume := []dockercli.VolumeMount{
 		{Source: CodexInstallationVolume, Target: CodexInstallationRoot, ReadOnly: true},
 		{Source: ClaudeInstallationVolume, Target: ClaudeInstallationRoot, ReadOnly: true},
+		{Source: ClineInstallationVolume, Target: ClineInstallationRoot, ReadOnly: true},
 		{Source: plan.DockerStorage.Volume, Target: launchplan.DockerDataRoot},
 	}
 	if !reflect.DeepEqual(request.Volumes, wantVolume) {
@@ -279,5 +280,18 @@ func TestCreateRequestCarriesKeepContainer(t *testing.T) {
 	}
 	if removed.KeepContainer {
 		t.Fatal("KeepContainer = true, want default auto-removal")
+	}
+}
+
+func TestCreateRequestRecordsAbsentClineLabel(t *testing.T) {
+	t.Parallel()
+	request, err := hostLauncher(1000, 1001, "/home/developer", "").buildCreateRequest(
+		testPlan(), "image", "agents-safe-aba8b4ca4ff345d5d0443c0c", hostMCPPlan{}, "fingerprint", false,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !containsKeyValue(request.Labels, clineHomeLabel+"="+mountAbsent) {
+		t.Fatalf("labels = %#v", request.Labels)
 	}
 }

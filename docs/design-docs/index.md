@@ -10,11 +10,15 @@ Use [README.md](README.md) for design-doc format and maintenance rules.
   and published nested-Docker TCP ports.
 - [Safe Claude Code Integration](claude-safe.md): Claude product launcher, host state, managed installation and updates,
   and coexistence with Codex in one project container.
+- [Safe Cline Integration](cline-safe.md): Cline product launcher, hub isolation, managed installation and updates,
+  and Cline MCP endpoints in the shared session.
 - [Go Session Manager for Shared Agent Containers](go-session-manager.md): container-local registration,
   supervision, command execution, and idle shutdown.
 - [Host MCP Access from Shared Agent Containers](host-mcp-forwarding.md): Codex-plus-Claude discovery of loopback MCP
   servers, the Unix-socket channel and its two forwarding hops, the per-session host relay, and the widened network
   boundary.
+- [Host Port Forwarding into Shared Agent Containers](host-port-forwarding.md): the `[host_ports]` section, the
+  built-in Ollama port, the `--no-host-ports` switch, and one forwarded set for every product.
 - [Project-Specific Agent Environments](project-environments.md): project-owned derived images, automatic builds,
   BuildKit-owned caching, compatibility validation, and active-session reuse.
 - [Project Launcher Configuration](project-launcher-configuration.md): typed project defaults, TOML serialization,

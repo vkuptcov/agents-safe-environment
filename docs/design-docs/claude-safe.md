@@ -67,7 +67,7 @@ bridge between the products.
 
 ### 1. Public Command
 
-`claude-safe [--project PATH] [--image REF] [--no-host-mcp] [--use-host-python-venv] [--force-exec]
+`claude-safe [--project PATH] [--image REF] [--no-host-ports] [--use-host-python-venv] [--force-exec]
 [-- CLAUDE ARG...]` always executes the managed Claude Code binary. Arguments after `--` are Claude Code arguments,
 never an arbitrary executable and never shell text. The common launcher owns `--force-exec` semantics; it does not
 change Claude argv.
@@ -161,8 +161,8 @@ Repository-controlled `.mcp.json`, plugin-provided configuration, and managed sy
 loopback access during launcher preflight. Public or LAN endpoints continue through normal container egress, and stdio
 servers execute inside the container.
 
-`--no-host-mcp` bypasses discovery for both products. A malformed trusted host configuration fails preflight rather
-than silently dropping a configured loopback capability.
+`--no-host-ports` bypasses discovery for both products and the configured host ports. A malformed trusted host
+configuration fails preflight rather than silently dropping a configured loopback capability.
 
 ## Boundaries and Non-Goals
 

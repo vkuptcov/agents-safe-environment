@@ -14,8 +14,9 @@ import (
 
 const (
 	launchConfigLabel = "agents-safe.launch-config"
-	// Version 8 persists nested Docker storage in the selected named volume.
-	launchConfigSchemaVersion = 8
+	// Version 9 adds the agents-safe-cline volume and the cline_state role, hashes the merged host endpoint set
+	// (MCP servers and configured host ports), and renames the switch input to no_host_ports.
+	launchConfigSchemaVersion = 9
 )
 
 // launchFingerprintInput is deliberately an ordered struct: maps and TOML bytes would make an
@@ -27,7 +28,7 @@ type launchFingerprintInput struct {
 	ImageReference      string                       `json:"image_reference"`
 	ImageOverride       bool                         `json:"image_override"`
 	Mounts              []fingerprintMount           `json:"mounts"`
-	NoHostMCP           bool                         `json:"no_host_mcp"`
+	NoHostPorts         bool                         `json:"no_host_ports"`
 	UseHostPythonVenv   bool                         `json:"use_host_python_venv"`
 	HostMCPEndpoints    []string                     `json:"host_mcp_endpoints"`
 	DependencyCaches    []fingerprintDependencyCache `json:"dependency_caches"`
@@ -63,7 +64,7 @@ func creationFingerprint(
 	plan launchplan.Plan,
 	image string,
 	imageOverride bool,
-	noHostMCP bool,
+	noHostPorts bool,
 	useHostPythonVenv bool,
 	endpoints hostmcp.Set,
 ) (string, error) {
@@ -111,7 +112,7 @@ func creationFingerprint(
 		ImageReference:      image,
 		ImageOverride:       imageOverride,
 		Mounts:              mounts,
-		NoHostMCP:           noHostMCP,
+		NoHostPorts:         noHostPorts,
 		UseHostPythonVenv:   useHostPythonVenv,
 		HostMCPEndpoints:    addresses,
 		DependencyCaches:    caches,

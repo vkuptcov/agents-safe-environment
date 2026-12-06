@@ -27,6 +27,7 @@ const (
 	codexHomeLabel       = "agents-safe.codex-home"
 	claudeHomeLabel      = "agents-safe.claude-home"
 	claudeConfigLabel    = "agents-safe.claude-config"
+	clineHomeLabel       = "agents-safe.cline-home"
 	personalSkillsLabel  = "agents-safe.personal-skills"
 	goBuildCacheLabel    = "agents-safe.go-build-cache"
 	goModulesCacheLabel  = "agents-safe.go-modules-cache"

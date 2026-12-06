@@ -38,7 +38,7 @@ arguments = ["--model", "opus"]
 	if config.Common.DockerStorage != DockerStorageBranch {
 		t.Error("omitted DockerStorage must retain branch default")
 	}
-	if config.Common.NoHostMCP {
+	if config.Common.NoHostPorts {
 		t.Error("no_host_mcp = true, want explicit false")
 	}
 	if !config.Common.UseHostPythonVenv {
@@ -253,7 +253,7 @@ func typedDefaults(t *testing.T) ProjectConfig {
 			PortableCommonConfig: PortableCommonConfig{
 				DockerStorage: DockerStorageBranch,
 				Image:         "default:image",
-				NoHostMCP:     true,
+				NoHostPorts:   true,
 			},
 			HostCommonConfig: HostCommonConfig{
 				Mounts: []MountConfig{{Role: RoleAdditional, Source: source, Target: source}},
@@ -262,8 +262,8 @@ func typedDefaults(t *testing.T) ProjectConfig {
 				}},
 			},
 		},
-		Codex:  CodexConfig{Arguments: []string{"--sandbox", "danger-full-access"}},
-		Claude: ClaudeConfig{Arguments: []string{"--permission-mode", "auto"}},
+		Codex:  ProductConfig{Arguments: []string{"--sandbox", "danger-full-access"}},
+		Claude: ProductConfig{Arguments: []string{"--permission-mode", "auto"}},
 	}
 }
 
@@ -372,7 +372,7 @@ arguments = ["--model", "sonnet"]
 	var want []string
 	for _, key := range []string{
 		"claude.arguments", "codex.arguments", "common.docker_storage", "common.image", "common.keep_container",
-		"common.no_host_mcp", "common.use_host_python_venv",
+		"common.no_host_ports", "common.use_host_python_venv",
 	} {
 		want = append(want, `config.toml overrides common.toml for "`+key+`"`)
 	}
@@ -495,4 +495,74 @@ func writeLayer(t *testing.T, root string, name string, content string) {
 func loadConfig(root string, defaults ProjectConfig) (ProjectConfig, error) {
 	config, _, err := LoadLayers(root, defaults)
 	return config, err
+}
+
+func TestLoadClineSection(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	writeConfig(t, root, "[cline]\narguments = [\"--plan\"]\n")
+	config, err := loadConfig(root, typedDefaults(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(config.Cline.Arguments, []string{"--plan"}) {
+		t.Errorf("cline.arguments = %#v, want --plan", config.Cline.Arguments)
+	}
+}
+
+func TestLoadRejectsUnsafeClineArgument(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	writeConfig(t, root, "[cline]\narguments = [\"line\\nbreak\"]\n")
+	_, err := loadConfig(root, typedDefaults(t))
+	if err == nil || !strings.Contains(err.Error(), "cline.arguments") {
+		t.Fatalf("Load() error = %v, want cline.arguments", err)
+	}
+}
+
+func TestEncodeCommonIncludesCline(t *testing.T) {
+	t.Parallel()
+	defaults := typedDefaults(t)
+	defaults.Cline.Arguments = []string{"--plan"}
+	var encoded bytes.Buffer
+	if err := EncodeCommon(defaults, &encoded); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(encoded.String(), "[cline]") {
+		t.Errorf("EncodeCommon() = %q, want [cline]", encoded.String())
+	}
+	root := t.TempDir()
+	writeLayer(t, root, CommonConfigName, encoded.String())
+	if _, err := loadConfig(root, typedDefaults(t)); err != nil {
+		t.Fatalf("encoded common.toml must load: %v", err)
+	}
+}
+
+func TestEncodeRoundTripsAnExplicitlyEmptyHostPortsSection(t *testing.T) {
+	t.Parallel()
+	encode := func(hostPorts map[string]int) string {
+		t.Helper()
+		config := typedDefaults(t)
+		config.HostPorts = hostPorts
+		var encoded bytes.Buffer
+		if err := Encode(config, &encoded); err != nil {
+			t.Fatal(err)
+		}
+		return encoded.String()
+	}
+	const inherited = "[host_ports]\nllm = 4000\n"
+	cancelled, _, err := loadHostPortLayers(t, inherited, encode(map[string]int{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cancelled.HostPorts == nil || len(cancelled.HostPorts) != 0 {
+		t.Fatalf("HostPorts = %#v, want the encoded empty section to cancel the inherited ports", cancelled.HostPorts)
+	}
+	kept, _, err := loadHostPortLayers(t, inherited, encode(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(kept.HostPorts, map[string]int{"llm": 4000}) {
+		t.Fatalf("HostPorts = %#v, want a config without the section to keep the inherited ports", kept.HostPorts)
+	}
 }

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -26,6 +27,7 @@ const (
 	RoleCodexHome       MountRole = "codex_home"
 	RoleClaudeHome      MountRole = "claude_home"
 	RoleClaudeConfig    MountRole = "claude_config"
+	RoleClineState      MountRole = "cline_state"
 	RolePersonalSkills  MountRole = "personal_skills"
 	RoleHostMCPChannel  MountRole = "host_mcp_channel"
 	RoleAdditional      MountRole = "additional"
@@ -37,10 +39,14 @@ const (
 
 // ProjectConfig is the resolved launcher configuration: defaults overlaid by common.toml and config.toml.
 type ProjectConfig struct {
-	Common CommonConfig `toml:"common"`
-	Codex  CodexConfig  `toml:"codex"`
-	Claude ClaudeConfig `toml:"claude"`
-	Agents AgentsConfig `toml:"agents"`
+	Common CommonConfig  `toml:"common"`
+	Codex  ProductConfig `toml:"codex"`
+	Claude ProductConfig `toml:"claude"`
+	Cline  ProductConfig `toml:"cline"`
+	Agents AgentsConfig  `toml:"agents"`
+	// HostPorts maps a name to a host loopback port. A nil map means no layer had the section, so the built-in
+	// default applies; a non-nil map, empty or not, means a section was present.
+	HostPorts map[string]int `toml:"host_ports"`
 }
 
 // CommonConfig contains settings that affect every public launcher. Its two embedded halves are the single
@@ -55,7 +61,7 @@ type CommonConfig struct {
 type PortableCommonConfig struct {
 	DockerStorage     DockerStorageMode `toml:"docker_storage"`
 	Image             string            `toml:"image"`
-	NoHostMCP         bool              `toml:"no_host_mcp"`
+	NoHostPorts       bool              `toml:"no_host_ports"`
 	UseHostPythonVenv bool              `toml:"use_host_python_venv"`
 	KeepContainer     bool              `toml:"keep_container"`
 }
@@ -118,18 +124,80 @@ type DependencyCacheConfig struct {
 	Source string              `toml:"source"`
 }
 
-// CodexConfig contains command-time defaults for codex-safe.
-type CodexConfig struct {
-	Arguments []string `toml:"arguments"`
-}
-
-// ClaudeConfig contains command-time defaults for claude-safe.
-type ClaudeConfig struct {
+// ProductConfig contains command-time defaults for one product launcher section.
+type ProductConfig struct {
 	Arguments []string `toml:"arguments"`
 }
 
 // AgentsConfig reserves a typed section for future agents-safe defaults.
 type AgentsConfig struct{}
+
+// Product names the launcher whose configured arguments apply.
+type Product string
+
+const (
+	ProductCodex  Product = "codex"
+	ProductClaude Product = "claude"
+	ProductCline  Product = "cline"
+)
+
+// HostPort is one resolved host loopback port and the name that says what it is for.
+type HostPort struct {
+	Name string
+	Port int
+}
+
+// The built-in host port applies when no configuration layer has a [host_ports] section.
+const (
+	BuiltinHostPortName = "ollama"
+	BuiltinHostPort     = 11434
+)
+
+// ResolveHostPorts returns the host ports to forward, sorted by name. builtin reports that no layer had a
+// [host_ports] section and the built-in default was used.
+func ResolveHostPorts(config ProjectConfig) (ports []HostPort, builtin bool) {
+	if config.HostPorts == nil {
+		return []HostPort{{Name: BuiltinHostPortName, Port: BuiltinHostPort}}, true
+	}
+	ports = make([]HostPort, 0, len(config.HostPorts))
+	for _, name := range slices.Sorted(maps.Keys(config.HostPorts)) {
+		ports = append(ports, HostPort{Name: name, Port: config.HostPorts[name]})
+	}
+	return ports, false
+}
+
+// validateHostPorts checks names, ports, and port uniqueness of a [host_ports] section.
+func validateHostPorts(hostPorts map[string]int) error {
+	owners := make(map[int]string, len(hostPorts))
+	for _, name := range slices.Sorted(maps.Keys(hostPorts)) {
+		port := hostPorts[name]
+		if name == "" || strings.IndexFunc(name, nonCanonicalKeyRune) >= 0 {
+			return fmt.Errorf("host_ports name %q must use lowercase letters, digits, and _", name)
+		}
+		if port < 1 || port > 65535 {
+			return fmt.Errorf("host_ports.%s must be a port from 1 to 65535; got %d", name, port)
+		}
+		if other, found := owners[port]; found {
+			return fmt.Errorf("host_ports.%s and host_ports.%s use the same port %d", other, name, port)
+		}
+		owners[port] = name
+	}
+	return nil
+}
+
+// Product returns the launcher section of product. agents-safe has no configured argv.
+func (config ProjectConfig) Product(product Product) ProductConfig {
+	switch product {
+	case ProductCodex:
+		return config.Codex
+	case ProductClaude:
+		return config.Claude
+	case ProductCline:
+		return config.Cline
+	default:
+		return ProductConfig{}
+	}
+}
 
 // MountConfig describes a logical mount. The resolver validates role policy and produces physical binds.
 type MountConfig struct {
@@ -141,16 +209,20 @@ type MountConfig struct {
 }
 
 type configOverlay struct {
-	Common *commonOverlay `toml:"common"`
-	Codex  *codexOverlay  `toml:"codex"`
-	Claude *claudeOverlay `toml:"claude"`
-	Agents *agentsOverlay `toml:"agents"`
+	Common *commonOverlay  `toml:"common"`
+	Codex  *productOverlay `toml:"codex"`
+	Claude *productOverlay `toml:"claude"`
+	Cline  *productOverlay `toml:"cline"`
+	Agents *agentsOverlay  `toml:"agents"`
+	// HostPorts is non-nil when the layer has the section, even an empty one.
+	HostPorts *map[string]int `toml:"host_ports"`
 }
 
 type commonOverlay struct {
 	DockerStorage     *DockerStorageMode       `toml:"docker_storage"`
 	Image             *string                  `toml:"image"`
-	NoHostMCP         *bool                    `toml:"no_host_mcp"`
+	NoHostPorts       *bool                    `toml:"no_host_ports"`
+	NoHostMCP         *bool                    `toml:"no_host_mcp"` // silent alias, folded into NoHostPorts on load
 	UseHostPythonVenv *bool                    `toml:"use_host_python_venv"`
 	KeepContainer     *bool                    `toml:"keep_container"`
 	Mounts            *[]MountConfig           `toml:"mounts"`
@@ -158,11 +230,7 @@ type commonOverlay struct {
 	DependencyCaches  *[]DependencyCacheConfig `toml:"dependency_caches"`
 }
 
-type codexOverlay struct {
-	Arguments *[]string `toml:"arguments"`
-}
-
-type claudeOverlay struct {
+type productOverlay struct {
 	Arguments *[]string `toml:"arguments"`
 }
 
@@ -279,6 +347,13 @@ func decodeLayer(projectRoot string, layer configLayer, config *ProjectConfig) (
 			}
 		}
 	}
+	if common := overlay.Common; common != nil && common.NoHostMCP != nil {
+		if common.NoHostPorts != nil {
+			return nil, fmt.Errorf("project launcher config %q sets both common.no_host_mcp and "+
+				"common.no_host_ports; use common.no_host_ports", path)
+		}
+		common.NoHostPorts = common.NoHostMCP
+	}
 	applyOverlay(config, overlay)
 	if err := Validate(*config); err != nil {
 		return nil, fmt.Errorf("validate project launcher config %q: %w", path, err)
@@ -289,7 +364,15 @@ func decodeLayer(projectRoot string, layer configLayer, config *ProjectConfig) (
 	}
 	values := make(map[string]any)
 	for table, entries := range tables {
+		if table == "host_ports" {
+			// The whole section is one value: layers replace it, never merge it.
+			values[table] = entries
+			continue
+		}
 		for key, value := range entries {
+			if table == "common" && key == "no_host_mcp" {
+				key = "no_host_ports"
+			}
 			values[table+"."+key] = value
 		}
 	}
@@ -302,14 +385,17 @@ func decodeLayer(projectRoot string, layer configLayer, config *ProjectConfig) (
 func nonCanonicalKey(metadata toml.MetaData) (toml.Key, bool) {
 	for _, key := range metadata.Keys() {
 		for _, part := range key {
-			if strings.IndexFunc(part, func(r rune) bool {
-				return (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '_'
-			}) >= 0 {
+			if strings.IndexFunc(part, nonCanonicalKeyRune) >= 0 {
 				return key, true
 			}
 		}
 	}
 	return nil, false
+}
+
+// nonCanonicalKeyRune reports a rune outside the lowercase ASCII letters, digits, and _ that every key uses.
+func nonCanonicalKeyRune(r rune) bool {
+	return (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '_'
 }
 
 // hostCommonKeys returns the TOML keys of HostCommonConfig, so the portable-layer rule follows the struct.
@@ -344,10 +430,13 @@ func Encode(config ProjectConfig, writer io.Writer) error {
 func EncodeCommon(config ProjectConfig, writer io.Writer) error {
 	return encodeValidated(config, struct {
 		Common PortableCommonConfig `toml:"common"`
-		Codex  CodexConfig          `toml:"codex"`
-		Claude ClaudeConfig         `toml:"claude"`
+		Codex  ProductConfig        `toml:"codex"`
+		Claude ProductConfig        `toml:"claude"`
+		Cline  ProductConfig        `toml:"cline"`
 		Agents AgentsConfig         `toml:"agents"`
-	}{config.Common.PortableCommonConfig, config.Codex, config.Claude, config.Agents}, writer)
+	}{
+		config.Common.PortableCommonConfig, config.Codex, config.Claude, config.Cline, config.Agents,
+	}, writer)
 }
 
 // EncodeLocal writes the host-specific lists of config in the config.toml shape produced by init, so a new
@@ -377,15 +466,15 @@ func Validate(config ProjectConfig) error {
 	if config.Common.Image == "" || strings.TrimSpace(config.Common.Image) != config.Common.Image {
 		return errors.New("common.image must be a non-empty trimmed image reference")
 	}
-	for index, arg := range config.Codex.Arguments {
-		if arg == "" || strings.TrimSpace(arg) != arg || strings.ContainsAny(arg, "\x00\n\r") {
-			return fmt.Errorf("codex.arguments[%d] is not a safe argv element", index)
+	for _, product := range []Product{ProductCodex, ProductClaude, ProductCline} {
+		for index, arg := range config.Product(product).Arguments {
+			if arg == "" || strings.TrimSpace(arg) != arg || strings.ContainsAny(arg, "\x00\n\r") {
+				return fmt.Errorf("%s.arguments[%d] is not a safe argv element", product, index)
+			}
 		}
 	}
-	for index, arg := range config.Claude.Arguments {
-		if arg == "" || strings.TrimSpace(arg) != arg || strings.ContainsAny(arg, "\x00\n\r") {
-			return fmt.Errorf("claude.arguments[%d] is not a safe argv element", index)
-		}
+	if err := validateHostPorts(config.HostPorts); err != nil {
+		return err
 	}
 	for index, mount := range config.Common.Mounts {
 		if err := validateMount(index, mount); err != nil {
@@ -419,6 +508,10 @@ func Validate(config ProjectConfig) error {
 }
 
 func applyOverlay(config *ProjectConfig, overlay configOverlay) {
+	if overlay.HostPorts != nil {
+		config.HostPorts = make(map[string]int, len(*overlay.HostPorts))
+		maps.Copy(config.HostPorts, *overlay.HostPorts)
+	}
 	if overlay.Common != nil {
 		if overlay.Common.DockerStorage != nil {
 			config.Common.DockerStorage = *overlay.Common.DockerStorage
@@ -426,8 +519,8 @@ func applyOverlay(config *ProjectConfig, overlay configOverlay) {
 		if overlay.Common.Image != nil {
 			config.Common.Image = *overlay.Common.Image
 		}
-		if overlay.Common.NoHostMCP != nil {
-			config.Common.NoHostMCP = *overlay.Common.NoHostMCP
+		if overlay.Common.NoHostPorts != nil {
+			config.Common.NoHostPorts = *overlay.Common.NoHostPorts
 		}
 		if overlay.Common.UseHostPythonVenv != nil {
 			config.Common.UseHostPythonVenv = *overlay.Common.UseHostPythonVenv
@@ -446,11 +539,17 @@ func applyOverlay(config *ProjectConfig, overlay configOverlay) {
 			config.Common.DependencyCaches = append([]DependencyCacheConfig(nil), (*overlay.Common.DependencyCaches)...)
 		}
 	}
-	if overlay.Codex != nil && overlay.Codex.Arguments != nil {
-		config.Codex.Arguments = append([]string(nil), (*overlay.Codex.Arguments)...)
+	applyProductOverlay(&config.Codex, overlay.Codex)
+	applyProductOverlay(&config.Claude, overlay.Claude)
+	applyProductOverlay(&config.Cline, overlay.Cline)
+}
+
+func applyProductOverlay(config *ProductConfig, overlay *productOverlay) {
+	if overlay == nil {
+		return
 	}
-	if overlay.Claude != nil && overlay.Claude.Arguments != nil {
-		config.Claude.Arguments = append([]string(nil), (*overlay.Claude.Arguments)...)
+	if overlay.Arguments != nil {
+		config.Arguments = append([]string(nil), (*overlay.Arguments)...)
 	}
 }
 
@@ -460,6 +559,10 @@ func cloneConfig(config ProjectConfig) ProjectConfig {
 	config.Common.DependencyCaches = append([]DependencyCacheConfig(nil), config.Common.DependencyCaches...)
 	config.Codex.Arguments = append([]string(nil), config.Codex.Arguments...)
 	config.Claude.Arguments = append([]string(nil), config.Claude.Arguments...)
+	config.Cline.Arguments = append([]string(nil), config.Cline.Arguments...)
+	if config.HostPorts != nil {
+		config.HostPorts = maps.Clone(config.HostPorts)
+	}
 	return config
 }
 
@@ -508,7 +611,7 @@ func validateMount(index int, mount MountConfig) error {
 func supportedRole(role MountRole) bool {
 	switch role {
 	case RoleHostGitConfig, RolePrimaryCheckout, RoleCommonGitDir, RoleWorktree, RoleCodexHome, RoleClaudeHome,
-		RoleClaudeConfig,
+		RoleClaudeConfig, RoleClineState,
 		RolePersonalSkills, RoleHostMCPChannel, RoleAdditional:
 		return true
 	default:

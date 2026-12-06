@@ -16,17 +16,16 @@ type HostEnvironment struct {
 	CodexHome        string
 	ClaudeConfigDir  string
 	ClaudeConfigFile string
+	ClineHome        string
 	PersonalSkills   string
 }
 
 // ResolvedProjectConfig is the complete configuration and physical mount contract for one invocation.
 type ResolvedProjectConfig struct {
-	Config               projectenv.ProjectConfig
-	Defaults             projectenv.ProjectConfig
-	Resolution           launchplan.Resolution
-	Options              launchplan.Options
-	DefaultCodexHomeSet  bool
-	DefaultClaudeHomeSet bool
+	Config     projectenv.ProjectConfig
+	Defaults   projectenv.ProjectConfig
+	Resolution launchplan.Resolution
+	Options    launchplan.Options
 	// Warnings are operator-facing notices about the config layers, such as a config.toml value
 	// shadowing a different common.toml value. They apply to every launch path.
 	Warnings []string
@@ -75,8 +74,8 @@ func ResolveProjectConfig(
 	if overrides.ImageOverride {
 		config.Common.Image = overrides.Image
 	}
-	if overrides.NoHostMCPOverride {
-		config.Common.NoHostMCP = overrides.NoHostMCP
+	if overrides.NoHostPortsOverride {
+		config.Common.NoHostPorts = overrides.NoHostPorts
 	}
 	if overrides.UseHostPythonVenvOverride {
 		config.Common.UseHostPythonVenv = overrides.UseHostPythonVenv
@@ -87,35 +86,25 @@ func ResolveProjectConfig(
 	if overrides.KeepContainerOverride {
 		config.Common.KeepContainer = overrides.KeepContainer
 	}
+	hostPorts, hostPortsBuiltin := projectenv.ResolveHostPorts(config)
 	resolution, err := launchplan.ResolveWithHostHome(project, defaults, config, host.HomeDir)
 	if err != nil {
 		return ResolvedProjectConfig{}, err
 	}
-	_, defaultCodexHomeSet := findRole(defaults.Common.Mounts, projectenv.RoleCodexHome)
-	_, defaultClaudeHomeSet := findRole(defaults.Common.Mounts, projectenv.RoleClaudeHome)
 	return ResolvedProjectConfig{
 		Config:     config,
 		Defaults:   defaults,
 		Resolution: resolution,
 		Options: launchplan.Options{
 			ImageOverride:     overrides.ImageOverride,
-			NoHostMCP:         config.Common.NoHostMCP,
+			NoHostPorts:       config.Common.NoHostPorts,
+			HostPorts:         hostPorts,
+			HostPortsBuiltin:  hostPortsBuiltin,
 			UseHostPythonVenv: config.Common.UseHostPythonVenv,
 			KeepContainer:     config.Common.KeepContainer,
 		},
-		DefaultCodexHomeSet:  defaultCodexHomeSet,
-		DefaultClaudeHomeSet: defaultClaudeHomeSet,
-		Warnings:             warnings,
+		Warnings: warnings,
 	}, nil
-}
-
-func findRole(mounts []projectenv.MountConfig, role projectenv.MountRole) (projectenv.MountConfig, bool) {
-	for _, mount := range mounts {
-		if mount.Role == role {
-			return mount, true
-		}
-	}
-	return projectenv.MountConfig{}, false
 }
 
 // DefaultProjectConfig returns the full typed snapshot generated for one project and host environment.
@@ -131,7 +120,7 @@ func DefaultProjectConfig(
 		return projectenv.ProjectConfig{}, fmt.Errorf("default image is empty")
 	}
 
-	mounts := make([]projectenv.MountConfig, 0, 9)
+	mounts := make([]projectenv.MountConfig, 0, 10)
 	if host.GitConfig != "" {
 		mounts = append(mounts, projectenv.MountConfig{
 			Role:     projectenv.RoleHostGitConfig,
@@ -186,6 +175,14 @@ func DefaultProjectConfig(
 			Comment: "Optional: persist host Claude Code global configuration.",
 		})
 	}
+	if host.ClineHome != "" {
+		mounts = append(mounts, projectenv.MountConfig{
+			Role:    projectenv.RoleClineState,
+			Source:  host.ClineHome,
+			Target:  containerClineHome(host.HomeDir),
+			Comment: "Optional: persist host Cline state.",
+		})
+	}
 	if host.PersonalSkills != "" {
 		mounts = append(mounts, projectenv.MountConfig{
 			Role:     projectenv.RolePersonalSkills,
@@ -207,8 +204,8 @@ func DefaultProjectConfig(
 			PortableCommonConfig: projectenv.PortableCommonConfig{DockerStorage: projectenv.DefaultDockerStorage, Image: image},
 			HostCommonConfig:     projectenv.HostCommonConfig{Mounts: mounts},
 		},
-		Codex:  projectenv.CodexConfig{Arguments: append([]string(nil), codexDefaultSandboxArgs...)},
-		Claude: projectenv.ClaudeConfig{Arguments: append([]string(nil), claudeDefaultPermissionArgs...)},
+		Codex:  projectenv.ProductConfig{Arguments: append([]string(nil), codexDefaultSandboxArgs...)},
+		Claude: projectenv.ProductConfig{Arguments: append([]string(nil), claudeDefaultPermissionArgs...)},
 	}
 	if err := projectenv.Validate(config); err != nil {
 		return projectenv.ProjectConfig{}, fmt.Errorf("validate generated project configuration: %w", err)
@@ -233,6 +230,7 @@ func validateHostEnvironment(host HostEnvironment) error {
 		{"host Codex home", host.CodexHome},
 		{"host Claude config directory", host.ClaudeConfigDir},
 		{"host Claude global config", host.ClaudeConfigFile},
+		{"host Cline state", host.ClineHome},
 		{"personal skills", host.PersonalSkills},
 	} {
 		if value.path == "" {

@@ -27,9 +27,11 @@ func TestInitializeCreatesTypedLocalFilesWithoutTouchingRootIgnore(t *testing.T)
 	if data, err := os.ReadFile(filepath.Join(contextPath, DockerfileSampleName)); err != nil || string(data) != dockerfileSampleContent {
 		t.Fatalf("Dockerfile sample = %q, %v", data, err)
 	}
-	loaded, err := loadConfig(root, ProjectConfig{Common: CommonConfig{
-		PortableCommonConfig: PortableCommonConfig{DockerStorage: DockerStorageShared, Image: "other:image"},
-	}})
+	loaded, err := loadConfig(root, ProjectConfig{
+		Common: CommonConfig{
+			PortableCommonConfig: PortableCommonConfig{DockerStorage: DockerStorageShared, Image: "other:image"},
+		},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -247,8 +249,10 @@ func TestInitializeRejectsSymlinkContext(t *testing.T) {
 func initializationConfig(t *testing.T) ProjectConfig {
 	t.Helper()
 	source := t.TempDir()
-	return ProjectConfig{Common: CommonConfig{
-		PortableCommonConfig: PortableCommonConfig{DockerStorage: DockerStorageBranch, Image: "test:image"},
-		HostCommonConfig:     HostCommonConfig{Mounts: []MountConfig{{Role: RoleAdditional, Source: source, Target: source}}},
-	}}
+	return ProjectConfig{
+		Common: CommonConfig{
+			PortableCommonConfig: PortableCommonConfig{DockerStorage: DockerStorageBranch, Image: "test:image"},
+			HostCommonConfig:     HostCommonConfig{Mounts: []MountConfig{{Role: RoleAdditional, Source: source, Target: source}}},
+		},
+	}
 }

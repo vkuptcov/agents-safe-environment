@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -72,11 +73,7 @@ func NewChannel(lookupEnv func(string) (string, bool), projectKey string, endpoi
 	if err != nil {
 		return Channel{}, err
 	}
-	channel := Channel{
-		Parent:     filepath.Join(runtimeDir, channelRoot, projectKey),
-		Generation: filepath.Join(runtimeDir, channelRoot, projectKey, name),
-		Name:       name,
-	}
+	channel := newChannel(runtimeDir, projectKey, name)
 	if err := channel.validateSocketPaths(endpoints); err != nil {
 		return Channel{}, err
 	}
@@ -84,6 +81,27 @@ func NewChannel(lookupEnv func(string) (string, bool), projectKey string, endpoi
 		return Channel{}, err
 	}
 	return channel, nil
+}
+
+// ChannelAvailable applies the checks NewChannel applies before it creates anything, and creates
+// nothing itself. It lets a launcher fail before any container work when a channel could not be
+// allocated. The socket-path length depends on the generation name, so it checks a placeholder of the
+// length NewChannel allocates.
+func ChannelAvailable(lookupEnv func(string) (string, bool), projectKey string, endpoints int) error {
+	runtimeDir, err := validatedRuntimeDir(lookupEnv)
+	if err != nil {
+		return err
+	}
+	placeholder := "g-" + strings.Repeat("0", hex.EncodedLen(generationBytes))
+	return newChannel(runtimeDir, projectKey, placeholder).validateSocketPaths(endpoints)
+}
+
+func newChannel(runtimeDir, projectKey, name string) Channel {
+	return Channel{
+		Parent:     filepath.Join(runtimeDir, channelRoot, projectKey),
+		Generation: filepath.Join(runtimeDir, channelRoot, projectKey, name),
+		Name:       name,
+	}
 }
 
 // AdoptChannel reconstructs a channel from the generation directory a running session recorded.
@@ -188,7 +206,7 @@ func validatedRuntimeDir(lookupEnv func(string) (string, bool)) (string, error) 
 	if !found || runtimeDir == "" {
 		return "", fmt.Errorf(
 			"%s is not set, so there is no private directory to place the host MCP channel in; "+
-				"set it or relaunch with --no-host-mcp", runtimeDirEnv)
+				"set it or relaunch with --no-host-ports", runtimeDirEnv)
 	}
 	if !filepath.IsAbs(runtimeDir) {
 		return "", fmt.Errorf("%s %q is not absolute", runtimeDirEnv, runtimeDir)
@@ -238,7 +256,7 @@ func (channel Channel) validateSocketPaths(endpoints int) error {
 		if len(path) >= socketPathLimit {
 			return fmt.Errorf(
 				"host MCP socket path %q is %d bytes, over the %d-byte platform limit; "+
-					"use a shorter %s or relaunch with --no-host-mcp",
+					"use a shorter %s or relaunch with --no-host-ports",
 				path, len(path), socketPathLimit, runtimeDirEnv)
 		}
 	}

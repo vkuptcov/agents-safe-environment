@@ -1,13 +1,15 @@
-// Package hostmcp resolves the host MCP endpoints a launch forwards into its session container.
+// Package hostmcp resolves the host endpoints a launch forwards into its session container.
 //
-// It owns reading trusted Codex and Claude host configuration, loopback selection, endpoint
-// identity, listener expansion, and collision rejection. It never rewrites the user's configuration
-// and never grants host-loopback access from repository-controlled configuration.
+// It reads trusted Codex, Claude, and Cline host configuration and accepts host ports from the launcher
+// configuration. It owns loopback selection, endpoint identity, listener expansion, and collision rejection. It
+// never rewrites the user's configuration, and product configuration inside the repository never widens
+// host-loopback access.
 package hostmcp
 
 import (
 	"fmt"
 	"net"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -33,6 +35,15 @@ type Endpoint struct {
 	// Names are the configured server names that selected this endpoint, sorted. Two servers naming
 	// one endpoint produce one Endpoint carrying both names.
 	Names []string
+}
+
+// portNameQualifier prefixes the name of an endpoint that came from the [host_ports] section.
+const portNameQualifier = "host_ports:"
+
+// PortEndpoint is the endpoint for one configured host port. It uses the host name localhost, so the
+// container listens on both loopback addresses and the relay dials the host's localhost.
+func PortEndpoint(name string, port int) Endpoint {
+	return Endpoint{Host: localhostName, Port: port, Names: []string{portNameQualifier + name}}
 }
 
 // Address is the endpoint's canonical host:port form, as the relay dials it.
@@ -109,9 +120,10 @@ func compareEndpoints(first, second Endpoint) int {
 	return first.Port - second.Port
 }
 
-// mergeSets forms one canonical endpoint set from independently parsed product configurations.
-// Identical destinations share one relay endpoint and retain every source-qualified server name.
-func mergeSets(sets ...Set) (Set, error) {
+// Merge forms one canonical endpoint set from independently parsed product configurations or host ports.
+// Identical destinations share one relay endpoint and retain every source-qualified server name;
+// listener collisions are rejected.
+func Merge(sets ...Set) (Set, error) {
 	byAddress := make(map[string]*Endpoint)
 	order := make([]*Endpoint, 0)
 	for _, set := range sets {
@@ -151,28 +163,39 @@ type CollisionError struct {
 
 func (err *CollisionError) Error() string {
 	return fmt.Sprintf(
-		"host MCP servers %s (%s) and %s (%s) both need container listener %s; "+
-			"name both endpoints explicitly or remove one",
+		"host endpoints %s (%s) and %s (%s) both need container listener %s; remove one of them",
 		strings.Join(err.First.Names, ", "), err.First.Address(),
 		strings.Join(err.Second.Names, ", "), err.Second.Address(),
 		err.Address,
 	)
 }
 
-// rejectCollisions fails when one concrete listener address is claimed by two endpoints. Because
-// endpoints are deduplicated by host and port, two distinct endpoints always have different relay
-// destinations, so any shared listener address is a genuine contest.
+// rejectCollisions fails when one concrete listener socket is claimed by two endpoints. Endpoints are
+// deduplicated by configured host and port, so two endpoints that share a socket are either different
+// destinations or two spellings of one address, and one listener cannot serve both.
 func rejectCollisions(endpoints []Endpoint) error {
 	claimed := make(map[string]Endpoint, len(endpoints)*2)
 	for _, endpoint := range endpoints {
 		for _, address := range endpoint.Listen() {
-			if other, found := claimed[address]; found {
-				return &CollisionError{First: other, Second: endpoint, Address: address}
+			socket := listenerSocket(address)
+			if other, found := claimed[socket]; found {
+				return &CollisionError{First: other, Second: endpoint, Address: socket}
 			}
-			claimed[address] = endpoint
+			claimed[socket] = endpoint
 		}
 	}
 	return nil
+}
+
+// listenerSocket names the socket a listener address binds, whatever its spelling. `0:0:0:0:0:0:0:1` and
+// `::1` are one socket, and so are `::ffff:127.0.0.1` and `127.0.0.1`. The configured spelling still
+// identifies the endpoint and is what the relay dials.
+func listenerSocket(address string) string {
+	parsed, err := netip.ParseAddrPort(address)
+	if err != nil {
+		return address
+	}
+	return netip.AddrPortFrom(parsed.Addr().Unmap(), parsed.Port()).String()
 }
 
 // isLoopbackHost reports whether a configured host names the loopback the container must reproduce:

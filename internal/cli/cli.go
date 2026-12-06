@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 
 	"github.com/spf13/pflag"
 
@@ -34,41 +35,40 @@ type Dependencies struct {
 
 // ResolvedConfig is the resolver output shared by command assembly and container launch.
 type ResolvedConfig struct {
-	Plan            launchplan.Plan
-	Image           string
-	Options         launchplan.Options
-	CodexArguments  []string
-	ClaudeArguments []string
-	Degradations    []launchplan.Degradation
+	Plan    launchplan.Plan
+	Image   string
+	Options launchplan.Options
+	// ProjectConfig is the fully layered configuration; Run reads the product section from it.
+	ProjectConfig projectenv.ProjectConfig
+	Degradations  []launchplan.Degradation
 	// Warnings are operator-facing notices surfaced before launch (for example a uv config override that
 	// automatic discovery skipped for safety). They are distinct from role Degradations.
-	Warnings             []string
-	DefaultCodexHomeSet  bool
-	DefaultClaudeHomeSet bool
-	HostHome             string
+	Warnings []string
+	// DefaultRoles are the mount roles present in this host's default configuration.
+	DefaultRoles []projectenv.MountRole
+	HostHome     string
 }
 
 // Config describes one launcher binary's identity and command policy.
 type Config struct {
 	// Name is the program name used in the flag set and diagnostics.
 	Name string
+	// Product selects the project-config section whose arguments this launcher uses.
+	Product projectenv.Product
 	// DefaultImage is the container image used when --image is not given.
 	DefaultImage string
 	// Usage is the full help block printed for --help and before usage errors.
 	Usage string
+	// UpdateUsage is the help block of a product launcher's update subcommand.
+	UpdateUsage string
 	// ValidateInvocation rejects config-independent command errors before project discovery. agents-safe uses it to
 	// reject a missing command; codex-safe accepts an empty invocation for interactive use.
 	ValidateInvocation func(args []string) error
 	// BuildCommand combines a product's configured arguments and post-flag invocation arguments. It runs only after
 	// project resolution because agents-safe must preserve its pre-discovery missing-command usage error.
 	BuildCommand func(configuredArgs, invocationArgs []string) []string
-	// SelectArguments chooses this product's configured argv from the shared resolved project config.
-	// It is nil for agents-safe, whose invocation is already the complete command.
-	SelectArguments func(ResolvedConfig) []string
-	// WarnWhenCodexHomeAbsent selects codex-safe's warning when no default Codex home exists on this host.
-	WarnWhenCodexHomeAbsent bool
-	// WarnWhenClaudeHomeAbsent selects claude-safe's warning when no complete default Claude state exists.
-	WarnWhenClaudeHomeAbsent bool
+	// StateRole is the product's host state role; the launcher warns when the host has no default for it.
+	StateRole projectenv.MountRole
 }
 
 // Run parses args, validates config-independent usage, resolves project config, builds the command, and launches it.
@@ -78,8 +78,8 @@ func Run(ctx context.Context, cfg Config, args []string, stdout, stderr io.Write
 	flags.SetInterspersed(false)
 	projectPath := flags.String("project", ".", "Git project path")
 	image := flags.String("image", cfg.DefaultImage, "container image")
-	noHostMCP := flags.Bool("no-host-mcp", false,
-		"disable host MCP forwarding: no product config read, no forwarders, no relay, no mount")
+	noHostPorts := flags.Bool("no-host-ports", false,
+		"disable host forwarding: no product config read, no ports, no relay, no mount")
 	useHostPythonVenv := flags.Bool("use-host-python-venv", false,
 		"use project-local host Python virtual environments instead of masking them")
 	keepContainer := flags.Bool("keep-container", false,
@@ -118,8 +118,8 @@ func Run(ctx context.Context, cfg Config, args []string, stdout, stderr io.Write
 		DockerStorageOverride:     flags.Changed("docker-storage"),
 		Image:                     *image,
 		ImageOverride:             flags.Changed("image"),
-		NoHostMCP:                 *noHostMCP,
-		NoHostMCPOverride:         flags.Changed("no-host-mcp"),
+		NoHostPorts:               *noHostPorts,
+		NoHostPortsOverride:       flags.Changed("no-host-ports"),
 		UseHostPythonVenv:         *useHostPythonVenv,
 		UseHostPythonVenvOverride: flags.Changed("use-host-python-venv"),
 		KeepContainer:             *keepContainer,
@@ -136,11 +136,7 @@ func Run(ctx context.Context, cfg Config, args []string, stdout, stderr io.Write
 	printDegradationWarnings(cfg, resolved, stderr)
 	command := invocation
 	if cfg.BuildCommand != nil {
-		configured := resolved.CodexArguments
-		if cfg.SelectArguments != nil {
-			configured = cfg.SelectArguments(resolved)
-		}
-		command = cfg.BuildCommand(configured, invocation)
+		command = cfg.BuildCommand(resolved.ProjectConfig.Product(cfg.Product).Arguments, invocation)
 	}
 	if dependencies.NewLauncher == nil {
 		fmt.Fprintf(stderr, "%s: launcher dependency is not configured\n", cfg.Name)
@@ -164,11 +160,8 @@ func Run(ctx context.Context, cfg Config, args []string, stdout, stderr io.Write
 
 func printDegradationWarnings(cfg Config, resolved ResolvedConfig, stderr io.Writer) {
 	degradations := resolved.Degradations
-	if cfg.WarnWhenCodexHomeAbsent && !resolved.DefaultCodexHomeSet {
-		degradations = launchplan.AppendCodexHomeAbsentDegradation(degradations)
-	}
-	if cfg.WarnWhenClaudeHomeAbsent && !resolved.DefaultClaudeHomeSet {
-		degradations = launchplan.AppendClaudeHomeAbsentDegradation(degradations)
+	if cfg.StateRole != "" && !slices.Contains(resolved.DefaultRoles, cfg.StateRole) {
+		degradations = launchplan.AppendAbsentDegradation(degradations, cfg.StateRole)
 	}
 	for _, degradation := range degradations {
 		fmt.Fprintf(stderr, "%s: warning: %s\n", cfg.Name, launchplan.DegradationMessage(degradation.Role))
@@ -188,4 +181,52 @@ func errorExitCode(err error) int {
 		}
 	}
 	return 1
+}
+
+// ProductDependencies are the operations of a product launcher: a launch and the installation update.
+type ProductDependencies struct {
+	Launch Dependencies
+	// Update runs the product's updater in a maintenance container created from image.
+	Update func(ctx context.Context, image string, stdout, stderr io.Writer) error
+}
+
+// RunProduct runs a product launcher. A first argument of update selects the installation update; anything
+// else, including update after --, is a launch.
+func RunProduct(
+	ctx context.Context, cfg Config, args []string, stdout, stderr io.Writer, dependencies ProductDependencies,
+) int {
+	if len(args) > 0 && args[0] == "update" {
+		return runUpdate(ctx, cfg, args[1:], stdout, stderr, dependencies.Update)
+	}
+	return Run(ctx, cfg, args, stdout, stderr, dependencies.Launch)
+}
+
+// runUpdate runs a product's update subcommand. It accepts no arguments besides --help, needs neither Git nor
+// Sysbox, and propagates the maintenance container's exit code.
+func runUpdate(
+	ctx context.Context,
+	cfg Config,
+	args []string,
+	stdout io.Writer,
+	stderr io.Writer,
+	update func(context.Context, string, io.Writer, io.Writer) error,
+) int {
+	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
+		fmt.Fprintln(stdout, cfg.UpdateUsage)
+		return 0
+	}
+	if len(args) != 0 {
+		fmt.Fprintf(stderr, "%s update: arguments are not supported\n", cfg.Name)
+		fmt.Fprintln(stderr, cfg.UpdateUsage)
+		return 2
+	}
+	if update == nil {
+		fmt.Fprintf(stderr, "%s update: updater dependency is not configured\n", cfg.Name)
+		return 1
+	}
+	if err := update(ctx, cfg.DefaultImage, stdout, stderr); err != nil {
+		fmt.Fprintf(stderr, "%s update: %v\n", cfg.Name, err)
+		return errorExitCode(err)
+	}
+	return 0
 }

@@ -95,6 +95,7 @@ COPY --from=crun --chmod=0755 /crun /usr/local/bin/crun
 COPY --from=session-builder --chmod=0755 /out/agents-safe-session /usr/local/bin/agents-safe-session
 COPY --chmod=0755 container/codex-safe-update /usr/local/bin/codex-safe-update
 COPY --chmod=0755 container/claude-safe-update /usr/local/bin/claude-safe-update
+COPY --chmod=0755 container/cline-safe-update /usr/local/bin/cline-safe-update
 
 # Fail the image build immediately if any copied binary is unusable on the target platform, and
 # verify the updater wrapper before the post-build volume installation runs.
@@ -104,20 +105,25 @@ RUN /usr/local/bin/crun --version \
     && /usr/local/bin/agents-safe-session --help \
     && test -x /usr/local/bin/codex-safe-update \
     && test -x /usr/local/bin/claude-safe-update \
+    && test -x /usr/local/bin/cline-safe-update \
     && sh -n /usr/local/bin/codex-safe-update \
-    && bash -n /usr/local/bin/claude-safe-update
+    && bash -n /usr/local/bin/claude-safe-update \
+    && bash -n /usr/local/bin/cline-safe-update
 
-# Both agent products and nested containers use only the daemon socket created inside the outer
+# All agent products and nested containers use only the daemon socket created inside the outer
 # container. This path is not a bind mount of /var/run/docker.sock from the host.
 ENV DOCKER_HOST=unix:///var/run/docker.sock
 
-# Product launchers invoke their volume binaries by absolute path. This PATH also makes both
-# installations available in interactive `agents-safe` shells.
-ENV PATH="/opt/agents-safe/codex/bin:/opt/agents-safe/claude/home/.local/bin:${PATH}"
+# Product launchers invoke their volume binaries by absolute path. This PATH also makes every
+# installation available in interactive `agents-safe` shells.
+ENV PATH="/opt/agents-safe/codex/bin:/opt/agents-safe/claude/home/.local/bin:/opt/agents-safe/cline/bin:${PATH}"
 
 # Claude Code's installation volume is read-only in project sessions. Updates are an explicit
 # host-side maintenance operation, so the in-session background updater must not attempt to write it.
 ENV DISABLE_AUTOUPDATER=1
+
+# The Cline installation volume is read-only for the same reason; cline-safe update is its only writer.
+ENV CLINE_NO_AUTO_UPDATE=1
 
 # Project environments and repository validation build images through the private Docker daemon.
 # Select BuildKit so Docker receives the architecture arguments this Dockerfile's multi-architecture

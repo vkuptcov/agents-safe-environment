@@ -23,11 +23,11 @@ may download Go modules. `make lint-n-fix` rewrites files in place, so review it
 applicable test gate afterward. The compiled linter still invokes the project Go toolchain to load and analyze Go
 packages, so the repository's required Go version must remain available when either lint target runs.
 
-`make install` uses the standard Go installation destination: `GOBIN` when it is set, otherwise the `bin`
-subdirectory of the first `GOPATH` entry. It installs only the host-side `codex-safe`, `claude-safe`, and `agents-safe`
+`make install` uses the standard Go installation destination: `GOBIN` when it is set, otherwise the `bin` subdirectory
+of the first `GOPATH` entry. It installs only the host-side `codex-safe`, `claude-safe`, `cline-safe`, and `agents-safe`
 launchers; the container-side `agents-safe-session` binary remains part of repository-local and image builds.
 
-`make docker-build` requires network access for both post-build official product installations. The image may already
-exist if either installation fails, but the Make target returns non-zero until both shared volumes are usable.
+`make docker-build` requires network access for the three post-build product installations. The image may already
+exist if any installation fails, but the Make target returns non-zero until every shared volume is usable.
 
 Both documentation validators require Docker. Their first builds may require registry and package-index access.

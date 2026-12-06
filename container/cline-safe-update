@@ -1,0 +1,63 @@
+#!/bin/bash
+
+# Installs the self-contained Cline CLI binary into the shared installation volume. Cline ships one
+# compiled binary per platform in an npm package; the wrapper package only pins which version to use.
+# The tarball is verified against the registry's SHA-512 integrity before it replaces anything.
+
+set -euo pipefail
+umask 022
+
+installation_root="/opt/agents-safe/cline"
+registry="https://registry.npmjs.org"
+
+case "$(uname -m)" in
+    x86_64) arch="x64" ;;
+    aarch64 | arm64) arch="arm64" ;;
+    *)
+        echo "cline-safe-update: unsupported architecture $(uname -m)" >&2
+        exit 1
+        ;;
+esac
+package="@cline/cli-linux-$arch"
+
+work="$(mktemp -d)"
+staged=""
+trap 'rm -rf "$work"; [ -z "$staged" ] || rm -f "$staged"' EXIT INT TERM
+export HOME="$work/home"
+mkdir -p "$HOME"
+
+curl -fsSL "$registry/cline/latest" -o "$work/cline.json"
+version="$(jq -er --arg package "$package" '.optionalDependencies[$package]' "$work/cline.json")"
+installed="$installation_root/bin/cline"
+if [ -x "$installed" ] && [ "$("$installed" --version 2>/dev/null)" = "$version" ]; then
+    echo "Cline $version is already installed"
+    exit 0
+fi
+curl -fsSL "$registry/@cline%2Fcli-linux-$arch/$version" -o "$work/platform.json"
+tarball="$(jq -er '.dist.tarball' "$work/platform.json")"
+integrity="$(jq -er '.dist.integrity' "$work/platform.json")"
+case "$integrity" in
+    sha512-*) ;;
+    *)
+        echo "cline-safe-update: $package@$version has no sha512 integrity" >&2
+        exit 1
+        ;;
+esac
+
+curl -fsSL "$tarball" -o "$work/platform.tgz"
+expected="$(printf '%s' "${integrity#sha512-}" | base64 -d | od -An -v -tx1 | tr -d ' \n')"
+actual="$(sha512sum "$work/platform.tgz" | cut -d' ' -f1)"
+if [ "$expected" != "$actual" ]; then
+    echo "cline-safe-update: $package@$version failed integrity verification" >&2
+    exit 1
+fi
+
+tar -xzf "$work/platform.tgz" -C "$work" package/bin/cline
+mkdir -p "$installation_root/bin"
+# The staging name is unique, so two updates running at once never validate or publish each other's file.
+staged="$(mktemp "$installation_root/bin/.cline.new.XXXXXX")"
+install -m 0755 "$work/package/bin/cline" "$staged"
+"$staged" --version >/dev/null
+mv -f "$staged" "$installation_root/bin/cline"
+staged=""
+echo "Installed Cline $version"

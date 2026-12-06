@@ -106,14 +106,17 @@ type smokeArtifacts struct {
 	composeProject string
 }
 
-func newSmokeArtifacts(project projectLayout) smokeArtifacts {
-	probe := func(name string) probeArtifacts {
-		return probeArtifacts{
-			report:  filepath.Join(project.worktree, name+".report"),
-			ready:   filepath.Join(project.worktree, name+".ready"),
-			release: filepath.Join(project.worktree, name+".release"),
-		}
+// newProbeArtifacts names the report, ready, and release files of one probe command under root.
+func newProbeArtifacts(root, name string) probeArtifacts {
+	return probeArtifacts{
+		report:  filepath.Join(root, name+".report"),
+		ready:   filepath.Join(root, name+".ready"),
+		release: filepath.Join(root, name+".release"),
 	}
+}
+
+func newSmokeArtifacts(project projectLayout) smokeArtifacts {
+	probe := func(name string) probeArtifacts { return newProbeArtifacts(project.worktree, name) }
 	return smokeArtifacts{
 		environment:    probe("environment"),
 		nestedDocker:   probe("nested-docker"),
@@ -130,6 +133,7 @@ type launcherHarness struct {
 	t             *testing.T
 	productBinary string
 	claudeBinary  string
+	clineBinary   string
 	agentsBinary  string
 	hostHome      string
 }
@@ -144,10 +148,12 @@ func newLauncherHarness(t *testing.T, hostHome string) *launcherHarness {
 	}
 	product := filepath.Join(workingDirectory, "..", "..", "bin", "codex-safe")
 	claude := filepath.Join(workingDirectory, "..", "..", "bin", "claude-safe")
+	cline := filepath.Join(workingDirectory, "..", "..", "bin", "cline-safe")
 	return &launcherHarness{
 		t:             t,
 		productBinary: product,
 		claudeBinary:  claude,
+		clineBinary:   cline,
 		agentsBinary:  agents,
 		hostHome:      hostHome,
 	}

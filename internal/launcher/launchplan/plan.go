@@ -22,9 +22,16 @@ type Options struct {
 	// ImageOverride records explicit --image intent. Its value is independent of the selected image:
 	// supplying the default reference still deliberately bypasses project-environment discovery.
 	ImageOverride bool
-	// NoHostMCP skips host MCP discovery entirely: no config.toml read, no forwarders, no mount, and
-	// no relay. It selects creation-time state and so cannot narrow a session that already forwards.
-	NoHostMCP bool
+	// NoHostPorts disables every host forward: no product MCP configuration read, no port endpoint, no
+	// forwarders, no mount, and no relay. It selects creation-time state and so cannot narrow a session
+	// that already forwards.
+	NoHostPorts bool
+	// HostPorts are the host loopback ports resolved from configuration; each becomes a relay endpoint. The
+	// zero value forwards no port.
+	HostPorts []projectenv.HostPort
+	// HostPortsBuiltin reports that HostPorts is the built-in default rather than a [host_ports] section. The
+	// launcher then drops the port instead of failing when it cannot be forwarded.
+	HostPortsBuiltin bool
 	// UseHostPythonVenv exposes project-local host Python virtual environments instead of masking them.
 	// It selects creation-time state and must match for active-container reuse.
 	UseHostPythonVenv bool
@@ -35,14 +42,14 @@ type Options struct {
 }
 
 // Overrides records only launcher flags explicitly present in argv. The resolver applies these after loading the
-// project file, preserving a configured false value when --no-host-mcp is omitted.
+// project file, preserving a configured false value when --no-host-ports is omitted.
 type Overrides struct {
 	DockerStorage             string
 	DockerStorageOverride     bool
 	Image                     string
 	ImageOverride             bool
-	NoHostMCP                 bool
-	NoHostMCPOverride         bool
+	NoHostPorts               bool
+	NoHostPortsOverride       bool
 	UseHostPythonVenv         bool
 	UseHostPythonVenvOverride bool
 	KeepContainer             bool
@@ -153,6 +160,7 @@ var degradableRoleOrder = []projectenv.MountRole{
 	projectenv.RoleCodexHome,
 	projectenv.RoleClaudeHome,
 	projectenv.RoleClaudeConfig,
+	projectenv.RoleClineState,
 	projectenv.RolePersonalSkills,
 	projectenv.RoleHostMCPChannel,
 }
@@ -169,6 +177,8 @@ func DegradationMessage(role projectenv.MountRole) string {
 		return "mount role \"claude_home\" is omitted; host Claude Code state is unavailable; using ephemeral state"
 	case projectenv.RoleClaudeConfig:
 		return "mount role \"claude_config\" is omitted; host Claude Code global configuration is unavailable"
+	case projectenv.RoleClineState:
+		return "mount role \"cline_state\" is omitted; host Cline state is unavailable; using ephemeral state"
 	case projectenv.RolePersonalSkills:
 		return "mount role \"personal_skills\" is omitted; personal skills are unavailable"
 	case projectenv.RoleHostMCPChannel:
@@ -178,20 +188,10 @@ func DegradationMessage(role projectenv.MountRole) string {
 	}
 }
 
-// AppendCodexHomeAbsentDegradation inserts a synthetic codex_home degradation into an already-ordered
-// degradation list at its canonical position. codex-safe reports it when the host never had a Codex
-// home, a condition Resolve does not treat as a degradation because no default codex_home was omitted.
-func AppendCodexHomeAbsentDegradation(degradations []Degradation) []Degradation {
-	return appendAbsentDegradation(degradations, projectenv.RoleCodexHome)
-}
-
-// AppendClaudeHomeAbsentDegradation inserts a synthetic claude_home degradation when the host had
-// no complete default Claude state for claude-safe to mount.
-func AppendClaudeHomeAbsentDegradation(degradations []Degradation) []Degradation {
-	return appendAbsentDegradation(degradations, projectenv.RoleClaudeHome)
-}
-
-func appendAbsentDegradation(degradations []Degradation, role projectenv.MountRole) []Degradation {
+// AppendAbsentDegradation inserts a synthetic degradation for role into an already-ordered degradation list at
+// its canonical position. A product launcher reports its own state role this way when the host never had that
+// state, a condition Resolve does not treat as a degradation because no default role was omitted.
+func AppendAbsentDegradation(degradations []Degradation, role projectenv.MountRole) []Degradation {
 	rank := degradableRank(role)
 	result := make([]Degradation, 0, len(degradations)+1)
 	inserted := false
@@ -241,6 +241,7 @@ var managedRolePolicies = map[projectenv.MountRole]rolePolicy{
 	projectenv.RoleCodexHome:       {},
 	projectenv.RoleClaudeHome:      {},
 	projectenv.RoleClaudeConfig:    {},
+	projectenv.RoleClineState:      {},
 	projectenv.RolePersonalSkills:  {},
 	projectenv.RoleHostMCPChannel:  {},
 }

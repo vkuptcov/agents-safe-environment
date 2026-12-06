@@ -51,6 +51,12 @@ func resolveHostEnvironment(inputs HostEnvironmentInputs) (HostEnvironment, erro
 	}
 	environment.ClaudeConfigDir = claudeConfigDir
 	environment.ClaudeConfigFile = claudeConfigFile
+	// Host CLINE_DIR is deliberately not honored; only the default state directory is shared.
+	clineHome, _, err := canonicalOptionalDirectory("Cline state", filepath.Join(environment.HomeDir, ".cline"))
+	if err != nil {
+		return HostEnvironment{}, err
+	}
+	environment.ClineHome = clineHome
 	personalSkills, err := resolveOptionalPersonalSkills(environment.HomeDir)
 	if err != nil {
 		return HostEnvironment{}, err

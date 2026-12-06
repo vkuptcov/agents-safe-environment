@@ -4,7 +4,7 @@ Status: Implemented
 
 Scope:
 
-- the common `codex-safe`, `claude-safe`, and `agents-safe` runtime contract on a Linux host;
+- the common `codex-safe`, `claude-safe`, `cline-safe`, and `agents-safe` runtime contract on a Linux host;
 - discovery and mounting of the active Git project, linked worktrees, host `.gitconfig`, the resolved Codex home,
   and personal Codex skills;
 - the Codex CLI executable, process environment, argument forwarding, and authentication handoff;
@@ -59,8 +59,8 @@ rewriting repository metadata.
 
 ### Chosen Shape
 
-`codex-safe`, `claude-safe`, and `agents-safe` are trusted Go programs running on the host. They validate the
-environment, compute one common bind-mount set, start an ephemeral system container through `sysbox-runc`, and hand
+`codex-safe`, `claude-safe`, `cline-safe`, and `agents-safe` are trusted Go programs running on the host. They validate
+the environment, compute one common bind-mount set, start an ephemeral system container through `sysbox-runc`, and hand
 control to managed foreground processes inside that container.
 
 The launcher resolves the optional Codex state directory from the host's `CODEX_HOME` or operating-system user-home
@@ -800,7 +800,7 @@ It also reduces the impact of root access inside the agent environment through t
 
 The trusted computing base includes:
 
-- the host-side Go `codex-safe`, `claude-safe`, and `agents-safe` programs;
+- the host-side Go `codex-safe`, `claude-safe`, `cline-safe`, and `agents-safe` programs;
 - the container-side Go session manager and its registration protocol;
 - the local Docker Engine and its configuration;
 - Sysbox and the Linux kernel;

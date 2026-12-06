@@ -75,7 +75,10 @@ func (docker *DockerLauncher) buildCreateRequest(
 			{Key: codexHomeLabel, Value: mountRoleLabel(plan, projectenv.RoleCodexHome)},
 			{Key: claudeHomeLabel, Value: mountRoleLabel(plan, projectenv.RoleClaudeHome)},
 			{Key: claudeConfigLabel, Value: mountRoleLabel(plan, projectenv.RoleClaudeConfig)},
+			{Key: clineHomeLabel, Value: mountRoleLabel(plan, projectenv.RoleClineState)},
 			{Key: personalSkillsLabel, Value: mountRoleLabel(plan, projectenv.RolePersonalSkills)},
+			// The merged relay set is recorded so reuse and restart rebuild exactly the relay this container was
+			// created with, whatever the reusing launch resolves.
 			{Key: hostMCPLabel, Value: forwarding.set.Label()},
 			{Key: goBuildCacheLabel, Value: dependencyCacheLabel(plan, projectenv.DependencyCacheGoBuild)},
 			{Key: goModulesCacheLabel, Value: dependencyCacheLabel(plan, projectenv.DependencyCacheGoModules)},
@@ -136,6 +139,11 @@ func (docker *DockerLauncher) buildCreateRequest(
 				Target:   ClaudeInstallationRoot,
 				ReadOnly: true,
 			},
+			{
+				Source:   ClineInstallationVolume,
+				Target:   ClineInstallationRoot,
+				ReadOnly: true,
+			},
 			{Source: plan.DockerStorage.Volume, Target: launchplan.DockerDataRoot},
 		},
 		Tmpfs:         dockerTmpfsMounts(plan.TmpfsMounts),
@@ -190,6 +198,7 @@ func (docker *DockerLauncher) buildExecRequest(
 			})
 		}
 	}
+	environment = append(environment, clineSessionEnvironment(docker.HostHome, ProjectKey(docker.HostUID, plan.ProjectRoot))...)
 	for _, cache := range plan.DependencyCaches {
 		key, err := cache.EnvironmentKey()
 		if err != nil {

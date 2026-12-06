@@ -4,7 +4,9 @@ Status: Implemented
 
 Scope:
 
-- discovery of Codex and Claude Code MCP servers that run on the host and listen on a loopback address;
+- discovery of Codex, Claude Code, and Cline MCP servers that run on the host and listen on a loopback address;
+- the relay transport for the `[host_ports]` entries, whose policy is owned by
+  [Host Port Forwarding](host-port-forwarding.md);
 - the container-local listeners that reproduce those host addresses and ports inside the session container;
 - the per-session host relay that reaches host loopback services, and its lifetime and single-instance rules;
 - the Unix-socket channel between the two, its mount, and the access control it relies on;
@@ -62,7 +64,8 @@ After:
 ```text
 cd /home/alex/sources/app-feature
 codex-safe
-Forwarding host MCP endpoints: idea -> 127.0.0.1:64342
+Forwarding host endpoints: codex:idea -> 127.0.0.1:64342
+Forwarding host endpoints: host_ports:ollama -> localhost:11434
 
 openaiDeveloperDocs  works, unchanged.
 idea                 works: the container's 127.0.0.1:64342 reaches the IDE on the host.
@@ -78,8 +81,8 @@ an unintended hole — but it is a real product limit, not a footnote. Closing i
 
 ### Chosen Shape
 
-The launcher forms one canonical union from the trusted Codex and Claude sources, keeps remote entries whose `url`
-names a loopback host, and turns that set into a channel with two forwarders and no host TCP port:
+The launcher forms one canonical union from the trusted Codex, Claude, and Cline sources, keeps remote entries whose
+`url` names a loopback host, and turns that set into a channel with two forwarders and no host TCP port:
 
 ```mermaid
 flowchart LR
@@ -140,7 +143,7 @@ had something exact to falsify; the verdict and its tested environment are in [O
 - MCP keeps working after the launcher that created the session exits while another command still runs.
 - `codex-safe`, `claude-safe`, and `agents-safe` resolve the same endpoint union for one shared session.
 - The forwarded endpoint set is printed before launch, so a boundary widening is never silent.
-- `--no-host-mcp` disables discovery, both forwarders, the relay, and the mount.
+- `--no-host-ports` disables discovery, the `[host_ports]` entries, both forwarders, the relay, and the mount.
 - A container is reused only when its forwarded endpoint set matches the current resolution.
 - A configured set that cannot be represented by distinct container listeners fails preflight with a named collision.
 - A stopped session's relay never disturbs the channel of the session that replaces it.
@@ -167,8 +170,10 @@ authority.
 
 ### 1. Endpoint Discovery
 
-The launcher resolves the forwarded endpoint set from the Codex and Claude host state already selected for the common
-launch plan. Discovery runs during preflight, before a container is created or reused.
+The launcher resolves the forwarded endpoint set from the Codex, Claude, and Cline host state already selected for the
+common launch plan. The `[host_ports]` entries join the same set after discovery; see
+[Host Port Forwarding](host-port-forwarding.md). `--no-host-ports` skips discovery and the entries. Discovery runs
+during preflight, before a container is created or reused.
 
 Discovery rules:
 
@@ -188,9 +193,11 @@ Discovery rules:
 - Listener expansion: each endpoint expands to the concrete container addresses its host requires. A loopback IP
   literal expands to itself, whichever address in `127.0.0.0/8` or `::1` it names. Only the name `localhost` expands
   to both `127.0.0.1` and `::1`.
-- Collision rejection: if one concrete listener address is claimed by two endpoints with different relay
-  destinations, discovery fails preflight and names both servers, both configured endpoints, and the contested
-  address.
+- Collision rejection: if one concrete listener address is claimed by two endpoints, discovery fails preflight and
+  names both servers, both configured endpoints, and the contested address. Listener addresses are compared as
+  sockets, not as text: `0:0:0:0:0:0:0:1` and `::1` contest one listener, and so do `::ffff:127.0.0.1` and
+  `127.0.0.1`. Two spellings of one address stay two endpoints, so they collide on the same port; write them the
+  same way to share one endpoint.
 
 `localhost`, `127.0.0.1`, and `::1` are three distinct endpoints, never folded together. They can resolve to different
 services on the host, and rewriting `localhost` to `127.0.0.1` would make an IPv6-only server unreachable. The
@@ -231,7 +238,8 @@ Failure behavior is fail-closed, matching the launcher's existing preflight styl
   mount, or relay exists.
 
 An empty endpoint set is the zero-cost path: no environment variable, no mount, no relay, no listener, and no banner
-line. A user with no local MCP servers sees the launcher behave exactly as it does today.
+line. A user who removed the built-in host port and has no local MCP servers sees the launcher behave exactly as
+before.
 
 Discovery reads only the product sources named above. It does not resolve Codex profiles/project/CLI overrides or
 Claude repository `.mcp.json`, plugins, and managed settings. This is a fail-closed gap: an endpoint discovery misses
@@ -618,10 +626,12 @@ sequenceDiagram
 
 Reuse uses the labels differently, and the distinction matters:
 
-- `agents-safe.launch-config` is compared. Its canonical input includes `no_host_mcp` and the sorted `host:port`
+- `agents-safe.launch-config` is compared. Its canonical input includes `no_host_ports` and the sorted `host:port`
   endpoint list defined by [Project Launcher Configuration](project-launcher-configuration.md#4-parameter-classes-and-active-containers).
-- `agents-safe.host-mcp` carries the same sorted endpoint list, or the literal `absent`, for operator diagnostics. It
-  is not an independent reuse predicate.
+- `agents-safe.host-mcp` carries the full sorted relay list (MCP endpoints plus the `[host_ports]` entries), or the
+  literal `absent`. It is not an independent reuse predicate. A matching reuse rebuilds a dead or removed sidecar
+  from the launch's own set, which equals this record. A forced restart of a stopped session with a fingerprint
+  mismatch rebuilds it from this record. A forced join of a running session with a mismatch leaves the relay alone.
 - `agents-safe.host-mcp-channel` is read, never compared. It carries the absolute generation directory of the running
   container. A reusing launcher has already created its own candidate directory, which necessarily differs; it adopts
   the label's directory and removes its candidate.
@@ -648,22 +658,24 @@ Requiring a flag for every launch would reintroduce the problem it solves.
 
 One option controls it:
 
-- `--no-host-mcp`: skip discovery entirely. No product config read, no forwarders, no mount, no relay, and the
-  diagnostic host-MCP label records `absent`.
+- `--no-host-ports`: skip discovery and the `[host_ports]` entries entirely. No product config read, no forwarders,
+  no mount, no relay, and the diagnostic host-MCP label records `absent`. `common.no_host_ports` sets it in
+  configuration; `common.no_host_mcp` is a silent alias. The flag `--no-host-mcp` no longer exists.
 
 The flag selects creation-time state, so it cannot narrow a session that is already forwarding: the mount exists and
-`docker exec` cannot remove it. A `--no-host-mcp` command against a live forwarding session therefore changes the
+`docker exec` cannot remove it. A `--no-host-ports` command against a live forwarding session therefore changes the
 creation-time fingerprint and is rejected by [Launch Sequence and Reuse](#5-launch-sequence-and-reuse).
 
 Because it widens the security boundary, a non-empty set is always printed before the command starts, in the same
 place the launcher prints an image override:
 
 ```text
-Forwarding host MCP endpoints: idea -> 127.0.0.1:64342
+Forwarding host endpoints: codex:idea -> 127.0.0.1:64342
 ```
 
-Each line names the configured server and its endpoint. Two servers sharing an endpoint are listed on one line. An
-empty set prints nothing, so a user with no local MCP servers sees no new output.
+Each line names the configured server or host port and its endpoint. Two names sharing an endpoint are listed on one
+line. An empty set prints nothing. A user with no local MCP servers still sees the built-in `ollama` host port
+unless `[host_ports]` or `--no-host-ports` removes it.
 
 ### 7. Runtime and Failure Behavior
 
@@ -758,6 +770,9 @@ These are the rules that must not regress. Mechanics are in the contract section
   never receives a Docker socket.
 - A non-empty endpoint set is printed before the command starts.
 - Both forwarders move bytes and never interpret, log, or rewrite MCP payloads.
+- Product configuration inside the repository (`.mcp.json`, plugins, `.clinerules`) never widens host loopback
+  access. The launcher's own `[host_ports]` section is the developer's configuration and is not covered by this rule;
+  see [Host Port Forwarding](host-port-forwarding.md#boundaries-and-non-goals).
 
 ## Boundaries and Non-Goals
 
@@ -785,7 +800,8 @@ The design intentionally does not promise:
   own nested containers;
 - making a stdio MCP server's host executable available inside the container;
 - forwarding a Unix-socket MCP server;
-- reach from the container to arbitrary host ports that no MCP server configuration names;
+- reach from the container to arbitrary host ports that neither an MCP server configuration nor the launcher's
+  `[host_ports]` section names;
 - serving two endpoints that need the same container listener address;
 - picking up a trusted product-config change during a live session;
 - Docker Desktop, macOS, or Windows, which resolve host loopback differently.
@@ -851,7 +867,7 @@ own lifecycle. The per-session sidecar gets all of that from the session it is l
 - Allow `localhost` and an explicit literal on *different* ports, which do not contend.
 - Treat absent individual product configs and an all-absent source set as empty.
 - Fail on unreadable/malformed TOML or JSON, an unparsable URL, and an invalid loopback port.
-- Prove `--no-host-mcp` performs no product-config read and yields an empty set.
+- Prove `--no-host-ports` performs no product-config read and yields an empty set.
 - Prove a server defined only in a profile, project config, or `-c` override is not discovered and not forwarded.
 
 ### Launcher contract tests
@@ -884,7 +900,7 @@ own lifecycle. The per-session sidecar gets all of that from the session it is l
 - Prove a running container under the sidecar name is adopted without further validation.
 - Prove a non-running sidecar is allowed bounded removal before create is retried once.
 - Prove one launcher cannot delete another launcher's candidate merely because no session label references it yet.
-- Prove `--no-host-mcp` against a live forwarding session produces a creation-time fingerprint mismatch.
+- Prove `--no-host-ports` against a live forwarding session produces a creation-time fingerprint mismatch.
 
 ### Relay sidecar unit tests
 
@@ -929,8 +945,8 @@ own lifecycle. The per-session sidecar gets all of that from the session it is l
 - Start a sentinel HTTP server on host loopback, configure it as an MCP `url`, and read it from inside the container at
   the same address and port.
 - Prove Sysbox maps the socket owner so the container user can connect, and prove the socket is `0600` on the host.
-- Prove the same sentinel is unreachable from the container when `--no-host-mcp` is used.
-- Prove a host port that no MCP configuration names stays unreachable from the container.
+- Prove the same sentinel is unreachable from the container when `--no-host-ports` is used.
+- Prove a host port that neither MCP configuration nor `[host_ports]` names stays unreachable from the container.
 - Prove an unrelated outer session's container, which lacks the mount, cannot reach the channel.
 - Kill the launcher while a command keeps running, and prove the command still reaches the host MCP server.
 - Prove `agents-safe bash` and both product launchers use the same forwarding contract.
@@ -975,7 +991,7 @@ Implemented ownership:
 - `internal/launcher/hostmcp/`: Codex TOML and Claude JSON discovery, loopback selection, endpoint identity, listener
   expansion and collision rejection, the generation directory, and the sidecar's create request/readiness probe.
 - `internal/launcher/`: create-time environment, the socket mount, both host-MCP labels, channel adoption on reuse,
-  recovery against the running session's image ID, the banner, and `--no-host-mcp`.
+  recovery against the running session's image ID, the banner, and `--no-host-ports`.
 - `internal/launcher/dockercli/`: image pull and immutable image-ID resolution, the inspected container image ID
   needed by recovery, and the create-request surface the sidecar needs — an ordered container command, container
   user, network mode, root-filesystem and capability options, and an optional runtime. The execution plan owns that

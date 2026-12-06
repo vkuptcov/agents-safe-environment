@@ -131,10 +131,10 @@ func testCommandDependencies(launcher cli.Launcher) commandDependencies {
 			overrides launchplan.Overrides,
 		) (cli.ResolvedConfig, error) {
 			return cli.ResolvedConfig{
-				Plan:           launchplan.Plan{ProjectRoot: "/project", WorkingDir: "/project"},
-				Image:          "configured:image",
-				Options:        launchplan.Options{ImageOverride: overrides.ImageOverride, NoHostMCP: overrides.NoHostMCP},
-				CodexArguments: []string{"unused"},
+				Plan:          launchplan.Plan{ProjectRoot: "/project", WorkingDir: "/project"},
+				Image:         "configured:image",
+				Options:       launchplan.Options{ImageOverride: overrides.ImageOverride, NoHostPorts: overrides.NoHostPorts},
+				ProjectConfig: projectenv.ProjectConfig{Codex: projectenv.ProductConfig{Arguments: []string{"unused"}}},
 			}, nil
 		},
 		initialize: func(_ context.Context, project gitproject.Project, _ launchcli.HostCacheSelection) (initializationResult, error) {

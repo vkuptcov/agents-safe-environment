@@ -182,7 +182,7 @@ project-session support.
 ## Implementation Map
 
 - `cmd/codex-safe/`: recognizes `codex-safe update` before the normal launcher path.
-- `internal/launcher/codex_update.go`: builds the isolated attached maintenance request.
+- `internal/launcher/installation_update.go`: builds the isolated attached maintenance request.
 - `internal/launcher/docker_requests.go`: adds the read-only session volume.
 - `internal/launcher/dockercli/`: encodes named-volume mounts, entrypoint override, and attached `docker run`.
 - `container/codex-safe-update`: runs the official standalone installer.

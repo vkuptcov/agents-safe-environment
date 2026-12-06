@@ -23,14 +23,14 @@ func TestCreationFingerprintCoversOnlyCreationTimeFields(t *testing.T) {
 		plan              launchplan.Plan
 		image             string
 		imageOverride     bool
-		noHostMCP         bool
+		noHostPorts       bool
 		useHostPythonVenv bool
 		endpoints         hostmcp.Set
 	}{
 		{name: "image reference", plan: plan, image: "image:two", endpoints: endpoints},
 		{name: "image override", plan: plan, image: "image:one", imageOverride: true, endpoints: endpoints},
 		{name: "mount", plan: changedMountPlan(plan), image: "image:one", endpoints: endpoints},
-		{name: "host MCP policy", plan: plan, image: "image:one", noHostMCP: true, endpoints: endpoints},
+		{name: "host MCP policy", plan: plan, image: "image:one", noHostPorts: true, endpoints: endpoints},
 		{name: "host virtual environment policy", plan: plan, image: "image:one", useHostPythonVenv: true, endpoints: endpoints},
 		{name: "endpoint", plan: plan, image: "image:one", endpoints: hostmcp.Set{Endpoints: []hostmcp.Endpoint{{Host: "localhost", Port: 8081}}}},
 		{name: "dependency cache", plan: planWithCache(plan), image: "image:one", endpoints: endpoints},
@@ -40,7 +40,7 @@ func TestCreationFingerprintCoversOnlyCreationTimeFields(t *testing.T) {
 	for _, mutation := range mutations {
 		t.Run(mutation.name, func(t *testing.T) {
 			if got := mustCreationFingerprint(
-				t, mutation.plan, mutation.image, mutation.imageOverride, mutation.noHostMCP, mutation.useHostPythonVenv, mutation.endpoints,
+				t, mutation.plan, mutation.image, mutation.imageOverride, mutation.noHostPorts, mutation.useHostPythonVenv, mutation.endpoints,
 			); got == base {
 				t.Fatalf("fingerprint = %q, want change from %q", got, base)
 			}
@@ -66,10 +66,10 @@ func TestCreationFingerprintCoversOnlyCreationTimeFields(t *testing.T) {
 	}
 }
 
-func TestCreationFingerprintIncludesSchemaVersionEight(t *testing.T) {
+func TestCreationFingerprintIncludesSchemaVersionNine(t *testing.T) {
 	plan := testPlan()
 	got := mustCreationFingerprint(t, plan, "image", false, false, false, hostmcp.Set{})
-	if launchConfigSchemaVersion != 8 || got == "" {
+	if launchConfigSchemaVersion != 9 || got == "" {
 		t.Fatalf("schema/fingerprint = %d/%q", launchConfigSchemaVersion, got)
 	}
 }
@@ -157,20 +157,20 @@ func TestCreationFingerprintIgnoresWorktreeRegistryHostState(t *testing.T) {
 	assertFingerprint("host-pruned")
 }
 
-func TestCreationFingerprintKeepsVersionEightBaselines(t *testing.T) {
+func TestCreationFingerprintKeepsVersionNineBaselines(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		name string
 		plan launchplan.Plan
 		want string
 	}{
-		{name: "empty", plan: testPlan(), want: "e154350830d6789494fb77de0c217d9f4322b2ee87a9dbccbbee56452b556fe5"},
-		{name: "go only", plan: planWithCache(testPlan()), want: "1c02819c43aab60af9aa8b06958e35463944b05d7606c3a4d2e178f9367c49cc"},
+		{name: "empty", plan: testPlan(), want: "a909cc4d3f27c79b4adf8f7f5040ab344dddf0911ae40307c3c76a5550d857ff"},
+		{name: "go only", plan: planWithCache(testPlan()), want: "4628cb20ebeab073b1588364416b04d259501e62b81da1d0a166b9ea49ec5fbd"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			if got := mustCreationFingerprint(t, test.plan, "image", false, false, false, hostmcp.Set{}); got != test.want {
-				t.Fatalf("fingerprint = %q, want version-8 baseline %q", got, test.want)
+				t.Fatalf("fingerprint = %q, want version-9 baseline %q", got, test.want)
 			}
 		})
 	}
@@ -261,12 +261,12 @@ func mustCreationFingerprint(
 	plan launchplan.Plan,
 	image string,
 	imageOverride bool,
-	noHostMCP bool,
+	noHostPorts bool,
 	useHostPythonVenv bool,
 	endpoints hostmcp.Set,
 ) string {
 	t.Helper()
-	fingerprint, err := creationFingerprint(plan, image, imageOverride, noHostMCP, useHostPythonVenv, endpoints)
+	fingerprint, err := creationFingerprint(plan, image, imageOverride, noHostPorts, useHostPythonVenv, endpoints)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -10,6 +10,7 @@ import (
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher/dockercli"
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher/hostmcp"
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher/launchplan"
+	"github.com/vkuptcov/agents-safe-environment/internal/launcher/projectenv"
 )
 
 func TestReuseHostMCPSkipsReconciliationForForcedFingerprintMismatch(t *testing.T) {
@@ -224,22 +225,22 @@ func TestBuildCreateRequestAddsHostMCPForANonEmptySet(t *testing.T) {
 	}
 }
 
-// planHostMCP with --no-host-mcp must not read config.toml at all: a malformed one that would fail
+// planHostMCP with --no-host-ports must not read config.toml at all: a malformed one that would fail
 // discovery is proof the read never happened.
 func TestPlanHostMCPWithNoHostMCPPerformsNoConfigRead(t *testing.T) {
 	t.Parallel()
 	codexHome := writeCodexHome(t, "this is not valid TOML [[[")
 	attempt := &launchAttempt{
-		docker:     hostLauncher(1000, 1000, "/home/developer", ""),
-		plan:       testPlanWithHostMCP(codexHome),
-		projectKey: "key",
-		noHostMCP:  true,
+		docker:      hostLauncher(1000, 1000, "/home/developer", ""),
+		plan:        testPlanWithHostMCP(codexHome),
+		projectKey:  "key",
+		noHostPorts: true,
 	}
 	if err := attempt.planHostMCP(); err != nil {
-		t.Fatalf("--no-host-mcp must skip discovery entirely, but got %v", err)
+		t.Fatalf("--no-host-ports must skip discovery entirely, but got %v", err)
 	}
 	if !attempt.hostMCP.set.Empty() {
-		t.Fatal("--no-host-mcp must resolve an empty set")
+		t.Fatal("--no-host-ports must resolve an empty set")
 	}
 }
 
@@ -295,4 +296,112 @@ func writeCodexHome(t *testing.T, config string) string {
 		t.Fatalf("write config: %v", err)
 	}
 	return dir
+}
+
+func TestClineMCPSourceThroughAbsorbedBind(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	settings := filepath.Join(home, ".cline", "data", "settings")
+	if err := os.MkdirAll(settings, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(settings, "cline_mcp_settings.json"),
+		[]byte(`{"mcpServers":{"idea":{"url":"http://127.0.0.1:64342/stream"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// The cline_state role was absorbed into an explicit bind of the whole home directory.
+	plan := testPlanWithHostMCP(writeCodexHome(t, ""))
+	homeBind := launchplan.BindMount{Source: home, Target: "/home/developer"}
+	plan.Mounts = append(plan.Mounts, homeBind)
+	plan.Provenance = append(plan.Provenance, launchplan.MountProvenance{
+		Mount: homeBind, Roles: []projectenv.MountRole{projectenv.RoleAdditional, projectenv.RoleClineState},
+	})
+	attempt := &launchAttempt{docker: hostLauncher(1000, 1000, "/home/developer", ""), plan: plan, projectKey: "key"}
+	if err := attempt.planHostMCP(); err != nil {
+		t.Fatal(err)
+	}
+	if got := attempt.hostMCP.set.Label(); got != "127.0.0.1:64342" {
+		t.Fatalf("MCP set = %q, want the Cline endpoint read through the absorbed bind", got)
+	}
+}
+
+func TestHostMCPSourcesTranslatesRolesThroughCarryingBind(t *testing.T) {
+	t.Parallel()
+	const hostHome = "/home/dev"
+	ancestor := launchplan.BindMount{Source: "/data/agents", Target: "/data/agents"}
+	tests := []struct {
+		name       string
+		provenance []launchplan.MountProvenance
+		check      func(hostmcp.Sources) (got, want string)
+	}{
+		{
+			name: "codex_home direct",
+			provenance: []launchplan.MountProvenance{{
+				Mount: launchplan.BindMount{Source: "/data/agents/codex", Target: "/home/dev/.codex"},
+				Roles: []projectenv.MountRole{projectenv.RoleCodexHome},
+			}},
+			check: func(s hostmcp.Sources) (string, string) { return s.CodexHome, "/data/agents/codex" },
+		},
+		{
+			name: "codex_home absorbed by ancestor",
+			provenance: []launchplan.MountProvenance{{
+				Mount: launchplan.BindMount{Source: "/data/agents", Target: "/home/dev"},
+				Roles: []projectenv.MountRole{projectenv.RoleCodexHome},
+			}},
+			check: func(s hostmcp.Sources) (string, string) { return s.CodexHome, "/data/agents/.codex" },
+		},
+		{
+			name: "claude_config direct",
+			provenance: []launchplan.MountProvenance{{
+				Mount: launchplan.BindMount{Source: "/data/claude.json", Target: "/home/dev/.claude.json"},
+				Roles: []projectenv.MountRole{projectenv.RoleClaudeConfig},
+			}},
+			check: func(s hostmcp.Sources) (string, string) { return s.ClaudeConfigFile, "/data/claude.json" },
+		},
+		{
+			name: "claude_config absorbed by ancestor",
+			provenance: []launchplan.MountProvenance{{
+				Mount: ancestor,
+				Roles: []projectenv.MountRole{projectenv.RoleClaudeConfig},
+			}},
+			check: func(s hostmcp.Sources) (string, string) { return s.ClaudeConfigFile, "" },
+		},
+		{
+			name: "claude_config absorbed by home bind",
+			provenance: []launchplan.MountProvenance{{
+				Mount: launchplan.BindMount{Source: "/data/agents", Target: "/home/dev"},
+				Roles: []projectenv.MountRole{projectenv.RoleClaudeConfig},
+			}},
+			check: func(s hostmcp.Sources) (string, string) { return s.ClaudeConfigFile, "/data/agents/.claude.json" },
+		},
+		{
+			name: "claude_home direct",
+			provenance: []launchplan.MountProvenance{{
+				Mount: launchplan.BindMount{Source: "/data/claude", Target: "/home/dev/.claude"},
+				Roles: []projectenv.MountRole{projectenv.RoleClaudeHome},
+			}},
+			check: func(s hostmcp.Sources) (string, string) { return s.ClaudeConfigFile, "/data/claude/.claude.json" },
+		},
+		{
+			name: "claude_home absorbed by ancestor",
+			provenance: []launchplan.MountProvenance{{
+				Mount: launchplan.BindMount{Source: "/data/agents", Target: "/home/dev"},
+				Roles: []projectenv.MountRole{projectenv.RoleClaudeHome},
+			}},
+			check: func(s hostmcp.Sources) (string, string) {
+				return s.ClaudeConfigFile, "/data/agents/.claude/.claude.json"
+			},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			docker := testDocker(&fakeCommandRunner{})
+			docker.HostHome = hostHome
+			attempt := &launchAttempt{docker: docker, plan: launchplan.Plan{Provenance: test.provenance}}
+			if got, want := test.check(attempt.hostMCPSources()); got != want {
+				t.Fatalf("source = %q, want %q", got, want)
+			}
+		})
+	}
 }

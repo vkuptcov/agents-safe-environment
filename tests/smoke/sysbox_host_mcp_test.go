@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/docker/docker/api/types/filters"
 	"github.com/stretchr/testify/require"
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher"
+	"github.com/vkuptcov/agents-safe-environment/internal/launcher/projectenv"
 )
 
 // hostMCPSentinel is a host loopback server standing in for a Codex MCP server. It binds 127.0.0.1
@@ -27,8 +29,19 @@ type hostMCPSentinel struct {
 
 func newHostMCPSentinel(t *testing.T) *hostMCPSentinel {
 	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	sentinel, err := listenHostMCPSentinel(t, "127.0.0.1:0")
 	require.NoError(t, err, "the host MCP sentinel must bind loopback")
+	return sentinel
+}
+
+// listenHostMCPSentinel binds the sentinel at address and reports a bind failure to the caller, so a test that
+// needs one fixed port can skip when the host already uses it.
+func listenHostMCPSentinel(t *testing.T, address string) (*hostMCPSentinel, error) {
+	t.Helper()
+	listener, err := net.Listen("tcp", address)
+	if err != nil {
+		return nil, err
+	}
 	sentinel := &hostMCPSentinel{
 		listener: listener,
 		response: fmt.Sprintf("mcp-%d", time.Now().UnixNano()%1_000_000),
@@ -50,7 +63,7 @@ func newHostMCPSentinel(t *testing.T) *hostMCPSentinel {
 			}()
 		}
 	}()
-	return sentinel
+	return sentinel, nil
 }
 
 func (sentinel *hostMCPSentinel) port() string {
@@ -70,7 +83,7 @@ func writeCodexConfig(t *testing.T, codexHome, port string) {
 // bash's own /dev/tcp so no extra package is required, and record the sentinel's reply.
 //
 // The connection runs in a subshell. A failed /dev/tcp redirect is a fatal error for the shell that
-// runs it, so isolating it in `( ... )` keeps a refused connection -- the expected --no-host-mcp
+// runs it, so isolating it in `( ... )` keeps a refused connection -- the expected --no-host-ports
 // outcome -- from killing the whole script before it records the result and waits for release.
 func probeMCP(port string) string {
 	return fmt.Sprintf(`reply=$( (exec 3<>/dev/tcp/127.0.0.1/%[1]s && printf 'ping\n' >&3 && IFS= read -r line <&3 && printf '%%s' "$line") 2>/dev/null )
@@ -83,7 +96,32 @@ fi
 while [[ ! -e "$3" ]]; do sleep 1; done`, port)
 }
 
-// startAgentsRaw runs agents-safe with arbitrary leading arguments, so a test can place --no-host-mcp
+// probeLoopbackNames is the container command for a forwarded host port: it connects to the port through each
+// loopback name a client may use and records one `<name>=<reply|unreachable>` line per name, so both
+// 127.0.0.1 and localhost are proven. bash's /dev/tcp tries every address `localhost` resolves to.
+func probeLoopbackNames(port string, names ...string) string {
+	return fmt.Sprintf(`: > "$1"
+for name in %[2]s; do
+  reply=$( (exec 3<>/dev/tcp/$name/%[1]s && printf 'ping\n' >&3 && IFS= read -r line <&3 && printf '%%s' "$line") 2>/dev/null )
+  printf '%%s=%%s\n' "$name" "${reply:-unreachable}" >> "$1"
+done
+: > "$2"
+while [[ ! -e "$3" ]]; do sleep 1; done`, port, strings.Join(names, " "))
+}
+
+// writeHostPortsConfig writes the tracked common.toml of a checkout with one [host_ports] section holding the
+// given `name = port` entries. No entry writes an explicit empty section, which forwards nothing and cancels
+// the built-in port.
+func writeHostPortsConfig(t *testing.T, root string, entries ...string) {
+	t.Helper()
+	content := "[host_ports]\n"
+	for _, entry := range entries {
+		content += entry + "\n"
+	}
+	writeFile(t, filepath.Join(root, projectenv.Directory, projectenv.CommonConfigName), content)
+}
+
+// startAgentsRaw runs agents-safe with arbitrary leading arguments, so a test can place --no-host-ports
 // before the project separator.
 func (launcher *launcherHarness) startAgentsRaw(arguments ...string) *launcherProcess {
 	launcher.t.Helper()
@@ -112,16 +150,14 @@ func TestSysboxHostMCPForwardsLoopbackServer(t *testing.T) {
 	writeCodexConfig(t, fixture.project.codexHome, sentinel.port())
 	t.Cleanup(func() { fixture.removeHostMCPSidecars() })
 
-	report := filepath.Join(fixture.project.worktree, "host-mcp.report")
-	ready := filepath.Join(fixture.project.worktree, "host-mcp.ready")
-	release := filepath.Join(fixture.project.worktree, "host-mcp.release")
+	probe := newProbeArtifacts(fixture.project.worktree, "host-mcp")
 	command := fixture.launcher.startAgents(
 		fixture.project.worktree,
-		"bash", "-c", probeMCP(sentinel.port()), "bash", report, ready, release,
+		"bash", "-c", probeMCP(sentinel.port()), "bash", probe.report, probe.ready, probe.release,
 	)
-	fixture.waitForFile(ready, command)
+	fixture.waitForFile(probe.ready, command)
 
-	observed := parseReport(t, report)
+	observed := parseReport(t, probe.report)
 	require.Equal(t, sentinel.response, observed["result"],
 		"the container must reach the host MCP server at the address its URL names, through both hops")
 
@@ -148,36 +184,87 @@ func TestSysboxHostMCPForwardsLoopbackServer(t *testing.T) {
 		"the session container never shares the host network")
 	require.Equal(t, "sysbox-runc", session.HostConfig.Runtime, "the session container still runs under Sysbox")
 
-	fixture.release(release, command, "host-MCP forwarding command")
+	fixture.release(probe.release, command, "host-MCP forwarding command")
 	fixture.docker.waitForContainerRemoval()
 }
 
-// TestSysboxHostMCPNoHostMCPMakesSentinelUnreachable proves --no-host-mcp forwards nothing: the same
-// loopback sentinel is unreachable from inside the container, and no sidecar is created.
-func TestSysboxHostMCPNoHostMCPMakesSentinelUnreachable(t *testing.T) {
+// TestSysboxNoHostPortsForwardsNothing proves --no-host-ports disables both sources of the forwarded set. One
+// host loopback server is named by an MCP server in the Codex config and by a [host_ports] entry. It stays
+// unreachable on both loopback names, the session records no endpoint, and no relay sidecar exists.
+//
+// Without the flag this configuration is a listener collision and the launch fails, so a session that starts
+// also proves that the flag skips resolution.
+func TestSysboxNoHostPortsForwardsNothing(t *testing.T) {
 	if os.Getenv(goSmokeEnv) != "1" {
-		t.Skipf("set %s=1 to run the real Sysbox host-MCP test", goSmokeEnv)
+		t.Skipf("set %s=1 to run the real Sysbox host-ports test", goSmokeEnv)
 	}
 	fixture := newSmokeFixture(t)
 	sentinel := newHostMCPSentinel(t)
 	writeCodexConfig(t, fixture.project.codexHome, sentinel.port())
+	writeHostPortsConfig(t, fixture.project.worktree, "llm = "+sentinel.port())
 	t.Cleanup(func() { fixture.removeHostMCPSidecars() })
 
-	report := filepath.Join(fixture.project.worktree, "no-host-mcp.report")
-	ready := filepath.Join(fixture.project.worktree, "no-host-mcp.ready")
-	release := filepath.Join(fixture.project.worktree, "no-host-mcp.release")
+	probe := newProbeArtifacts(fixture.project.worktree, "no-host-ports")
 	command := fixture.launcher.startAgentsRaw(
-		"--no-host-mcp", "--project", fixture.project.worktree, "--image", goSmokeImage, "--",
-		"bash", "-c", probeMCP(sentinel.port()), "bash", report, ready, release,
+		"--no-host-ports", "--project", fixture.project.worktree, "--image", goSmokeImage, "--",
+		"bash", "-c", probeLoopbackNames(sentinel.port(), "127.0.0.1", "localhost"),
+		"bash", probe.report, probe.ready, probe.release,
 	)
-	fixture.waitForFile(ready, command)
+	fixture.waitForFile(probe.ready, command)
 
-	observed := parseReport(t, report)
-	require.Equal(t, "unreachable", observed["result"],
-		"--no-host-mcp must leave the host MCP server unreachable from the container")
-	require.Empty(t, fixture.listHostMCPSidecars(), "--no-host-mcp must create no relay sidecar")
+	observed := parseReport(t, probe.report)
+	require.Equal(t, "unreachable", observed["127.0.0.1"],
+		"--no-host-ports must leave the host server unreachable on 127.0.0.1")
+	require.Equal(t, "unreachable", observed["localhost"],
+		"--no-host-ports must leave the host server unreachable on localhost")
+	require.Empty(t, fixture.listHostMCPSidecars(), "--no-host-ports must create no relay sidecar")
+	require.Equal(t, "absent", fixture.docker.inspectContainer().Config.Labels["agents-safe.host-mcp"],
+		"--no-host-ports must record no forwarded endpoint")
 
-	fixture.release(release, command, "no-host-mcp command")
+	fixture.release(probe.release, command, "no-host-ports command")
+	fixture.docker.waitForContainerRemoval()
+}
+
+// TestSysboxHostPortsBuiltinOllamaPort proves the built-in default: with no [host_ports] section in any
+// configuration file, a stub server on host port 11434 answers inside the container. The test skips when the
+// host already uses that port, because the built-in port cannot be moved.
+func TestSysboxHostPortsBuiltinOllamaPort(t *testing.T) {
+	if os.Getenv(goSmokeEnv) != "1" {
+		t.Skipf("set %s=1 to run the real Sysbox host-ports test", goSmokeEnv)
+	}
+	if os.Getenv("XDG_RUNTIME_DIR") == "" {
+		t.Skip("the built-in host port needs XDG_RUNTIME_DIR for the relay channel; the launcher forwards nothing without it")
+	}
+	sentinel, err := listenHostMCPSentinel(t, "127.0.0.1:"+strconv.Itoa(projectenv.BuiltinHostPort))
+	if err != nil {
+		t.Skipf("host port %d is already in use, so the built-in port cannot be probed: %v", projectenv.BuiltinHostPort, err)
+	}
+	fixture := newSmokeFixture(t)
+	// The fixture repository tracks an explicit empty section that cancels the built-in port; this test needs
+	// the port back.
+	for _, root := range []string{fixture.project.primary, fixture.project.worktree} {
+		require.NoError(t, os.Remove(filepath.Join(root, projectenv.Directory, projectenv.CommonConfigName)),
+			"the fixture's empty [host_ports] section must be removed to restore the built-in default")
+	}
+	t.Cleanup(func() { fixture.removeHostMCPSidecars() })
+
+	port := strconv.Itoa(projectenv.BuiltinHostPort)
+	probe := newProbeArtifacts(fixture.project.worktree, "builtin-port")
+	command := fixture.launcher.start(fixture.project.worktree,
+		"bash", "-c", probeLoopbackNames(port, "127.0.0.1", "localhost"), "bash", probe.report, probe.ready, probe.release)
+	fixture.waitForFile(probe.ready, command)
+
+	observed := parseReport(t, probe.report)
+	require.Equal(t, sentinel.response, observed["127.0.0.1"], "the built-in port must answer on 127.0.0.1")
+	require.Equal(t, sentinel.response, observed["localhost"], "the built-in port must answer on localhost")
+	require.Contains(t, fixture.docker.inspectContainer().Config.Labels["agents-safe.host-mcp"], "localhost:"+port,
+		"the session label must record the built-in endpoint")
+	fixture.requireOneHostMCPSidecar()
+
+	fixture.release(probe.release, command, "built-in host-port command")
+	require.Contains(t, command.stderr.String(),
+		"Forwarding host endpoints: host_ports:"+projectenv.BuiltinHostPortName+" -> localhost:"+port,
+		"the launcher must announce the built-in port")
 	fixture.docker.waitForContainerRemoval()
 }
 

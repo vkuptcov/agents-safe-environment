@@ -163,7 +163,7 @@ The project schema contains one optional list:
 ```go
 type CommonConfig struct {
 	Image            string                  `toml:"image"`
-	NoHostMCP        bool                    `toml:"no_host_mcp"`
+	NoHostPorts      bool                    `toml:"no_host_ports"`
 	Mounts           []MountConfig           `toml:"mounts"`
 	DependencyCaches []DependencyCacheConfig `toml:"dependency_caches"`
 }

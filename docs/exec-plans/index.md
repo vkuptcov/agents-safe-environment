@@ -31,6 +31,8 @@ None.
 
 ## Completed
 
+- [Host Port Forwarding](completed/2026-12-04-host-port-forwarding-exec-plan.md)
+- [cline-safe with Host Ollama](completed/2026-10-28-cline-safe-ollama-exec-plan.md)
 - [Shared Project Config (`common.toml`)](completed/2026-10-07-shared-common-config-exec-plan.md)
 - [Versioned Nested Docker Storage Volumes](completed/2026-10-05-docker-storage-format-exec-plan.md)
 - [Nested Docker overlay2 Graph Driver](completed/2026-10-05-nested-docker-overlay2-exec-plan.md)

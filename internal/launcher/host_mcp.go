@@ -44,6 +44,8 @@ const (
 // channel it will use. Both are empty for a launch that forwards nothing, which is the zero-cost
 // path through every step below.
 type hostMCPPlan struct {
+	// set is the merged relay set: the discovered MCP endpoints plus the configured host ports. It sizes the
+	// channel and the sidecar and is the set the creation fingerprint hashes.
 	set     hostmcp.Set
 	channel hostmcp.Channel
 	// candidate is true while this attempt owns the channel it allocated. It becomes false once the
@@ -60,12 +62,17 @@ type hostMCPPlan struct {
 	sessionID string
 }
 
-// removeCandidate discards a generation this attempt allocated and then did not use.
-func (forwarding hostMCPPlan) removeCandidate() error {
+// removeCandidate discards a generation this attempt allocated and then did not use, after which the attempt
+// no longer owns a candidate.
+func (forwarding *hostMCPPlan) removeCandidate() error {
 	if !forwarding.candidate {
 		return nil
 	}
-	return forwarding.channel.Remove()
+	if err := forwarding.channel.Remove(); err != nil {
+		return err
+	}
+	forwarding.candidate = false
+	return nil
 }
 
 // cleanupCandidate unwinds a candidate this attempt allocated but did not hand off: it stops the
@@ -119,32 +126,86 @@ func sidecarName(projectKey string, channel hostmcp.Channel) string {
 
 // planHostMCP resolves the forwarded endpoint set before the creation fingerprint is computed.
 //
-// Discovery reads the Codex and Claude host state this launch already resolved. --no-host-mcp or an
-// omitted channel role skips both sources. An empty endpoint union allocates nothing: no directory,
-// environment variable, mount, relay, or banner line.
+// The set is the discovered Codex, Claude, and Cline MCP endpoints merged with the configured host ports.
+// --no-host-ports and an omitted channel role skip both and read no product file. An empty set allocates
+// nothing: no directory, environment variable, mount, relay, or banner line.
+//
+// The built-in port is best-effort: a collision with a discovered endpoint or a missing channel drops it with
+// one warning instead of failing the launch. Explicit entries stay requirements.
 func (attempt *launchAttempt) planHostMCP() error {
-	if attempt.noHostMCP || !attempt.plan.HostMCPChannel {
+	if attempt.noHostPorts || !attempt.plan.HostMCPChannel {
 		// Disabled forwarding and an omitted logical channel role perform no product config read.
 		return nil
 	}
-	sources := hostmcp.Sources{ProjectRoot: attempt.plan.ProjectRoot}
-	if mount, found := attempt.plan.MountForRole(projectenv.RoleCodexHome); found {
-		sources.CodexHome = mount.Source
-	}
-	if mount, found := attempt.plan.MountForRole(projectenv.RoleClaudeConfig); found {
-		sources.ClaudeConfigFile = mount.Source
-	} else if mount, found := attempt.plan.MountForRole(projectenv.RoleClaudeHome); found {
-		sources.ClaudeConfigFile = filepath.Join(mount.Source, ".claude.json")
-	}
-	set, err := hostmcp.DiscoverAll(sources)
+	mcp, err := hostmcp.DiscoverAll(attempt.hostMCPSources())
 	if err != nil {
 		return err
 	}
-	if set.Empty() {
-		return nil
+	ports := hostmcp.Set{Endpoints: make([]hostmcp.Endpoint, 0, len(attempt.hostPorts))}
+	for _, port := range attempt.hostPorts {
+		ports.Endpoints = append(ports.Endpoints, hostmcp.PortEndpoint(port.Name, port.Port))
+	}
+	set, err := hostmcp.Merge(mcp, ports)
+	var collision *hostmcp.CollisionError
+	if errors.As(err, &collision) && attempt.hostPortsBuiltin {
+		attempt.warnBuiltinHostPort(err)
+		set, err = mcp, nil
+	}
+	if err != nil {
+		return err
+	}
+	if attempt.hostPortsBuiltin && mcp.Empty() {
+		if err := hostmcp.ChannelAvailable(
+			attempt.docker.lookupEnv(), attempt.projectKey, len(set.Endpoints),
+		); err != nil {
+			attempt.warnBuiltinHostPort(err)
+			set = hostmcp.Set{}
+		}
 	}
 	attempt.hostMCP.set = set
 	return nil
+}
+
+// warnBuiltinHostPort reports that the built-in host port is not forwarded and why.
+func (attempt *launchAttempt) warnBuiltinHostPort(cause error) {
+	endpoint := hostmcp.PortEndpoint(projectenv.BuiltinHostPortName, projectenv.BuiltinHostPort)
+	fmt.Fprintf(attempt.docker.Stderr, "warning: built-in host port %s (%s) is not forwarded: %v\n",
+		projectenv.BuiltinHostPortName, endpoint.Address(), cause)
+}
+
+// hostMCPSources locates the trusted product configurations through the binds this launch resolved.
+func (attempt *launchAttempt) hostMCPSources() hostmcp.Sources {
+	hostHome := attempt.docker.HostHome
+	sources := hostmcp.Sources{ProjectRoot: attempt.plan.ProjectRoot}
+	sources.CodexHome, _ = attempt.hostPathForRole(projectenv.RoleCodexHome, containerCodexHome(hostHome))
+	if path, found := attempt.hostPathForRole(projectenv.RoleClaudeConfig, filepath.Join(hostHome, ".claude.json")); found {
+		sources.ClaudeConfigFile = path
+	} else if path, found := attempt.hostPathForRole(
+		projectenv.RoleClaudeHome, filepath.Join(containerClaudeConfigDir(hostHome), ".claude.json"),
+	); found {
+		sources.ClaudeConfigFile = path
+	}
+	sources.ClineMCPSettings, _ = attempt.hostPathForRole(
+		projectenv.RoleClineState,
+		filepath.Join(containerClineHome(hostHome), "data", "settings", "cline_mcp_settings.json"),
+	)
+	return sources
+}
+
+// hostPathForRole maps a fixed container path to its host path through the bind that carries the role.
+// Normalization may absorb a role into an ancestor bind, so the bind's source is not the role's own directory;
+// the container path is made relative to the bind's target and joined to its source. It reports false when the
+// role is absent or the path lies outside the carrying bind.
+func (attempt *launchAttempt) hostPathForRole(role projectenv.MountRole, containerPath string) (string, bool) {
+	mount, found := attempt.plan.MountForRole(role)
+	if !found {
+		return "", false
+	}
+	relative, err := filepath.Rel(mount.Target, containerPath)
+	if err != nil || !filepath.IsLocal(relative) {
+		return "", false
+	}
+	return filepath.Join(mount.Source, relative), true
 }
 
 // allocateHostMCPCandidate performs the first host-side mutation for a cold forwarding session.
@@ -257,9 +318,10 @@ func (attempt *launchAttempt) awaitHostMCPReady(ctx context.Context, sessionID s
 	return nil
 }
 
+// printForwardedEndpoints prints one banner line per endpoint of the forwarded set.
 func (attempt *launchAttempt) printForwardedEndpoints() {
 	for _, line := range attempt.hostMCP.set.BannerLines() {
-		fmt.Fprintf(attempt.docker.Stderr, "Forwarding host MCP endpoints: %s\n", line)
+		fmt.Fprintf(attempt.docker.Stderr, "Forwarding host endpoints: %s\n", line)
 	}
 }
 
@@ -271,7 +333,6 @@ func (attempt *launchAttempt) discardHostMCPCandidate(ctx context.Context) error
 	if err := attempt.cleanupCandidate(ctx); err != nil {
 		return err
 	}
-	attempt.hostMCP.candidate = false
 	attempt.hostMCP.sidecarStarted = false
 	return nil
 }
@@ -314,7 +375,6 @@ func (attempt *launchAttempt) reuseHostMCP(ctx context.Context, inspection docke
 		if err := attempt.hostMCP.removeCandidate(); err != nil {
 			return err
 		}
-		attempt.hostMCP.candidate = false
 		return nil
 	}
 	if attempt.hostMCP.set.Empty() {
@@ -387,7 +447,6 @@ func (attempt *launchAttempt) adoptChannelAndEnsureSidecar(
 		return "", err
 	}
 	attempt.hostMCP.channel = channel
-	attempt.hostMCP.candidate = false
 
 	imageID := inspection.Image
 	if imageID == "" {
