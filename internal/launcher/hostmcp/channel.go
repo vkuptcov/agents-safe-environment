@@ -105,8 +105,8 @@ func newChannel(runtimeDir, projectKey, name string) Channel {
 
 // AdoptChannel reconstructs a channel from the generation directory a running session recorded.
 //
-// The recorded path is read, never compared: a reusing launcher has already allocated its own
-// candidate, which necessarily differs, and it adopts this one instead.
+// The recorded path is read, never compared: a reusing launcher may hold a candidate of its own after an exec
+// retry, which necessarily differs, and it removes that one and adopts this one instead.
 func AdoptChannel(generation string) (Channel, error) {
 	if !filepath.IsAbs(generation) {
 		return Channel{}, fmt.Errorf("recorded host MCP channel %q is not absolute", generation)

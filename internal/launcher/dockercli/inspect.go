@@ -84,7 +84,8 @@ func (client *Client) ensureImage(ctx context.Context, image string) error {
 	return nil
 }
 
-// InspectImage returns the config needed to validate a freshly built project image.
+// InspectImage returns the content ID and the config needed to validate a project image or to pin the image of a
+// session with a host MCP channel.
 func (client *Client) InspectImage(ctx context.Context, image string) (ImageInspection, error) {
 	if strings.TrimSpace(image) == "" {
 		return ImageInspection{}, errors.New("container image is required")

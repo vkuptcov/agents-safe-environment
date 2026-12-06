@@ -16,7 +16,8 @@ import (
 	"github.com/vkuptcov/agents-safe-environment/internal/mcpchannel"
 )
 
-// AbsentLabel is the diagnostic agents-safe.host-mcp value recorded for a launch that forwards nothing.
+// AbsentLabel is the diagnostic agents-safe.host-mcp value recorded for a session created without a channel.
+// A session with a channel and an empty set records the empty label instead.
 const AbsentLabel = "absent"
 
 // localhostName is the one configured host that needs both concrete loopback addresses.
@@ -66,14 +67,15 @@ func (endpoint Endpoint) Listen() []string {
 	return mcpchannel.ListenAddresses(endpoint.Host, endpoint.Port)
 }
 
-// Set is one launch's canonical, sorted, collision-free endpoint set.
+// Set is one launch's canonical, sorted endpoint set. A creation set is collision-free; a set of discovered
+// endpoints only deduplicates, so it can hold two endpoints that need one listener.
 type Set struct {
 	// Endpoints are sorted by host then port, so labels, banners, and diagnostics are stable.
 	Endpoints []Endpoint
 }
 
-// Empty reports whether this launch forwards nothing. An empty set is the zero-cost path: no
-// environment variable, no mount, no relay, no listener, and no banner line.
+// Empty reports whether the set holds no endpoint. It does not mean the session has no channel: a session with
+// forwarding enabled gets a channel and a relay even for an empty set, so it can grow.
 func (set Set) Empty() bool {
 	return len(set.Endpoints) == 0
 }
@@ -193,9 +195,10 @@ func isLoopbackHost(host string) bool {
 }
 
 // ParseLabel restores the endpoint set a session container recorded in its agents-safe.host-mcp
-// label. It exists for restarting a stopped persistent session whose creation contract the current
-// launch does not reproduce: the container still expects exactly these endpoints,
-// so its relay must be rebuilt from the record rather than from the current resolution.
+// label. A joining launch reads the relay sidecar's label with it to learn the retained set. A restarting
+// launch reads the session's own label for a stopped persistent session whose creation contract the current
+// launch does not reproduce: the container still expects exactly these endpoints, so its relay must be rebuilt
+// from the record rather than from the current resolution.
 //
 // Server names are not recorded, so restored endpoints carry none; only banner lines use them. The
 // label is written in canonical sorted order, which is verified, and the same loopback and collision rules

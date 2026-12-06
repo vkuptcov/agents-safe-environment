@@ -682,3 +682,62 @@ func TestJoinWithholdsHintForNewMCPEndpointOnAHeldListener(t *testing.T) {
 		t.Fatalf("stderr = %q, want %q", session.stderr.String(), want)
 	}
 }
+
+// The cold decision prints its warnings when it is made, and an exec retry asks again: the cached answer must
+// come back without a second warning.
+func TestDecideColdChannelCachesTheDecisionAndWarnsOnce(t *testing.T) {
+	t.Parallel()
+	attempt, stderr := portsAttempt(t, "", builtinHostPorts(), true)
+	attempt.docker.LookupEnv = noRuntimeDir
+	if err := attempt.planHostMCP(); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		if err := attempt.decideColdChannel(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if attempt.hostMCP.withChannel() {
+		t.Fatal("withChannel() = true, want the cached no-channel decision")
+	}
+	if count := strings.Count(stderr.String(), noChannelWarning); count != 1 {
+		t.Fatalf("stderr = %q, want the no-channel warning once, got %d", stderr.String(), count)
+	}
+}
+
+// A replacement session allocates a fresh generation and forgets the sidecar and session of the old one, which
+// stays on disk for its own sidecar to remove. Without a replacement a held candidate is kept.
+func TestAllocateHostMCPCandidateReplacementStartsAFreshGeneration(t *testing.T) {
+	t.Parallel()
+	session := newGrowthSession(t, "", []projectenv.HostPort{}, false)
+	attempt := session.attempt
+	if err := attempt.decideColdChannel(); err != nil {
+		t.Fatal(err)
+	}
+	if err := attempt.allocateHostMCPCandidate(false); err != nil {
+		t.Fatal(err)
+	}
+	first := attempt.hostMCP.channel
+	attempt.hostMCP.sidecarStarted = true
+	attempt.hostMCP.sessionID = "session"
+
+	if err := attempt.allocateHostMCPCandidate(false); err != nil {
+		t.Fatal(err)
+	}
+	if attempt.hostMCP.channel != first || !attempt.hostMCP.sidecarStarted || attempt.hostMCP.sessionID != "session" {
+		t.Fatal("allocating again without a replacement must keep the candidate and its resources")
+	}
+
+	if err := attempt.allocateHostMCPCandidate(true); err != nil {
+		t.Fatal(err)
+	}
+	if attempt.hostMCP.channel == first || !attempt.hostMCP.candidate {
+		t.Fatalf("channel = %v, want a fresh candidate generation", attempt.hostMCP.channel)
+	}
+	if attempt.hostMCP.sidecarStarted || attempt.hostMCP.sessionID != "" {
+		t.Fatal("a replacement must forget the previous sidecar and session")
+	}
+	if _, err := os.Stat(first.Generation); err != nil {
+		t.Fatalf("previous generation: %v, want it left for its own sidecar", err)
+	}
+}

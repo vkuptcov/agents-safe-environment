@@ -3,8 +3,12 @@ package mcpchannel
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"errors"
 	"io"
+	"net"
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 )
@@ -111,5 +115,109 @@ func TestListenerKeyUnifiesSpellingsOfOneSocket(t *testing.T) {
 	}
 	if got := ListenerKey("localhost:4000"); got != "localhost:4000" {
 		t.Fatalf("unparsable address gave %q, want itself", got)
+	}
+}
+
+// scriptedControl listens on a control socket, reads the probe role byte, and writes reply before it closes.
+func scriptedControl(t *testing.T, reply []byte) string {
+	t.Helper()
+	directory, err := os.MkdirTemp("", "pr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(directory) })
+	path := filepath.Join(directory, ControlSocketName)
+	listener, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close() })
+	go func() {
+		connection, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer connection.Close()
+		_, _ = bufio.NewReader(connection).ReadByte()
+		_, _ = connection.Write(reply)
+	}()
+	return path
+}
+
+func TestProbe(t *testing.T) {
+	status := Status{Addresses: []AddressStatus{{Address: "127.0.0.1:1", State: StateFailed, Error: "in use"}}}
+	var frame bytes.Buffer
+	if err := WriteFrame(&frame, status); err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name       string
+		reply      []byte
+		wantReady  bool
+		wantStatus Status
+		wantErr    bool
+	}{
+		{name: "ready with status", reply: append([]byte{ReadyWithStatus}, frame.Bytes()...), wantReady: true,
+			wantStatus: status},
+		{name: "legacy ready carries no status", reply: []byte{Ready}, wantReady: true},
+		{name: "not ready", reply: []byte{NotReady}},
+		{name: "unknown byte is not ready", reply: []byte{'?'}},
+		{name: "torn status frame", reply: append([]byte{ReadyWithStatus}, frame.Bytes()[:frame.Len()/2]...),
+			wantErr: true},
+		{name: "no reply", reply: nil, wantErr: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			ready, got, err := Probe(context.Background(), scriptedControl(t, test.reply))
+			if (err != nil) != test.wantErr {
+				t.Fatalf("Probe() error = %v, want error %v", err, test.wantErr)
+			}
+			if ready != test.wantReady || !reflect.DeepEqual(got, test.wantStatus) {
+				t.Fatalf("Probe() = %v, %+v; want %v, %+v", ready, got, test.wantReady, test.wantStatus)
+			}
+		})
+	}
+}
+
+func TestProbeSendsTheProbeRole(t *testing.T) {
+	directory, err := os.MkdirTemp("", "pr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(directory) })
+	path := filepath.Join(directory, ControlSocketName)
+	listener, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close() })
+	received := make(chan byte, 1)
+	go func() {
+		connection, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer connection.Close()
+		role, _ := bufio.NewReader(connection).ReadByte()
+		received <- role
+		_, _ = connection.Write([]byte{NotReady})
+	}()
+	if _, _, err := Probe(context.Background(), path); err != nil {
+		t.Fatal(err)
+	}
+	if role := <-received; role != RoleProbe || RoleProbe != 'P' {
+		t.Fatalf("role byte = %q (RoleProbe %q), want P", role, RoleProbe)
+	}
+}
+
+// The wire bytes are a protocol between two binaries that ship separately, so their values are pinned.
+func TestProtocolBytesArePinned(t *testing.T) {
+	for name, pair := range map[string][2]byte{
+		"RoleProbe": {RoleProbe, 'P'}, "Ready": {Ready, 'R'}, "NotReady": {NotReady, 'N'},
+		"ReadyWithStatus": {ReadyWithStatus, 'S'},
+	} {
+		if pair[0] != pair[1] {
+			t.Errorf("%s = %q, want %q", name, pair[0], pair[1])
+		}
 	}
 }

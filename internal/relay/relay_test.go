@@ -162,14 +162,31 @@ func probe(t *testing.T, generationDir string) bool {
 	return ready
 }
 
-// probeStatus is probe plus the status frame that follows a ready answer.
+// probeStatus is probe plus the status frame that follows a ready answer. It speaks the wire itself, so a relay
+// that answered bare Ready, or anything but ReadyWithStatus and NotReady, fails the test instead of passing as a
+// bool.
 func probeStatus(t *testing.T, generationDir string) (bool, mcpchannel.Status) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), testBound)
-	defer cancel()
-	ready, status, err := mcpchannel.Probe(ctx, controlPath(generationDir))
+	connection, err := net.DialTimeout("unix", controlPath(generationDir), testBound)
+	require.NoError(t, err, "the control socket must accept a probe")
+	defer connection.Close()
+	_ = connection.SetDeadline(time.Now().Add(testBound))
+	_, err = connection.Write([]byte{mcpchannel.RoleProbe})
+	require.NoError(t, err, "the probe role must be written")
+	reader := bufio.NewReader(connection)
+	reply, err := reader.ReadByte()
 	require.NoError(t, err, "the probe must get an answer")
-	return ready, status
+	switch reply {
+	case mcpchannel.ReadyWithStatus:
+		var status mcpchannel.Status
+		require.NoError(t, mcpchannel.ReadFrame(reader, &status), "the status frame must follow")
+		return true, status
+	case mcpchannel.NotReady:
+		return false, mcpchannel.Status{}
+	}
+	require.Failf(t, "unexpected probe reply", "reply byte = %q, want %q or %q",
+		reply, mcpchannel.ReadyWithStatus, mcpchannel.NotReady)
+	return false, mcpchannel.Status{}
 }
 
 // nonce drives the byte path: through an endpoint socket, out to the sentinel, and back.

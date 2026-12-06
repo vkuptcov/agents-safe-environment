@@ -134,7 +134,8 @@ func PlanGrowth(retained, discovered, growable Set, builtin bool) (Growth, error
 	}
 
 	for _, endpoint := range discovered.Endpoints {
-		if retainedAddresses[endpoint.Address()] || growableAddresses[endpoint.Address()] || allSocketsClaimed(claimed, endpoint) {
+		if retainedAddresses[endpoint.Address()] || growableAddresses[endpoint.Address()] ||
+			allSocketsClaimed(claimed, endpoint) {
 			continue
 		}
 		growth.NewMCP = append(growth.NewMCP, NewMCPEndpoint{
