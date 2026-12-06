@@ -77,12 +77,9 @@ func (set Set) Empty() bool {
 	return len(set.Endpoints) == 0
 }
 
-// Label returns the diagnostic agents-safe.host-mcp value. It carries the sorted endpoint addresses,
-// or AbsentLabel for a launch that forwards nothing.
+// Label returns the diagnostic agents-safe.host-mcp value: the sorted endpoint addresses. An empty set
+// yields the empty string; the launcher records AbsentLabel for a session without a channel.
 func (set Set) Label() string {
-	if set.Empty() {
-		return AbsentLabel
-	}
 	addresses := make([]string, 0, len(set.Endpoints))
 	for _, endpoint := range set.Endpoints {
 		addresses = append(addresses, endpoint.Address())

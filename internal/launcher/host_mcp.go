@@ -156,7 +156,7 @@ func (attempt *launchAttempt) planHostMCP() error {
 	}
 	if attempt.hostPortsBuiltin && mcp.Empty() {
 		if err := hostmcp.ChannelAvailable(
-			attempt.docker.lookupEnv(), attempt.projectKey, len(set.Endpoints),
+			attempt.docker.lookupEnv(), attempt.projectKey, set.Endpoints,
 		); err != nil {
 			attempt.warnBuiltinHostPort(err)
 			set = hostmcp.Set{}
@@ -215,7 +215,7 @@ func (attempt *launchAttempt) allocateHostMCPCandidate() error {
 		return nil
 	}
 	channel, err := hostmcp.NewChannel(
-		attempt.docker.lookupEnv(), attempt.projectKey, len(attempt.hostMCP.set.Endpoints),
+		attempt.docker.lookupEnv(), attempt.projectKey, attempt.hostMCP.set.Endpoints,
 	)
 	if err != nil {
 		return err
@@ -232,7 +232,7 @@ func (attempt *launchAttempt) reallocateHostMCPCandidate() error {
 		return nil
 	}
 	channel, err := hostmcp.NewChannel(
-		attempt.docker.lookupEnv(), attempt.projectKey, len(attempt.hostMCP.set.Endpoints),
+		attempt.docker.lookupEnv(), attempt.projectKey, attempt.hostMCP.set.Endpoints,
 	)
 	if err != nil {
 		return err
@@ -478,7 +478,7 @@ func (docker *DockerLauncher) buildSidecarRequest(
 		[]dockercli.KeyValue{{Key: hostMCPSidecarLabel, Value: "true"}},
 		docker.ownershipLabels(projectRoot),
 		[]dockercli.KeyValue{
-			{Key: hostMCPLabel, Value: set.Label()},
+			{Key: hostMCPLabel, Value: hostMCPLabelValue(set)},
 			{Key: hostMCPChannelLabel, Value: channel.Generation},
 			{Key: hostMCPImageLabel, Value: imageID},
 		},
@@ -706,4 +706,13 @@ func adoptedChannel(inspection dockercli.ContainerInspection) (hostmcp.Channel, 
 		return hostmcp.Channel{}, errors.New("the running session records no host MCP channel")
 	}
 	return hostmcp.AdoptChannel(generation)
+}
+
+// hostMCPLabelValue is the agents-safe.host-mcp value recorded for a set. Until a channel with an empty
+// set is recorded, a set that forwards nothing keeps the absent marker.
+func hostMCPLabelValue(set hostmcp.Set) string {
+	if set.Empty() {
+		return hostmcp.AbsentLabel
+	}
+	return set.Label()
 }

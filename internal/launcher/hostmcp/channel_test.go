@@ -13,6 +13,8 @@ import (
 
 // shortRuntimeDir returns a runtime directory with a short path, owned by the invoking user, so a
 // long Go test name cannot push a socket path over the sockaddr_un limit the channel guards.
+var oneEndpoint = []hostmcp.Endpoint{hostmcp.PortEndpoint("a", 4000)}
+
 func shortRuntimeDir(t *testing.T) (string, func(string) (string, bool)) {
 	t.Helper()
 	dir, err := os.MkdirTemp("", "cs")
@@ -29,9 +31,9 @@ func shortRuntimeDir(t *testing.T) (string, func(string) (string, bool)) {
 
 func TestNewChannelAllocatesAFreshPrivateGeneration(t *testing.T) {
 	runtimeDir, lookup := shortRuntimeDir(t)
-	first, err := hostmcp.NewChannel(lookup, "0123456789abcdef01234567", 1)
+	first, err := hostmcp.NewChannel(lookup, "0123456789abcdef01234567", oneEndpoint)
 	require.NoError(t, err, "a channel must allocate")
-	second, err := hostmcp.NewChannel(lookup, "0123456789abcdef01234567", 1)
+	second, err := hostmcp.NewChannel(lookup, "0123456789abcdef01234567", oneEndpoint)
 	require.NoError(t, err, "a second channel must allocate")
 
 	require.NotEqual(t, first.Generation, second.Generation,
@@ -48,7 +50,7 @@ func TestNewChannelAllocatesAFreshPrivateGeneration(t *testing.T) {
 
 func TestNewChannelRequiresAnOwnedRuntimeDir(t *testing.T) {
 	t.Run("unset", func(t *testing.T) {
-		_, err := hostmcp.NewChannel(func(string) (string, bool) { return "", false }, "key", 1)
+		_, err := hostmcp.NewChannel(func(string) (string, bool) { return "", false }, "key", oneEndpoint)
 		require.Error(t, err, "an unset XDG_RUNTIME_DIR must fail rather than fall back to a shared directory")
 		require.Contains(t, err.Error(), "XDG_RUNTIME_DIR")
 	})
@@ -58,7 +60,7 @@ func TestNewChannelRequiresAnOwnedRuntimeDir(t *testing.T) {
 			t.Skip("root owns /run")
 		}
 		lookup := func(string) (string, bool) { return "/run", true }
-		_, err := hostmcp.NewChannel(lookup, "key", 1)
+		_, err := hostmcp.NewChannel(lookup, "key", oneEndpoint)
 		require.Error(t, err, "a runtime dir owned by another user must be refused")
 		require.Contains(t, err.Error(), "invoking user")
 	})
@@ -76,29 +78,9 @@ func TestNewChannelRejectsAnOversizedSocketPath(t *testing.T) {
 		}
 		return "", false
 	}
-	_, err := hostmcp.NewChannel(lookup, "0123456789abcdef01234567", 1)
+	_, err := hostmcp.NewChannel(lookup, "0123456789abcdef01234567", oneEndpoint)
 	require.Error(t, err, "a socket path over 108 bytes must be rejected at preflight")
 	require.Contains(t, err.Error(), "platform limit")
-}
-
-func TestChannelEnvironmentEncodesTheSessionView(t *testing.T) {
-	set, err := hostmcp.Discover(codexHome(t, `
-[mcp_servers.b]
-url = "http://localhost:64342/"
-
-[mcp_servers.a]
-url = "http://127.0.0.1:8080/"
-`))
-	require.NoError(t, err, "the set must resolve")
-
-	encoded, err := set.Environment()
-	require.NoError(t, err, "the environment must encode")
-	// The socket index follows the sorted order, and the session sees its own mount target.
-	require.Contains(t, encoded, `"socket":"/run/agents-safe-host-mcp/e0.sock"`, "the first endpoint is e0")
-	require.Contains(t, encoded, `"socket":"/run/agents-safe-host-mcp/e1.sock"`, "the second endpoint is e1")
-	require.Contains(t, encoded, `"127.0.0.1:8080"`, "the sorted-first endpoint's listener is present")
-	require.Contains(t, encoded, `"127.0.0.1:64342"`, "localhost expands to its IPv4 leg")
-	require.Contains(t, encoded, `"[::1]:64342"`, "localhost expands to its IPv6 leg")
 }
 
 func TestRelayCommandCarriesGenerationAndEndpointsInOrder(t *testing.T) {
@@ -111,7 +93,7 @@ url = "http://localhost:64342/"
 url = "http://127.0.0.1:8080/"
 `))
 	require.NoError(t, err, "the set must resolve")
-	channel, err := hostmcp.NewChannel(lookup, "0123456789abcdef01234567", len(set.Endpoints))
+	channel, err := hostmcp.NewChannel(lookup, "0123456789abcdef01234567", set.Endpoints)
 	require.NoError(t, err, "the channel must allocate")
 
 	command := set.RelayCommand(channel, 60*time.Second)

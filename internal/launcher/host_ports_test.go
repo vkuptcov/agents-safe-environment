@@ -74,8 +74,8 @@ func TestDefaultPortForwardsWithoutMCP(t *testing.T) {
 			environment = variable.Value
 		}
 	}
-	if !strings.Contains(environment, "127.0.0.1:11434") || !strings.Contains(environment, "[::1]:11434") {
-		t.Fatalf("%s = %q, want both loopback listeners", hostMCPEnv, environment)
+	if environment != hostmcp.SessionTarget {
+		t.Fatalf("%s = %q, want the container channel directory", hostMCPEnv, environment)
 	}
 	if !containsKeyValue(request.Labels, hostMCPLabel+"=localhost:11434") {
 		t.Fatalf("labels = %#v, want the host-mcp label to record the port", request.Labels)

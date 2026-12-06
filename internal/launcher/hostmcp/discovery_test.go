@@ -194,7 +194,7 @@ func TestDiscoverTreatsAbsentConfigAsEmptySet(t *testing.T) {
 	set, err := hostmcp.Discover(t.TempDir())
 	require.NoError(t, err, "an absent config.toml is not an error")
 	require.True(t, set.Empty(), "a user with no Codex configuration forwards nothing")
-	require.Equal(t, hostmcp.AbsentLabel, set.Label(), "an empty set records the absent label")
+	require.Empty(t, set.Label(), "an empty set has an empty label")
 	require.Empty(t, set.BannerLines(), "an empty set prints nothing")
 }
 

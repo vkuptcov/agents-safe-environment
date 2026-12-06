@@ -3,7 +3,6 @@ package hostmcp
 import (
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -64,7 +63,7 @@ type Channel struct {
 // session. That is what makes cleanup safe: successive containers for one worktree share a project
 // key and a container name, so a directory keyed only by project would let a departing sidecar
 // delete the channel of the session that replaced it.
-func NewChannel(lookupEnv func(string) (string, bool), projectKey string, endpoints int) (Channel, error) {
+func NewChannel(lookupEnv func(string) (string, bool), projectKey string, endpoints []Endpoint) (Channel, error) {
 	runtimeDir, err := validatedRuntimeDir(lookupEnv)
 	if err != nil {
 		return Channel{}, err
@@ -87,7 +86,7 @@ func NewChannel(lookupEnv func(string) (string, bool), projectKey string, endpoi
 // nothing itself. It lets a launcher fail before any container work when a channel could not be
 // allocated. The socket-path length depends on the generation name, so it checks a placeholder of the
 // length NewChannel allocates.
-func ChannelAvailable(lookupEnv func(string) (string, bool), projectKey string, endpoints int) error {
+func ChannelAvailable(lookupEnv func(string) (string, bool), projectKey string, endpoints []Endpoint) error {
 	runtimeDir, err := validatedRuntimeDir(lookupEnv)
 	if err != nil {
 		return err
@@ -240,16 +239,17 @@ func generationName() (string, error) {
 
 // validateSocketPaths rejects a channel whose sockets would not fit sockaddr_un, on either side of
 // the mount, before any container is created.
-func (channel Channel) validateSocketPaths(endpoints int) error {
+func (channel Channel) validateSocketPaths(endpoints []Endpoint) error {
 	candidates := []string{
 		channel.ControlPath(),
 		filepath.Join(channel.SidecarGeneration(), mcpchannel.ControlSocketName),
 	}
-	for index := range endpoints {
+	for _, endpoint := range endpoints {
+		name := mcpchannel.SocketNameFor(endpoint.Address())
 		candidates = append(candidates,
-			filepath.Join(channel.Generation, mcpchannel.SocketName(index)),
-			filepath.Join(SessionTarget, mcpchannel.SocketName(index)),
-			filepath.Join(channel.SidecarGeneration(), mcpchannel.SocketName(index)),
+			filepath.Join(channel.Generation, name),
+			filepath.Join(SessionTarget, name),
+			filepath.Join(channel.SidecarGeneration(), name),
 		)
 	}
 	for _, path := range candidates {
@@ -261,22 +261,6 @@ func (channel Channel) validateSocketPaths(endpoints int) error {
 		}
 	}
 	return nil
-}
-
-// Environment encodes AGENTS_SAFE_HOST_MCP: the endpoint set as the session container sees it.
-func (set Set) Environment() (string, error) {
-	wire := make([]mcpchannel.Endpoint, 0, len(set.Endpoints))
-	for index, endpoint := range set.Endpoints {
-		wire = append(wire, mcpchannel.Endpoint{
-			Listen: endpoint.Listen(),
-			Socket: filepath.Join(SessionTarget, mcpchannel.SocketName(index)),
-		})
-	}
-	encoded, err := json.Marshal(wire)
-	if err != nil {
-		return "", fmt.Errorf("encode host MCP endpoint set: %w", err)
-	}
-	return string(encoded), nil
 }
 
 // RelayCommand is the sidecar's Docker command: the mode, its generation as the sidecar sees it, and

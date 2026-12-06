@@ -201,8 +201,8 @@ func TestBuildCreateRequestAddsHostMCPForANonEmptySet(t *testing.T) {
 			env = environment.Value
 		}
 	}
-	if !strings.Contains(env, "/run/agents-safe-host-mcp/e0.sock") {
-		t.Fatalf("%s must carry the session socket view, got %q", hostMCPEnv, env)
+	if env != hostmcp.SessionTarget {
+		t.Fatalf("%s must carry the container channel directory, got %q", hostMCPEnv, env)
 	}
 	mounted := false
 	for _, mount := range request.Mounts {
