@@ -11,10 +11,10 @@ import (
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher/hostmcp"
 )
 
-// shortRuntimeDir returns a runtime directory with a short path, owned by the invoking user, so a
-// long Go test name cannot push a socket path over the sockaddr_un limit the channel guards.
 var oneEndpoint = []hostmcp.Endpoint{hostmcp.PortEndpoint("a", 4000)}
 
+// shortRuntimeDir returns a runtime directory with a short path, owned by the invoking user, so a
+// long Go test name cannot push a socket path over the sockaddr_un limit the channel guards.
 func shortRuntimeDir(t *testing.T) (string, func(string) (string, bool)) {
 	t.Helper()
 	dir, err := os.MkdirTemp("", "cs")

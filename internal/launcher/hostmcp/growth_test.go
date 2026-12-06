@@ -36,8 +36,8 @@ func TestRetainCreation(t *testing.T) {
 func TestPlanGrowth(t *testing.T) {
 	ollama := hostmcp.PortEndpoint("ollama", 11434)
 	t.Run("added", func(t *testing.T) {
-		growth, err := hostmcp.PlanGrowth(setOf(bare("127.0.0.1", 8080)), setOf(mcpEndpoint("127.0.0.1", 8080, "codex:a")),
-			setOf(ollama), false)
+		growth, err := hostmcp.PlanGrowth(
+			setOf(bare("127.0.0.1", 8080)), setOf(mcpEndpoint("127.0.0.1", 8080, "codex:a")), setOf(ollama), false)
 		require.NoError(t, err)
 		require.Equal(t, []hostmcp.Endpoint{ollama}, growth.Added)
 		require.Equal(t, setOf(mcpEndpoint("127.0.0.1", 8080, "codex:a"), ollama), growth.Relay,
@@ -66,6 +66,8 @@ func TestPlanGrowth(t *testing.T) {
 		require.Equal(t, []hostmcp.Endpoint{remote, local}, growth.NewMCP)
 		require.Empty(t, growth.Relay.Endpoints)
 		require.True(t, hostmcp.HintsHostPorts(local), "a loopback address a localhost entry reaches is hinted")
+		require.True(t, hostmcp.HintsHostPorts(bare("localhost", 1)), "localhost is hinted")
+		require.True(t, hostmcp.HintsHostPorts(bare("::1", 1)), "::1 is hinted")
 		require.False(t, hostmcp.HintsHostPorts(remote), "another loopback address is not hinted")
 	})
 	t.Run("empty retained admits every growable entry", func(t *testing.T) {
@@ -89,6 +91,19 @@ func TestPlanGrowth(t *testing.T) {
 		require.Equal(t, []hostmcp.SkippedEntry{{Entry: ollama, Holder: bare("::1", 11434)}}, growth.Skipped)
 		require.Empty(t, growth.Added)
 		require.Equal(t, setOf(bare("::1", 11434)), growth.Relay)
+	})
+	t.Run("two added entries needing one listener fail", func(t *testing.T) {
+		_, err := hostmcp.PlanGrowth(hostmcp.Set{}, hostmcp.Set{},
+			setOf(mcpEndpoint("::1", 11434, "host_ports:a"), ollama), false)
+		var collision *hostmcp.CollisionError
+		require.ErrorAs(t, err, &collision)
+		require.Equal(t, "[::1]:11434", collision.Address)
+	})
+	t.Run("built-in collision with an unconfigured holder is skipped", func(t *testing.T) {
+		growth, err := hostmcp.PlanGrowth(setOf(bare("::1", 11434)), hostmcp.Set{}, setOf(ollama), true)
+		require.NoError(t, err)
+		require.NoError(t, growth.BuiltinOmitted, "an unconfigured holder is skipped, as for any added entry")
+		require.Equal(t, []hostmcp.SkippedEntry{{Entry: ollama, Holder: bare("::1", 11434)}}, growth.Skipped)
 	})
 	t.Run("built-in collision is omitted", func(t *testing.T) {
 		held := mcpEndpoint("::1", 11434, "codex:a")
