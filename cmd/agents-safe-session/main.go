@@ -134,7 +134,7 @@ func parseRelayFlags(args []string, stderr io.Writer) (relay.Config, error) {
 	flags.SetInterspersed(false)
 	generation := flags.String("generation", "", "generation directory as seen inside this container")
 	initialLease := flags.Duration("initial-lease-timeout", 0, "bound on the wait for the session's first lease")
-	endpoints := flags.StringArray("endpoint", nil, "host endpoint as host:port, repeated in the launch's sorted order")
+	endpoints := flags.StringArray("endpoint", nil, "host endpoint as host:port, repeated; none is valid")
 	if err := flags.Parse(args); err != nil {
 		return relay.Config{}, err
 	}
@@ -168,5 +168,5 @@ func printUsage(output io.Writer) {
 	fmt.Fprintln(output, "  agents-safe-session serve")
 	fmt.Fprintln(output, "  agents-safe-session wait-ready")
 	fmt.Fprintln(output, "  agents-safe-session run -- COMMAND [ARG...]")
-	fmt.Fprintln(output, "  agents-safe-session relay --generation DIR --endpoint HOST:PORT [--endpoint ...]")
+	fmt.Fprintln(output, "  agents-safe-session relay --generation DIR [--endpoint HOST:PORT ...]")
 }

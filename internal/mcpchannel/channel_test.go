@@ -60,3 +60,29 @@ func TestFrameRoundTrip(t *testing.T) {
 		t.Fatalf("round trip mismatch: %+v %+v", gotList, gotStatus)
 	}
 }
+
+// The launcher, the relay, and a session image built from another commit all derive names from this
+// function, so its output is part of the on-disk and on-wire contract and must never drift.
+func TestSocketNameForGolden(t *testing.T) {
+	if got := SocketNameFor("localhost:4000"); got != "e7cdc92bb.sock" {
+		t.Fatalf("SocketNameFor(localhost:4000) = %q, want e7cdc92bb.sock", got)
+	}
+}
+
+// The JSON keys are the wire contract between processes built from different commits.
+func TestFrameKeysArePinned(t *testing.T) {
+	var buffer bytes.Buffer
+	list := EndpointList{Endpoints: []ListedEndpoint{{Socket: "e1.sock", Listen: []string{"127.0.0.1:1"}}}}
+	status := Status{Addresses: []AddressStatus{{Address: "127.0.0.1:1", State: StateBound}}}
+	if err := WriteFrame(&buffer, list); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteFrame(&buffer, status); err != nil {
+		t.Fatal(err)
+	}
+	want := `{"endpoints":[{"socket":"e1.sock","listen":["127.0.0.1:1"]}]}` + "\n" +
+		`{"addresses":[{"address":"127.0.0.1:1","state":"bound","error":""}]}` + "\n"
+	if buffer.String() != want {
+		t.Fatalf("wire frames = %q, want %q", buffer.String(), want)
+	}
+}

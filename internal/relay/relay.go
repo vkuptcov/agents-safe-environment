@@ -8,6 +8,7 @@
 package relay
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -37,8 +39,9 @@ type Config struct {
 	// Generation is the absolute generation directory as seen inside this container. The sidecar
 	// mounts the project runtime parent, so this is a subdirectory of its mount and removable.
 	Generation string
-	// Endpoints are the host destinations in the launch's sorted order, which fixes each endpoint's
-	// socket index. Each is dialed exactly as configured.
+	// Endpoints are the host destinations as host:port, possibly none. Each is dialed exactly as
+	// configured and served on the socket named by mcpchannel.SocketNameFor, so order carries no
+	// meaning.
 	Endpoints []string
 	// InitialLeaseTimeout bounds the wait for the session's first lease. Expiry removes the socket
 	// entries but preserves the directory, because a live session may already have it bind-mounted.
@@ -54,13 +57,39 @@ func (config Config) validate() error {
 	if !filepath.IsAbs(config.Generation) {
 		return fmt.Errorf("generation directory %q is not absolute", config.Generation)
 	}
-	if len(config.Endpoints) == 0 {
-		return errors.New("at least one endpoint is required")
-	}
 	if config.InitialLeaseTimeout <= 0 {
 		return fmt.Errorf("initial lease timeout must be positive, got %s", config.InitialLeaseTimeout)
 	}
 	return nil
+}
+
+// endpointList builds what the lease sends `serve`: each endpoint's socket name and container listen
+// addresses. It fails on an endpoint that is not host:port, and on two endpoints that share a socket
+// name, because one socket cannot serve two destinations.
+func (config Config) endpointList() (mcpchannel.EndpointList, error) {
+	list := mcpchannel.EndpointList{Endpoints: make([]mcpchannel.ListedEndpoint, 0, len(config.Endpoints))}
+	owners := make(map[string]string, len(config.Endpoints))
+	for _, endpoint := range config.Endpoints {
+		host, portText, err := net.SplitHostPort(endpoint)
+		if err != nil {
+			return mcpchannel.EndpointList{}, fmt.Errorf("endpoint %q is not host:port: %w", endpoint, err)
+		}
+		port, err := strconv.Atoi(portText)
+		if err != nil {
+			return mcpchannel.EndpointList{}, fmt.Errorf("endpoint %q has a non-numeric port: %w", endpoint, err)
+		}
+		name := mcpchannel.SocketNameFor(endpoint)
+		if other, taken := owners[name]; taken {
+			return mcpchannel.EndpointList{}, fmt.Errorf(
+				"endpoints %q and %q share the socket name %s", other, endpoint, name)
+		}
+		owners[name] = endpoint
+		list.Endpoints = append(list.Endpoints, mcpchannel.ListedEndpoint{
+			Socket: name,
+			Listen: mcpchannel.ListenAddresses(host, port),
+		})
+	}
+	return list, nil
 }
 
 func (config Config) dial(ctx context.Context, address string) (net.Conn, error) {
@@ -86,12 +115,17 @@ func Run(ctx context.Context, config Config) error {
 		logger = log.New(io.Discard, "", 0)
 	}
 
-	paths := socketPaths(config)
+	list, err := config.endpointList()
+	if err != nil {
+		return err
+	}
+
+	paths := socketPaths(config.Generation, list)
 	if err := removeStaleSockets(paths, logger); err != nil {
 		return err
 	}
 
-	channel, err := bind(config, logger)
+	channel, err := bind(config.Generation, list, logger)
 	if err != nil {
 		return err
 	}
@@ -99,7 +133,7 @@ func Run(ctx context.Context, config Config) error {
 
 	established, leaseEnded := channel.serveControl()
 	channel.serveEndpoints(ctx, config, logger)
-	logger.Printf("relay bound %d endpoint socket(s) and %s", len(config.Endpoints), mcpchannel.ControlSocketName)
+	logger.Printf("relay bound %d endpoint socket(s) and %s", len(list.Endpoints), mcpchannel.ControlSocketName)
 
 	select {
 	case <-established:
@@ -151,12 +185,12 @@ func removeGeneration(generation string) error {
 }
 
 // socketPaths returns every path this sidecar owns, endpoint sockets first and control.sock last.
-func socketPaths(config Config) []string {
-	paths := make([]string, 0, len(config.Endpoints)+1)
-	for index := range config.Endpoints {
-		paths = append(paths, filepath.Join(config.Generation, mcpchannel.SocketName(index)))
+func socketPaths(generation string, list mcpchannel.EndpointList) []string {
+	paths := make([]string, 0, len(list.Endpoints)+1)
+	for _, endpoint := range list.Endpoints {
+		paths = append(paths, filepath.Join(generation, endpoint.Socket))
 	}
-	return append(paths, filepath.Join(config.Generation, mcpchannel.ControlSocketName))
+	return append(paths, filepath.Join(generation, mcpchannel.ControlSocketName))
 }
 
 // removeStaleSockets clears entries a previous sidecar left in this owned generation. An unexpected
@@ -197,6 +231,15 @@ type channel struct {
 	logger       *log.Logger
 	closeOnce    sync.Once
 
+	// list is sent on every lease. It is fixed for this sidecar's life: a larger set is a new sidecar.
+	list mcpchannel.EndpointList
+
+	// leaseMu guards the lease state. status is the latest one `serve` reported on the current lease,
+	// nil until the first arrives, and cleared when the lease ends.
+	leaseMu    sync.Mutex
+	leaseHeld  bool
+	leaseState *mcpchannel.Status
+
 	// shuttingDown is set before any listener is closed, so a probe accepted during shutdown can
 	// never answer Ready even though a lease is still nominally held.
 	shuttingDown atomic.Bool
@@ -205,10 +248,10 @@ type channel struct {
 // bind binds every endpoint socket and then control.sock, in that order, and starts no accept loop.
 // Startup is all-or-nothing: any failure removes the sockets already bound in this attempt, so no
 // launcher can mistake a partial set for a ready channel, and control.sock is never published.
-func bind(config Config, logger *log.Logger) (*channel, error) {
-	bound := &channel{logger: logger}
-	for index := range config.Endpoints {
-		path := filepath.Join(config.Generation, mcpchannel.SocketName(index))
+func bind(generation string, list mcpchannel.EndpointList, logger *log.Logger) (*channel, error) {
+	bound := &channel{logger: logger, list: list}
+	for _, endpoint := range list.Endpoints {
+		path := filepath.Join(generation, endpoint.Socket)
 		listener, err := listenUnix(path)
 		if err != nil {
 			bound.close()
@@ -217,7 +260,7 @@ func bind(config Config, logger *log.Logger) (*channel, error) {
 		bound.endpoints = append(bound.endpoints, listener)
 		bound.endpointPath = append(bound.endpointPath, path)
 	}
-	controlPath := filepath.Join(config.Generation, mcpchannel.ControlSocketName)
+	controlPath := filepath.Join(generation, mcpchannel.ControlSocketName)
 	control, err := listenUnix(controlPath)
 	if err != nil {
 		bound.close()
@@ -282,7 +325,6 @@ func (bound *channel) serveControl() (established <-chan struct{}, ended <-chan 
 	establishedSignal := make(chan struct{})
 	endedSignal := make(chan leaseOutcome, 1)
 	go func() {
-		var leaseHeld atomic.Bool
 		var establishedOnce sync.Once
 		for {
 			connection, err := bound.control.Accept()
@@ -291,7 +333,7 @@ func (bound *channel) serveControl() (established <-chan struct{}, ended <-chan 
 				// but there is nothing more this control socket can serve either way.
 				return
 			}
-			go bound.handleControl(connection, &leaseHeld, &establishedOnce, establishedSignal, endedSignal)
+			go bound.handleControl(connection, &establishedOnce, establishedSignal, endedSignal)
 		}
 	}()
 	return establishedSignal, endedSignal
@@ -299,7 +341,6 @@ func (bound *channel) serveControl() (established <-chan struct{}, ended <-chan 
 
 func (bound *channel) handleControl(
 	connection net.Conn,
-	leaseHeld *atomic.Bool,
 	establishedOnce *sync.Once,
 	establishedSignal chan struct{},
 	endedSignal chan leaseOutcome,
@@ -313,30 +354,82 @@ func (bound *channel) handleControl(
 	_ = connection.SetReadDeadline(time.Time{})
 	switch role[0] {
 	case mcpchannel.RoleProbe:
-		// Ready only once the lease exists and the channel is not shutting down, so a launcher never
-		// starts a command against a channel whose container side has not attached or is closing.
-		answer := mcpchannel.NotReady
-		if leaseHeld.Load() && !bound.shuttingDown.Load() {
-			answer = mcpchannel.Ready
-		}
-		_, _ = connection.Write([]byte{answer})
+		bound.answerProbe(connection)
 		_ = connection.Close()
 	case mcpchannel.RoleLease:
-		if !leaseHeld.CompareAndSwap(false, true) {
+		if !bound.takeLease() {
 			_, _ = connection.Write([]byte{mcpchannel.Refused})
 			_ = connection.Close()
 			return
 		}
 		establishedOnce.Do(func() { close(establishedSignal) })
-		// The lease sends no further data. A clean read to EOF returns nil and proves the session is
-		// gone; any read error is an internal failure that must preserve the generation.
-		_, copyErr := io.Copy(io.Discard, connection)
+		leaseErr := bound.holdLease(connection)
 		_ = connection.Close()
-		leaseHeld.Store(false)
+		bound.releaseLease()
 		// The channel is buffered and written once; a second lease cannot reach here.
-		endedSignal <- leaseOutcome{err: copyErr}
+		endedSignal <- leaseOutcome{err: leaseErr}
 	default:
 		_ = connection.Close()
+	}
+}
+
+// answerProbe replies ReadyWithStatus and the latest status only once the lease exists, `serve` has
+// reported at least once, and the channel is not shutting down. A launcher therefore never starts a
+// command against a channel whose container side has not attached, has not finished binding, or is
+// closing.
+func (bound *channel) answerProbe(connection net.Conn) {
+	bound.leaseMu.Lock()
+	status := bound.leaseState
+	ready := bound.leaseHeld && status != nil && !bound.shuttingDown.Load()
+	bound.leaseMu.Unlock()
+	if !ready {
+		_, _ = connection.Write([]byte{mcpchannel.NotReady})
+		return
+	}
+	if _, err := connection.Write([]byte{mcpchannel.ReadyWithStatus}); err != nil {
+		return
+	}
+	_ = mcpchannel.WriteFrame(connection, status)
+}
+
+// takeLease claims the single lease slot.
+func (bound *channel) takeLease() bool {
+	bound.leaseMu.Lock()
+	defer bound.leaseMu.Unlock()
+	if bound.leaseHeld {
+		return false
+	}
+	bound.leaseHeld = true
+	return true
+}
+
+// releaseLease frees the slot and forgets the status, which describes a session that is gone.
+func (bound *channel) releaseLease() {
+	bound.leaseMu.Lock()
+	defer bound.leaseMu.Unlock()
+	bound.leaseHeld = false
+	bound.leaseState = nil
+}
+
+// holdLease sends the endpoint list, then stores each status frame until the lease ends. A nil error
+// is clean EOF and proves the session is gone; any other error, including a malformed frame or a
+// failed list write, is an internal failure that must preserve the generation.
+func (bound *channel) holdLease(connection net.Conn) error {
+	if err := mcpchannel.WriteFrame(connection, bound.list); err != nil {
+		return fmt.Errorf("send endpoint list: %w", err)
+	}
+	reader := bufio.NewReader(connection)
+	for {
+		var status mcpchannel.Status
+		if err := mcpchannel.ReadFrame(reader, &status); err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			return fmt.Errorf("read lease status: %w", err)
+		}
+		bound.leaseMu.Lock()
+		bound.leaseState = &status
+		bound.leaseMu.Unlock()
 	}
 }
 

@@ -233,8 +233,8 @@ func unusedApplication() application {
 	}
 }
 
-// The relay sidecar selects this mode through its Docker command, so the endpoint order on the
-// command line is the launch's sorted order and fixes each endpoint's socket index.
+// The relay sidecar selects this mode through its Docker command. Endpoints keep their command-line
+// order; their socket names come from their addresses, not from that order.
 func TestRunCLIForwardsRelayConfiguration(t *testing.T) {
 	var stderr bytes.Buffer
 	var captured relay.Config
@@ -272,6 +272,31 @@ func TestRunCLIForwardsRelayConfiguration(t *testing.T) {
 	}
 	if captured.Log == nil {
 		t.Fatal("the relay must receive a logger for endpoint and connection diagnostics")
+	}
+}
+
+// An empty forwarded set still gets a relay, so the relay flags accept no endpoint at all.
+func TestRunCLIAcceptsRelayWithoutEndpoints(t *testing.T) {
+	var stderr bytes.Buffer
+	var captured relay.Config
+	app := unusedApplication()
+	app.relay = func(_ context.Context, config relay.Config) error {
+		captured = config
+		return nil
+	}
+	got := runCLI(
+		context.Background(),
+		[]string{"relay", "--generation", "/run/g", "--initial-lease-timeout", "60s"},
+		strings.NewReader(""),
+		io.Discard,
+		&stderr,
+		app,
+	)
+	if got != 0 {
+		t.Fatalf("exit code = %d, want 0; stderr=%q", got, stderr.String())
+	}
+	if len(captured.Endpoints) != 0 {
+		t.Fatalf("endpoints = %#v, want none", captured.Endpoints)
 	}
 }
 
