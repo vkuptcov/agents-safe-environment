@@ -156,30 +156,20 @@ func socketFor(generationDir string, address string) string {
 }
 
 // probe asks the channel whether it is ready, as a launcher does.
-func probe(t *testing.T, generationDir string) byte {
+func probe(t *testing.T, generationDir string) bool {
 	t.Helper()
-	answer, _ := probeStatus(t, generationDir)
-	return answer
+	ready, _ := probeStatus(t, generationDir)
+	return ready
 }
 
-// probeStatus is probe plus the status frame that follows a ReadyWithStatus answer.
-func probeStatus(t *testing.T, generationDir string) (byte, mcpchannel.Status) {
+// probeStatus is probe plus the status frame that follows a ready answer.
+func probeStatus(t *testing.T, generationDir string) (bool, mcpchannel.Status) {
 	t.Helper()
-	connection, err := net.Dial("unix", controlPath(generationDir))
-	require.NoError(t, err, "the probe must connect")
-	defer connection.Close()
-	_, err = connection.Write([]byte{mcpchannel.RoleProbe})
-	require.NoError(t, err, "the probe must send its role byte")
-	answer := make([]byte, 1)
-	_ = connection.SetReadDeadline(time.Now().Add(testBound))
-	_, err = io.ReadFull(connection, answer)
-	require.NoError(t, err, "the probe must read one readiness byte")
-	var status mcpchannel.Status
-	if answer[0] == mcpchannel.ReadyWithStatus {
-		require.NoError(t, mcpchannel.ReadFrame(bufio.NewReader(connection), &status),
-			"a ready answer carries one status frame")
-	}
-	return answer[0], status
+	ctx, cancel := context.WithTimeout(context.Background(), testBound)
+	defer cancel()
+	ready, status, err := mcpchannel.Probe(ctx, controlPath(generationDir))
+	require.NoError(t, err, "the probe must get an answer")
+	return ready, status
 }
 
 // nonce drives the byte path: through an endpoint socket, out to the sentinel, and back.
@@ -275,9 +265,9 @@ func TestRelayProbeReportsNotReadyUntilTheLeaseExists(t *testing.T) {
 	_, done := start(t, relay.Config{Generation: generationDir, Endpoints: []string{server.address()}})
 	awaitFile(t, controlPath(generationDir))
 
-	require.Equal(t, mcpchannel.NotReady, probe(t, generationDir), "a bound channel with no lease is not ready")
+	require.False(t, probe(t, generationDir), "a bound channel with no lease is not ready")
 	holder := leaseReady(t, generationDir)
-	require.Eventually(t, func() bool { return probe(t, generationDir) == mcpchannel.ReadyWithStatus },
+	require.Eventually(t, func() bool { return probe(t, generationDir) },
 		testBound, 5*time.Millisecond, "the channel is ready once the lease exists")
 
 	// Readiness never touches a host MCP server: probing a data socket would hand the real server a
@@ -295,7 +285,7 @@ func TestRelayRefusesASecondLeaseWhileOneIsHeld(t *testing.T) {
 	awaitFile(t, controlPath(generationDir))
 
 	holder := leaseReady(t, generationDir)
-	require.Eventually(t, func() bool { return probe(t, generationDir) == mcpchannel.ReadyWithStatus },
+	require.Eventually(t, func() bool { return probe(t, generationDir) },
 		testBound, 5*time.Millisecond, "the first lease must establish")
 
 	second := lease(t, generationDir)
@@ -318,7 +308,7 @@ func TestRelayEstablishedLeaseEOFRemovesTheGenerationAndExits(t *testing.T) {
 	awaitFile(t, controlPath(generationDir))
 
 	holder := leaseReady(t, generationDir)
-	require.Eventually(t, func() bool { return probe(t, generationDir) == mcpchannel.ReadyWithStatus },
+	require.Eventually(t, func() bool { return probe(t, generationDir) },
 		testBound, 5*time.Millisecond, "the lease must establish")
 	require.NoError(t, holder.Close(), "the session's lease closes when the container dies")
 
@@ -361,7 +351,7 @@ func TestRelaySignalWhileLeasedPreservesTheGenerationInode(t *testing.T) {
 	awaitFile(t, controlPath(generationDir))
 	holder := leaseReady(t, generationDir)
 	defer holder.Close()
-	require.Eventually(t, func() bool { return probe(t, generationDir) == mcpchannel.ReadyWithStatus },
+	require.Eventually(t, func() bool { return probe(t, generationDir) },
 		testBound, 5*time.Millisecond, "the lease must establish")
 
 	cancel()
@@ -407,7 +397,7 @@ func TestRelayRemovesOnlyItsOwnGenerationNeverAParentOrSibling(t *testing.T) {
 	_, done := start(t, relay.Config{Generation: own, Endpoints: []string{server.address()}})
 	awaitFile(t, controlPath(own))
 	holder := leaseReady(t, own)
-	require.Eventually(t, func() bool { return probe(t, own) == mcpchannel.ReadyWithStatus },
+	require.Eventually(t, func() bool { return probe(t, own) },
 		testBound, 5*time.Millisecond, "the lease must establish")
 	require.NoError(t, holder.Close(), "the lease must close")
 	require.NoError(t, <-done, "lease EOF ends the relay cleanly")
@@ -520,7 +510,7 @@ func TestRelaySendsListOnEveryLease(t *testing.T) {
 		holder := lease(t, generationDir)
 		require.Equal(t, want, holder.list(t), "lease %d must receive the full list", round)
 		holder.report(t, mcpchannel.Status{})
-		require.Eventually(t, func() bool { return probe(t, generationDir) == mcpchannel.ReadyWithStatus },
+		require.Eventually(t, func() bool { return probe(t, generationDir) },
 			testBound, 5*time.Millisecond, "lease %d must become ready", round)
 
 		cancel()
@@ -536,10 +526,10 @@ func TestProbeNotReadyUntilFirstStatus(t *testing.T) {
 
 	holder := lease(t, generationDir)
 	holder.list(t)
-	require.Equal(t, mcpchannel.NotReady, probe(t, generationDir), "a lease without a status is not ready")
+	require.False(t, probe(t, generationDir), "a lease without a status is not ready")
 
 	holder.report(t, mcpchannel.Status{})
-	require.Eventually(t, func() bool { return probe(t, generationDir) == mcpchannel.ReadyWithStatus },
+	require.Eventually(t, func() bool { return probe(t, generationDir) },
 		testBound, 5*time.Millisecond, "the first status makes the channel ready")
 
 	require.NoError(t, holder.Close(), "the lease must close")
@@ -562,8 +552,8 @@ func TestProbeReturnsLatestStatus(t *testing.T) {
 
 	holder.report(t, failed)
 	require.Eventually(t, func() bool {
-		answer, status := probeStatus(t, generationDir)
-		return answer == mcpchannel.ReadyWithStatus && status.Addresses[0].State == mcpchannel.StateFailed
+		ready, status := probeStatus(t, generationDir)
+		return ready && status.Addresses[0].State == mcpchannel.StateFailed
 	}, testBound, 5*time.Millisecond, "the probe carries the first status")
 
 	holder.report(t, bound)
@@ -618,7 +608,7 @@ func TestRelayRunsWithZeroEndpoints(t *testing.T) {
 	holder := lease(t, generationDir)
 	require.Empty(t, holder.list(t).Endpoints, "an empty set sends an empty list")
 	holder.report(t, mcpchannel.Status{})
-	require.Eventually(t, func() bool { return probe(t, generationDir) == mcpchannel.ReadyWithStatus },
+	require.Eventually(t, func() bool { return probe(t, generationDir) },
 		testBound, 5*time.Millisecond, "an empty channel becomes ready like any other")
 
 	require.NoError(t, holder.Close(), "the lease must close")

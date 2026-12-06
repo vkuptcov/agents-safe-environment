@@ -1,11 +1,9 @@
 package launcher
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
-	"net"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -709,7 +707,7 @@ func (attempt *launchAttempt) awaitChannelReady(
 	defer cancel()
 	var lastProbe error
 	for {
-		ready, status, err := probeChannelReady(readyCtx, channel.ControlPath())
+		ready, status, err := mcpchannel.Probe(readyCtx, channel.ControlPath())
 		if err == nil && ready {
 			return status, nil
 		}
@@ -752,41 +750,6 @@ func (attempt *launchAttempt) requireHostMCPContainersAlive(ctx context.Context,
 		}
 	}
 	return nil
-}
-
-// probeChannelReady asks the channel whether every endpoint is bound and the lease exists, and returns the
-// bind status the session reported. A relay that answers with the legacy ready byte carries no status.
-//
-// Readiness is never probed on a data socket: connecting to one would make the relay dial the real
-// host MCP server and hand it a connection that immediately closes, which is a visible, confusing
-// event on a server the launcher does not own.
-func probeChannelReady(ctx context.Context, controlPath string) (bool, mcpchannel.Status, error) {
-	var dialer net.Dialer
-	connection, err := dialer.DialContext(ctx, "unix", controlPath)
-	if err != nil {
-		return false, mcpchannel.Status{}, err
-	}
-	defer connection.Close()
-	_ = connection.SetDeadline(time.Now().Add(5 * time.Second))
-	if _, err := connection.Write([]byte{mcpchannel.RoleProbe}); err != nil {
-		return false, mcpchannel.Status{}, err
-	}
-	reader := bufio.NewReader(connection)
-	answer, err := reader.ReadByte()
-	if err != nil {
-		return false, mcpchannel.Status{}, err
-	}
-	switch answer {
-	case mcpchannel.ReadyWithStatus:
-		var status mcpchannel.Status
-		if err := mcpchannel.ReadFrame(reader, &status); err != nil {
-			return false, mcpchannel.Status{}, err
-		}
-		return true, status, nil
-	case mcpchannel.Ready:
-		return true, mcpchannel.Status{}, nil
-	}
-	return false, mcpchannel.Status{}, nil
 }
 
 // adoptedChannel reads a running session's channel from its label, so a reusing launcher works with

@@ -10,6 +10,7 @@ package mcpchannel
 
 import (
 	"bufio"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -18,6 +19,7 @@ import (
 	"net"
 	"net/netip"
 	"strconv"
+	"time"
 )
 
 // ControlSocketName is bound last and removed first. Its existence is a truthful signal that the
@@ -161,4 +163,43 @@ func CloseWrite(connection net.Conn) {
 	if half, ok := connection.(interface{ CloseWrite() error }); ok {
 		_ = half.CloseWrite()
 	}
+}
+
+// probeTimeout bounds one probe exchange once connected, so a relay that accepts and never answers cannot hang
+// the caller past its own context.
+const probeTimeout = 5 * time.Second
+
+// Probe asks the channel whether every endpoint is bound and the lease exists, and returns the bind status the
+// session reported. A relay that answers with the legacy Ready byte carries no status, and any other answer is
+// not ready.
+//
+// Readiness is never probed on a data socket: connecting to one would make the relay dial the real
+// host MCP server and hand it a connection that immediately closes, which is a visible, confusing
+// event on a server the launcher does not own.
+func Probe(ctx context.Context, controlPath string) (ready bool, status Status, err error) {
+	var dialer net.Dialer
+	connection, err := dialer.DialContext(ctx, "unix", controlPath)
+	if err != nil {
+		return false, Status{}, err
+	}
+	defer connection.Close()
+	_ = connection.SetDeadline(time.Now().Add(probeTimeout))
+	if _, err := connection.Write([]byte{RoleProbe}); err != nil {
+		return false, Status{}, err
+	}
+	reader := bufio.NewReader(connection)
+	answer, err := reader.ReadByte()
+	if err != nil {
+		return false, Status{}, err
+	}
+	switch answer {
+	case ReadyWithStatus:
+		if err := ReadFrame(reader, &status); err != nil {
+			return false, Status{}, err
+		}
+		return true, status, nil
+	case Ready:
+		return true, Status{}, nil
+	}
+	return false, Status{}, nil
 }
