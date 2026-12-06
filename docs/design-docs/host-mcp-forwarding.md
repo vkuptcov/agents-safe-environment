@@ -10,7 +10,8 @@ Scope:
 - the container-local listeners that reproduce those host addresses and ports inside the session container;
 - the per-session host relay that reaches host loopback services, and its lifetime and single-instance rules;
 - the Unix-socket channel between the two, its mount, and the access control it relies on;
-- creation-time configuration, reuse compatibility, and visibility of the forwarded endpoint set;
+- creation-time configuration, reuse compatibility, and visibility of the forwarded endpoint set; how the set grows
+  after creation is owned by [Growing the Forwarded Set](host-port-growth.md);
 - the security boundary this feature widens, and what it deliberately still refuses.
 
 ## Purpose and Intent
@@ -124,9 +125,9 @@ Five decisions carry the design, and each one closes a class of failure rather t
   and the session container records that path in a label. Successive containers for one worktree reuse the project
   key and the container name, so a directory keyed only by project would let a departing relay delete the channel of
   the session that replaced it.
-- The forwarded set is fixed at container creation, passed in as an environment variable, and recorded as a reuse
-  label, exactly like the Codex-home and personal-skills mounts. The socket directory is a bind mount, and
-  `docker exec` cannot add one.
+- The channel is fixed at container creation, and its location is passed in as an environment variable. The socket
+  directory is a bind mount, and `docker exec` cannot add one. The endpoint set is not fixed: the relay sends it to
+  `serve` on the lease, so a launch can grow it ([Growing the Forwarded Set](host-port-growth.md)).
 
 Both forwarders are Go code in the image this project already ships and already trusts. No `socat`, no shell, and no
 new image package participates in the data path.
@@ -144,7 +145,8 @@ had something exact to falsify; the verdict and its tested environment are in [O
 - `codex-safe`, `claude-safe`, and `agents-safe` resolve the same endpoint union for one shared session.
 - The forwarded endpoint set is printed before launch, so a boundary widening is never silent.
 - `--no-host-ports` disables discovery, the `[host_ports]` entries, both forwarders, the relay, and the mount.
-- A container is reused only when its forwarded endpoint set matches the current resolution.
+- A container is reused when its creation-time fingerprint matches; a launch can then add `[host_ports]` entries to
+  its forwarded set, and never removes one.
 - A configured set that cannot be represented by distinct container listeners fails preflight with a named collision.
 - A stopped session's relay never disturbs the channel of the session that replaces it.
 - An unreadable or malformed trusted product config never silently drops a configured endpoint.
@@ -237,9 +239,10 @@ Failure behavior is fail-closed, matching the launcher's existing preflight styl
 - An absent individual product config is not an error. If neither source yields an eligible endpoint, no forwarder,
   mount, or relay exists.
 
-An empty endpoint set is the zero-cost path: no environment variable, no mount, no relay, no listener, and no banner
-line. A user who removed the built-in host port and has no local MCP servers sees the launcher behave exactly as
-before.
+An empty endpoint set no longer skips the channel. A session with forwarding enabled and a usable channel directory
+gets the mount, the environment variable, and a relay that serves zero endpoints, so that the session can grow. It has
+no listener and no banner line. Only `--no-host-ports` (or its configuration forms) and a session without a usable
+channel directory skip the channel; see [Command Interface and Visibility](#6-command-interface-and-visibility).
 
 Discovery reads only the product sources named above. It does not resolve Codex profiles/project/CLI overrides or
 Claude repository `.mcp.json`, plugins, and managed settings. This is a fail-closed gap: an endpoint discovery misses
@@ -260,8 +263,9 @@ otherwise be a host TCP port, and it is the reason this design needs no network-
   would entangle two lifetimes for no reason.
 - Sidecar target: the project runtime parent, so the sidecar can remove its own generation directory after the
   established session lease reaches EOF. It is the only mount the sidecar receives.
-- Socket per endpoint: `e<index>.sock`, indexed over the sorted endpoint list. Neither side derives a socket name from
-  an address, so no escaping rule has to agree across the mount.
+- Socket per endpoint: `e<digest>.sock`, where `<digest>` is eight hex characters of the SHA-256 of the endpoint
+  address, defined once by `mcpchannel.SocketNameFor`. The name depends on the address alone, so an endpoint keeps its
+  socket when the set around it grows or reorders. The relay sends the names to `serve`; `serve` never derives one.
 - Control socket: `control.sock`, carrying the readiness and lease protocol defined in
   [Relay Sidecar](#4-relay-sidecar). It carries no MCP traffic.
 - Mode: each socket is `0600` and owned by the invoking user. Sysbox maps that identity into the session container the
@@ -319,26 +323,32 @@ processes, no user-space secret would help, because they can read it.
 
 #### Path constraints
 
-`XDG_RUNTIME_DIR` must be set and must be a directory owned by the invoking user. If it is not, and the endpoint set
-is non-empty, the launch fails with that diagnostic rather than falling back to a world-traversable temporary
-directory. The full socket path must also fit the platform's `sockaddr_un` limit of 108 bytes; the launcher validates
-this during preflight, because the failure is otherwise a confusing `bind` error at container start. The generation
-identifier is sized with that budget in mind.
+`XDG_RUNTIME_DIR` must be set and must be a directory owned by the invoking user. If it is not, and the resolution has
+explicit entries, the launch fails with that diagnostic rather than falling back to a world-traversable temporary
+directory. With an empty set or only the built-in port, the session is created without a channel and cannot grow; see
+[Host Port Forwarding](host-port-forwarding.md#5-explicit-requests-and-the-built-in-default). The full socket path
+must also fit the platform's `sockaddr_un` limit of 108 bytes; the launcher validates this during preflight, because
+the failure is otherwise a confusing `bind` error at container start. The generation identifier is sized with that
+budget in mind.
 
 ### 3. Container Forwarders
 
 Every forwarded endpoint is served inside the container by `agents-safe-session serve`, the process that already owns
 container bootstrap and supervision.
 
-The launcher passes the resolved set at container creation as JSON, so no ad-hoc separator has to be escaped:
+The launcher passes only the channel location at container creation:
 
 ```text
-AGENTS_SAFE_HOST_MCP=[{"listen":["127.0.0.1:64342"],"socket":"/run/agents-safe-host-mcp/e0.sock"}]
+AGENTS_SAFE_HOST_MCP=/run/agents-safe-host-mcp
 ```
+
+The endpoint set arrives over the lease (see [Relay Sidecar](#4-relay-sidecar)) as a list of socket names and
+container listen addresses, so it can grow while the session lives. An absent or empty variable means the session has
+no channel and takes no lease.
 
 `serve` starts the forwarders after account bootstrap and before it opens the manager listener, so the first wrapper's
 acknowledgement continues to mean the environment is ready. In that window it also opens the sidecar lease described
-in [Relay Sidecar](#4-relay-sidecar). For each endpoint, `serve`:
+in [Relay Sidecar](#4-relay-sidecar) and receives the list. For each endpoint in the list, `serve`:
 
 1. listens on every address in `listen`, in the container's network namespace;
 2. accepts connections and dials the endpoint's Unix socket for each one;
@@ -356,15 +366,23 @@ A privileged port needs no special handling: `serve` is root by contract in
 The forwarder is a byte pipe. It does not parse HTTP, MCP frames, or TLS, so streamable HTTP, Server-Sent Events, and
 long-lived MCP sessions pass through unchanged and without a timeout of their own.
 
-A listener that cannot bind fails `serve` and the container exits with that diagnostic. A forwarded endpoint that
-silently did not bind would surface later as an unexplained MCP failure inside Codex.
+A listener that cannot bind at bootstrap fails `serve` and the container exits with that diagnostic. A forwarded
+endpoint that silently did not bind would surface later as an unexplained MCP failure inside Codex.
+
+During live growth the rule differs, because the session already holds work. `serve` keys listeners by listen
+address. When a new list arrives, it binds the addresses it lacks and keeps the ones it has. An added address that a
+process inside the session already uses does not fail `serve`: `serve` reports it as `failed` in its status, retries
+it in the background, and reports each change. Addresses that bound stay bound, also when another leg of the same
+`localhost` entry failed. A listener whose address no entry owns any longer is never closed; it closes each accepted
+connection and logs it. When an entry leaves the set and another entry with the same address joins, the existing
+listener dials the new entry's socket.
 
 The two `localhost` legs are the one exception, because they are derived rather than requested. A container whose
 network namespace has no IPv6 cannot bind `[::1]`, and failing the launch there would make an unrelated host setting
 break every session for a user whose only mistake was writing the most natural form of the URL. So for a `localhost`
-endpoint at least one leg must bind; a leg that fails because its address family is unavailable is logged and
-skipped. An explicitly configured `127.0.0.1` or `::1` keeps the all-or-nothing rule above, because the user named
-that address and a silent substitution would answer a question they did not ask.
+endpoint at least one leg must bind; a leg that fails because its address family is unavailable is logged and skipped
+and reported to the relay as `skipped`. An explicitly configured `127.0.0.1` or `::1` keeps the all-or-nothing rule
+above, because the user named that address and a silent substitution would answer a question they did not ask.
 
 A dial failure affects only the connection that caused it. The forwarder closes that connection, logs the endpoint and
 error, and keeps listening. A host MCP server that restarts is reachable again on the next connection without
@@ -373,7 +391,8 @@ restarting the container.
 ### 4. Relay Sidecar
 
 The relay is one container per session, running the pinned image's `agents-safe-session relay` mode. It serves the
-session's Unix sockets and dials the host loopback endpoints.
+session's Unix sockets and dials the host loopback endpoints. It may serve zero endpoints: it then binds only
+`control.sock` and takes the lease, which gives every channel one lifetime and cleanup rule.
 
 #### Why a container
 
@@ -459,7 +478,8 @@ Every sidecar carries these identity labels, for operator diagnostics rather tha
   session containers and existing session-discovery filters;
 - `agents-safe.project-path`, the canonical worktree path;
 - `agents-safe.host-uid`, the invoking host UID;
-- `agents-safe.host-mcp`, the canonical sorted endpoint set;
+- `agents-safe.host-mcp`, the canonical sorted endpoint set the relay serves, which is the retained set of the next
+  launch (an empty set is an empty list);
 - `agents-safe.host-mcp-channel`, the exact generation directory;
 - `agents-safe.host-mcp-image`, the immutable image ID.
 
@@ -487,23 +507,31 @@ session container continues to mount only the generation directory itself.
 
 #### Lease and readiness
 
-`control.sock` carries a small protocol that does two jobs: it tells launchers when the channel is ready, and it tells
-the sidecar when the session is gone. A connection announces its role in one byte.
+`control.sock` carries a small protocol that does three jobs: it tells launchers when the channel is ready, it tells
+the sidecar when the session is gone, and it carries the endpoint list and the bind status between the sidecar and
+`serve`. A connection announces its role in one byte. After the role byte, the lease and the probe reply carry
+newline-delimited JSON frames defined in `internal/mcpchannel`.
 
-- Lease: `serve` opens exactly one lease connection and holds it for the session's life. It sends its role byte and
-  no further data.
-- Probe: a launcher connects, reads one readiness byte, and closes.
+- Lease: `serve` opens exactly one lease connection and holds it for the session's life. It sends its role byte. The
+  relay answers with one frame, the endpoint list: for each endpoint its socket name and its container listen
+  addresses. `serve` binds what it lacks and sends a status frame for every listen address (`bound`, `failed` with
+  the error, or `skipped` for an unavailable address family), and a new status whenever a background retry changes
+  one. A fatal bootstrap failure sends no status: `serve` closes the lease and fails bootstrap.
+- Probe: a launcher connects and reads one readiness byte, then closes. A ready relay answers `S` followed by one
+  status frame, the latest one `serve` reported; `N` means not ready. The launcher still accepts the earlier bare `R`
+  and treats it as ready with no status.
 
 Startup is all-or-nothing, in this order:
 
 1. For each expected path in this owned generation, remove a stale Unix-socket entry left by a previous sidecar. An
    unexpected non-socket entry is an error and is never removed.
-2. Bind every endpoint socket. On any failure, remove every socket already bound in this attempt and exit nonzero.
+2. Bind every endpoint socket. On any failure, remove every socket already bound in this attempt and exit nonzero. An
+   empty set binds none.
 3. Bind `control.sock` last, and only then begin accepting on the endpoint sockets.
 
 Binding `control.sock` last is what makes it a truthful signal: it cannot exist while the endpoint set is partial. A
-probe reports ready only once the lease also exists, so a launcher never starts a command against a channel whose
-container side has not attached yet.
+probe reports ready only once the lease also exists and `serve` has reported its first status, so a launcher never
+starts a command against a channel whose container side has not attached or bound yet.
 
 `serve` connects the lease during bootstrap, before it opens the session-manager listener. That keeps the existing
 contract from [`go-session-manager.md`](go-session-manager.md) exactly as it is: the first wrapper's acknowledgement
@@ -586,28 +614,29 @@ sequenceDiagram
     User->>Launcher: Run a launcher in a Git working tree
     Launcher->>Launcher: Resolve product state, then read trusted Codex and Claude MCP scopes
     Launcher->>Launcher: Union loopback endpoints, then reject listener collisions
-    alt Endpoint set is empty
+    alt Forwarding is disabled, or no channel directory is usable
         Launcher->>HostDocker: Create or reuse with no host-MCP configuration
-    else Endpoint set is non-empty
+    else Forwarding is enabled, whatever the set holds
         Launcher->>Launcher: Create a 0700 candidate generation directory
         Launcher->>HostDocker: Inspect the deterministic session name
         alt Session container is absent
             Launcher->>HostDocker: Pull the image if absent, then resolve it to an immutable ID
             Launcher->>HostDocker: Create the sidecar from the resolved image ID
-            Relay->>Relay: Bind all endpoint sockets, then control.sock
+            Relay->>Relay: Bind all endpoint sockets (none for an empty set), then control.sock
             Launcher->>HostDocker: Create the session from the same ID, with MCP configuration
             HostDocker->>Serve: Start bootstrap
-            Serve->>Serve: Bind one container listener per concrete address
             Serve->>Relay: Open the lifetime lease on control.sock
+            Relay->>Serve: Send the endpoint list
+            Serve->>Serve: Bind one container listener per concrete address, then report status
             Serve->>Serve: Open the session-manager listener
         else Session container is running
             Launcher->>Launcher: Require a matching agents-safe.launch-config fingerprint
             Launcher->>Launcher: Adopt the channel from agents-safe.host-mcp-channel
             Launcher->>Launcher: Adopt the session container's inspected image ID
             Launcher->>Launcher: Remove the unused candidate directory
-            opt Sidecar is gone
-                Launcher->>HostDocker: Recreate it under the same name and image ID
-                Serve->>Relay: Retry the lease
+            opt Sidecar is gone, or the launch adds entries
+                Launcher->>HostDocker: Recreate it with the relay set, under the same name and image ID
+                Serve->>Relay: Retry the lease and receive the new list
             end
         end
         Launcher->>Relay: Probe control.sock until ready, with a bounded timeout
@@ -626,12 +655,15 @@ sequenceDiagram
 
 Reuse uses the labels differently, and the distinction matters:
 
-- `agents-safe.launch-config` is compared. Its canonical input includes `no_host_ports` and the sorted `host:port`
-  endpoint list defined by [Project Launcher Configuration](project-launcher-configuration.md#4-parameter-classes-and-active-containers).
-- `agents-safe.host-mcp` carries the full sorted relay list (MCP endpoints plus the `[host_ports]` entries), or the
-  literal `absent`. It is not an independent reuse predicate. A matching reuse rebuilds a dead or removed sidecar
-  from the launch's own set, which equals this record. A forced restart of a stopped session with a fingerprint
-  mismatch rebuilds it from this record. A forced join of a running session with a mismatch leaves the relay alone.
+- `agents-safe.launch-config` is compared. Its canonical input includes the resolved "forwarding disabled" value and
+  no endpoint list; see [Project Launcher Configuration](project-launcher-configuration.md#4-parameter-classes-and-active-containers).
+- `agents-safe.host-mcp` of the session container carries the sorted relay list (MCP endpoints plus the `[host_ports]`
+  entries) recorded at creation, an empty list for a channel with an empty set, or the literal `absent` for a session
+  without a channel. It is not a reuse predicate. A launch that joins or restarts a session computes the relay set
+  from it with the formula of [Growing the Forwarded Set](host-port-growth.md#1-growth-on-launch): the retained set
+  plus the entries that `[host_ports]` and the built-in port add. A forced restart of a stopped session with a
+  fingerprint mismatch rebuilds the relay from this record only. A forced join of a running session with a mismatch
+  leaves the relay alone.
 - `agents-safe.host-mcp-channel` is read, never compared. It carries the absolute generation directory of the running
   container. A reusing launcher has already created its own candidate directory, which necessarily differs; it adopts
   the label's directory and removes its candidate.
@@ -647,9 +679,10 @@ The inspected session image ID is also read rather than compared with the later 
 session reuse remains authoritative, but any replacement sidecar must match the already-running session rather than a
 mutable tag or a new `--image` value.
 
-Editing either trusted product config while a session runs therefore does not change that session. The container's
-listeners, mount, and relay endpoints are all creation-time state. The next launch resolves the new set and reports a
-fingerprint mismatch until the active session ends.
+Editing either trusted product config while a session runs therefore does not change that session. A new MCP endpoint
+in a product configuration is named in one warning per launch and forwarded only in a new session. Editing
+`[host_ports]` does change it: the next launch adds the new entries to the relay and the container listeners, and
+an entry that was removed stays forwarded until the session restarts.
 
 ### 6. Command Interface and Visibility
 
@@ -658,16 +691,19 @@ Requiring a flag for every launch would reintroduce the problem it solves.
 
 One option controls it:
 
-- `--no-host-ports`: skip discovery and the `[host_ports]` entries entirely. No product config read, no forwarders,
-  no mount, no relay, and the diagnostic host-MCP label records `absent`. `common.no_host_ports` sets it in
-  configuration; `common.no_host_mcp` is a silent alias. The flag `--no-host-mcp` no longer exists.
+- `--no-host-ports`: skip discovery and the `[host_ports]` entries entirely. No product config read, no forwarders, no
+  mount, no relay, and the diagnostic host-MCP label records `absent`. Such a session cannot grow.
+  `common.no_host_ports` sets it in configuration; `common.no_host_mcp` is a silent alias. The flag `--no-host-mcp` no
+  longer exists.
 
 The flag selects creation-time state, so it cannot narrow a session that is already forwarding: the mount exists and
 `docker exec` cannot remove it. A `--no-host-ports` command against a live forwarding session therefore changes the
-creation-time fingerprint and is rejected by [Launch Sequence and Reuse](#5-launch-sequence-and-reuse).
+creation-time fingerprint (it records "forwarding disabled") and is rejected by
+[Launch Sequence and Reuse](#5-launch-sequence-and-reuse).
 
 Because it widens the security boundary, a non-empty set is always printed before the command starts, in the same
-place the launcher prints an image override:
+place the launcher prints an image override. A launch that adds entries to a live session also prints
+`Adding host endpoints to the running session: <names> -> <address>` for each added entry first:
 
 ```text
 Forwarding host endpoints: codex:idea -> 127.0.0.1:64342
@@ -692,7 +728,7 @@ Launch-time failures, all of which stop the launch:
 - Docker cannot pull the requested image reference, or cannot resolve it to one immutable image ID.
 - The sidecar cannot be created, or `control.sock` does not report ready within the bounded readiness timeout.
 - `serve` cannot open the lease, which fails bootstrap and exits the session container.
-- A container listener cannot bind, which fails `serve` and exits the session container.
+- A container listener cannot bind at bootstrap, which fails `serve` and exits the session container.
 - A running container's creation-time fingerprint does not match the current resolution.
 
 Runtime failures, none of which stop the session:
@@ -746,9 +782,10 @@ These are the rules that must not regress. Mechanics are in the contract section
 - The selected Codex `config.toml` and Claude `.claude.json` are read, never rewritten, by this feature.
 - No host TCP port is bound by any part of this feature.
 - The channel is unreachable to other host users and to unrelated outer sessions.
-- The forwarded endpoint set is fixed at container creation and can never be extended by `docker exec`.
-- A running container is reused only when its creation-time fingerprint covers the same host-MCP policy and endpoint
-  set as the current resolution.
+- The channel is fixed at container creation and can never be added by `docker exec`. The endpoint set only grows, by
+  a host launch that rebuilds the relay, and never by a process in the session.
+- A running container is reused only when its creation-time fingerprint covers the same "forwarding disabled" policy
+  as the current resolution; the endpoint set is not part of it.
 - Only endpoints whose configured host is a loopback host, and which are not disabled, are ever forwarded.
 - A container listener binds the same address and port the host URL names. A `localhost` endpoint may skip a leg whose
   address family the container lacks, but never substitutes one loopback address for another the user named.
@@ -768,7 +805,8 @@ These are the rules that must not regress. Mechanics are in the contract section
   creates with the Docker default runtime, and it is never created with `sysbox-runc`.
 - The sidecar shares only the host network namespace, holds no capability, mounts only the project runtime parent, and
   never receives a Docker socket.
-- A non-empty endpoint set is printed before the command starts.
+- A non-empty endpoint set is printed before the command starts, and an entry added to a live session is printed before
+  its launch's command starts.
 - Both forwarders move bytes and never interpret, log, or rewrite MCP payloads.
 - Product configuration inside the repository (`.mcp.json`, plugins, `.clinerules`) never widens host loopback
   access. The launcher's own `[host_ports]` section is the developer's configuration and is not covered by this rule;
@@ -873,16 +911,18 @@ own lifecycle. The per-session sidecar gets all of that from the session it is l
 ### Launcher contract tests
 
 - Verify `AGENTS_SAFE_HOST_MCP`, the socket mount, `agents-safe.host-mcp`, and `agents-safe.host-mcp-channel` appear on
-  create exactly when the set is non-empty.
-- Verify the fingerprint input, diagnostic label, JSON environment value, and banner describe the same sorted
-  endpoints.
-- Verify the socket index in the environment matches the sorted endpoint order.
-- Reuse a running container whose fingerprint matches, and reject one whose host-MCP policy or endpoint fields differ.
+  create exactly when forwarding is enabled and a channel directory is usable, whatever the set holds.
+- Verify the diagnostic label and banner describe the same sorted endpoints, and that the environment variable holds
+  only the channel directory.
+- Verify socket names are stable per address and distinct within one set.
+- Reuse a running container whose fingerprint matches, and reject one whose host-MCP policy differs. Two resolutions
+  that differ only in endpoints produce one fingerprint.
 - Prove reuse adopts the channel directory from the label and never compares it, including when the reusing launcher's
   own candidate differs.
 - Prove a create-race loser removes its candidate directory and adopts the winner's.
 - Prove two successive containers for one worktree receive different generation directories.
-- Verify an empty set adds no environment variable, no mount, no relay, and no banner output.
+- Verify an empty set with forwarding enabled creates the channel, the relay, and the label as an empty list, and
+  prints no banner; `--no-host-ports` creates none of them.
 - Fail preflight on unset `XDG_RUNTIME_DIR`, a runtime directory owned by another user, and a socket path over 108
   bytes.
 - Prove endpoint discovery runs before container creation and after both product-state sources resolve.
@@ -907,7 +947,9 @@ own lifecycle. The per-session sidecar gets all of that from the session it is l
 - Serve a socket, dial the configured host, and copy bytes in both directions with a half-close on each side.
 - Prove `control.sock` is bound only after every endpoint socket, and that a partial bind failure removes the sockets
   already bound and exits nonzero without publishing it.
-- Prove a probe reports not-ready until the lease exists, and ready afterwards.
+- Prove a probe reports not-ready until the lease exists and `serve` has reported a status, and ready afterwards with
+  the latest status.
+- Prove the relay starts with zero endpoints, binds `control.sock`, and sends the list on each lease.
 - Prove readiness is observed on `control.sock` and that no readiness check dials a host MCP endpoint.
 - Prove a launcher waiting for readiness fails on a bounded timeout rather than proceeding.
 - Prove losing an established lease removes the generation directory and exits.
@@ -927,7 +969,10 @@ own lifecycle. The per-session sidecar gets all of that from the session it is l
   sidecar's initial-lease timeout.
 - Prove the configured retry interval, initial-lease timeout, and readiness timeout hold their required order, so a
   recreated sidecar is leased before it gives up.
-- Prove an empty endpoint set opens no lease and leaves `serve` startup unchanged.
+- Prove a session without a channel (no environment variable) opens no lease and leaves `serve` startup unchanged,
+  and that a channel with an empty list opens a lease.
+- Prove a second list binds new addresses, keeps existing listeners, and reports a failed address and its later
+  recovery.
 
 ### Container forwarder unit tests
 

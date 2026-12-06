@@ -1,6 +1,6 @@
 # Growing the Forwarded Set of a Live Session
 
-Status: Proposed
+Status: Implemented
 
 Scope:
 
@@ -127,12 +127,19 @@ The outcomes:
 - Nothing added, no sidecar: the sidecar is recreated with the relay set.
 - Something added: the launch replaces the sidecar with one that serves the relay set, waits for the channel, prints
   the added entries, and prints one warning that open forwarded connections were closed.
-- Removed: for each entry of the retained set that the launch no longer resolves, one warning with its address. The
-  entry stays in the relay set.
-- New MCP endpoint: for each discovered MCP endpoint that the retained set lacks, one warning with its address. It
-  says that the endpoint is forwarded in a new session. For an endpoint whose host is `localhost`, `127.0.0.1`, or
-  `::1` it also says that adding its port to `[host_ports]` forwards it now; a `[host_ports]` entry is a `localhost`
-  endpoint and does not reach another loopback address.
+- Removed: for each entry of the retained set that the launch no longer resolves, one warning with its address:
+  `warning: <address> is no longer configured; it stays forwarded until the session restarts`. The entry stays in the
+  relay set.
+- New MCP endpoint: for each discovered MCP endpoint that the retained set lacks, one warning:
+  `warning: MCP endpoint <names> -> <address> is forwarded only in a new session`. For an endpoint whose host is
+  `localhost`, `127.0.0.1`, or `::1` it appends `; add its port to [host_ports] to forward it now`; a `[host_ports]`
+  entry is a `localhost` endpoint and does not reach another loopback address. An endpoint whose address is also an
+  added or retained entry of the relay set, such as a growable `[host_ports]` entry for the same `localhost` port, is
+  not reported: it is forwarded already or about to be.
+- Messages: an added entry prints `Adding host endpoints to the running session: <names> -> <address>`, one line per
+  entry, and then `warning: the relay was restarted; open forwarded connections were closed`. An entry without names,
+  such as a retained entry that is no longer configured, is printed as its address alone, in these lines and in the
+  banner. The banner `Forwarding host endpoints: ...` follows with the whole relay set.
 
 A sidecar that is lost, and a session that stops, drop the sidecar label. The next launch rebuilds the relay from the
 creation entries it still resolves and its growable entries. Every entry removed from the configuration, whether it
@@ -141,6 +148,10 @@ a new session.
 
 A launch with `--force-exec` and a fingerprint mismatch never grows the set and keeps today's behaviour. A forced
 restart of a stopped session rebuilds the relay from the creation set only.
+
+A restart of a stopped session prints `Adding host endpoints to the running session: ...` for each entry added since
+creation, after the relay is rebuilt and before the command starts, and does not print the relay-restart warning,
+because a stopped session has no open connections to close. The banner follows.
 
 Product configurations are mounted read-write, because the agents rewrite them, so an agent can add an MCP server to
 them. Letting such an entry grow a live session would let an agent widen the session's host access with one more
@@ -156,9 +167,11 @@ A joining or restarting launch checks only the relay set:
 - Explicit entry: an added `[host_ports]` entry that needs a listener owned by another entry of the relay set fails
   preflight with the named collision, when that other entry is still configured. The session is not changed.
 - Retained entry no longer configured: an added entry that collides with it is skipped with one warning naming both
-  addresses. Failing here would block every later launch for an entry the developer already removed. The added
-  entry is forwarded after the session restarts.
-- Built-in port: omitted with the existing warning.
+  addresses: `warning: <added address> is not forwarded: <held address> holds its listener until the session
+  restarts`. Failing here would block every later launch for an entry the developer already removed. The added entry
+  is forwarded after the session restarts.
+- Built-in port: omitted with the existing warning, `warning: built-in host port ollama (localhost:11434) is not
+  forwarded: <cause>`.
 - New MCP endpoints are not in the relay set, so they never cause a collision error in a live session.
 
 Bind failures are tracked per listen address, not per entry:
@@ -168,10 +181,12 @@ Bind failures are tracked per listen address, not per entry:
 - Live growth: an address of an added entry that fails because a process inside the session already uses it does
   not fail the launch, because the session already holds work. Addresses that bound stay bound, also when another
   leg of the same `localhost` entry failed.
-- Report: `serve` reports each failed address (section 6), and the launch prints one warning per failed address.
+- Report: `serve` reports each failed address (section 6), and the launch prints one warning per failed address:
+  `warning: host endpoint address <address> is not bound inside the session: <error>`.
 - Retry: `serve` retries a failed address in the background and reports each change. A later launch warns only while
   an address is still unbound.
-- Unavailable family: a `localhost` leg skipped for this reason is neither reported nor retried, as today.
+- Unavailable family: a `localhost` leg skipped for this reason is reported on the wire with the state `skipped`, and
+  never retried, as today. The launcher never prints a warning for `skipped`: the leg is derived, not requested.
 
 ### 3. Sessions That Cannot Grow
 
@@ -180,10 +195,11 @@ Bind failures are tracked per listen address, not per entry:
   that enables forwarding is a mismatch.
 - No usable channel directory at creation (no valid `XDG_RUNTIME_DIR`, or a socket path over the limit):
   - explicit entries in the resolution: the launch fails, as today, and the message names `--no-host-ports`;
-  - empty set or the built-in port only: the session is created without a channel, and the launch prints one warning
-    that this session cannot grow.
+  - empty set or the built-in port only: the session is created without a channel, and the launch prints `warning: no
+    host port channel is available; this session cannot forward ports added later`.
 - Joining a session without a channel: a launch with growable entries the session lacks prints one warning that
-  names them and says that the session must be recreated. Its command still starts.
+  names them and says that the session must be recreated: `warning: <names> -> <address> not forwarded: this session
+  has no host port channel and must be recreated to forward it`. Its command still starts.
 - A session whose image predates this design: section 8.
 
 ### 4. Channel and Relay for an Empty Set
@@ -211,10 +227,14 @@ The lease carries the endpoint list from the relay to `serve`, and bind status b
 1. `serve` connects to `control.sock` and sends its role byte.
 2. The relay sends the endpoint list: for each endpoint its socket name and its container listen addresses.
 3. `serve` binds the listeners it does not have, keeps the ones it has, and sends the status of every listen
-   address: bound, failed with the error, or skipped for an unavailable address family. Section 2 defines which
+   address: `bound`, `failed` with the error, or `skipped` for an unavailable address family. Section 2 defines which
    failures are fatal. A fatal bootstrap failure sends no status: `serve` closes the lease and fails bootstrap.
 4. `serve` sends a new status whenever a background retry changes it.
-5. The relay answers a probe with `Ready` only after the first status. The probe reply carries the latest status.
+5. The relay answers a probe with `Ready` only after the first status. The probe reply carries the latest status: the
+   reply byte is `S`, followed by one status frame. The launcher still accepts the earlier bare `R` byte.
+
+After the role byte, the lease and the probe reply carry newline-delimited JSON frames. The launcher reads the status
+from the probe, prints one warning per `failed` address, and never prints one for `skipped`.
 
 `serve` keys its listeners by listen address. A listener dials the socket of the entry that owns its address in the
 latest list. When an entry leaves the set (section 1) and another entry with the same address joins, for example
@@ -248,11 +268,13 @@ mutable tag, so a new launcher can meet an image built before this design.
 - Label: the image carries `agents-safe.channel-protocol` with the protocol version. Derived project images inherit
   it from the base image.
 - Creation: the launcher reads the label of the resolved image. A missing or older value fails the launch before
-  any container is created, and the message asks to rebuild the image.
-- Legacy session: a session whose image ID lacks the label was created by an earlier launcher, so only
-  `--force-exec` reaches it. The launcher handles it exactly as today: indexed socket names, the endpoint list in
-  the environment variable, and the earlier relay command line when a stopped session's relay is rebuilt from its
-  creation label. A legacy session is never grown.
+  any container is created: `image "<reference>" does not declare agents-safe.channel-protocol 2; rebuild it (make
+  docker-build)`. The check runs only for a session that gets a channel.
+- Legacy session: a session created by an earlier launcher has a fingerprint of an earlier schema, so only
+  `--force-exec` reaches it. Such a launch joins a running legacy session, prints the mismatch warning, and leaves
+  its relay untouched and unprobed. A legacy session is never grown. The launcher has no compatibility path for
+  rebuilding the relay of a stopped legacy session, because its image holds the earlier `serve`; recreate that
+  session.
 
 ### 9. Read-only Launcher Configuration
 

@@ -196,7 +196,7 @@ Detected dependency caches are appended to `config.toml` as `[[common.dependency
 
 - The first screen explains what is configured and the exact application order.
 - The generated file always contains the three required project/Git roles; Docker also receives the non-configurable
-  derived registry guard and, for a linked checkout, its active-GitDir override.
+  derived registry guard, the read-only `.agents-safe` mount, and, for a linked checkout, its active-GitDir override.
 - Project values persist until the user edits the file; explicit CLI values affect one invocation.
 - A committed `common.toml` value applies to every worktree that has no differing `config.toml` value.
 - Removing a required mount fails before Docker access; removing a degradable mount starts with an explicit warning.
@@ -305,7 +305,8 @@ stratallm = 4000
   name, and a present section replaces the built-in set.
 - Generated files: `agents-safe init` writes the section into neither file.
 - Validation: names use lowercase letters, digits, and `_`; ports run from 1 to 65535; two names for one port fail.
-- Fingerprint: the ports join the discovered MCP endpoints in `host_mcp_endpoints`.
+- Fingerprint: the ports are not a fingerprint input. A launch adds a changed list to a live session; see
+  [Growing the Forwarded Set](host-port-growth.md).
 
 `common.no_host_ports` turns off every host forward, MCP servers and ports alike. `common.no_host_mcp` remains
 accepted in either file as a silent alias; a file that sets both keys fails validation. Forwarding, the built-in
@@ -450,19 +451,18 @@ The creation-time fingerprint is the SHA-256 digest of one versioned canonical s
 
 | Field | Canonical value |
 | --- | --- |
-| `schema_version` | Integer `9`; incremented whenever encoding or implicit creation behavior changes. |
+| `schema_version` | Integer `10`; incremented whenever encoding or implicit creation behavior changes. |
 | `image_reference` | Resolved requested image reference, before resolving or building an immutable image ID. |
 | `image_override` | Explicit `--image` bypasses the project Dockerfile, even when its reference is unchanged. |
 | `mounts` | Ordered physical binds with validated `source`, absolute `target`, and `read_only`. |
-| `no_host_ports` | Resolved boolean after defaults, TOML, and explicit CLI overrides. |
+| `no_host_ports` | Resolved "forwarding disabled": `--no-host-ports`, `common.no_host_ports`, or an omitted `host_mcp_channel` role. |
 | `use_host_python_venv` | Resolved host-virtual-environment policy after TOML and explicit CLI overrides. |
 | `docker_storage` | Resolved scope: `branch`, `project`, or `shared`; default `branch`. |
 | `docker_storage_volume` | Deterministic named volume derived from project and optional branch identity. |
 | `keep_container` | Not a fingerprint field: persistence is read from the container, never compared. |
-| `host_mcp_endpoints` | Merged MCP and host-port endpoints as `host:port`, sorted by host and then port. |
 
 The host-backed dependency-cache implementation increments `schema_version` to `2` and appends one field after
-`host_mcp_endpoints`:
+`docker_storage_volume`:
 
 | Field | Canonical value |
 | --- | --- |
@@ -499,9 +499,16 @@ unaffected project's creation contract is unchanged.
 | --- | --- |
 | `tmpfs_mounts` | Ordered target/mode/owned entries from config, proactive root reservation, and `pyvenv.cfg` discovery. |
 
+Schema version 10 stops hashing the forwarded endpoint set, which a launch can grow after creation, and lets
+`no_host_ports` carry "forwarding disabled": the switch, `common.no_host_ports`, or an omitted `host_mcp_channel` role.
+It also adds the read-only `.agents-safe` mount of the active worktree to the physical mounts. Every session created by
+an earlier launcher mismatches once after the upgrade. See
+[Growing the Forwarded Set](host-port-growth.md#7-creation-fingerprint).
+
 Schema version 9 adds the implicit read-only `agents-safe-cline` volume and the optional `cline_state` role, renames
 the `no_host_mcp` input to `no_host_ports`, and makes `host_mcp_endpoints` hold the merged set of discovered MCP
-endpoints and `[host_ports]` entries. See [Host Port Forwarding](host-port-forwarding.md#4-session-reuse).
+endpoints and `[host_ports]` entries; version 10 removed that field. See
+[Host Port Forwarding](host-port-forwarding.md#4-session-reuse).
 
 Schema version 8 adds persistent nested Docker scope and named-volume identity; schema 7 introduced endpoint-local
 `route_localnet`. Older saved sessions require recreation to gain the storage mount; force reuse keeps their original
@@ -519,10 +526,10 @@ entry count, and host-side pruning do not affect later fingerprints because the 
 plan; a linked plan also always contains the selected active-GitDir override.
 
 `mounts` uses the exact deterministic order passed to Docker after alias and nesting normalization. It excludes the
-materialized `host_mcp_channel` bind because that bind has a random generation-directory source;
-`host_mcp_endpoints` captures whether the channel is needed and what it forwards. Endpoint server names are excluded:
-multiple names selecting the same canonical address do not change container capabilities. `no_host_ports` remains a
-separate field so disabled discovery and enabled discovery with no eligible endpoints have distinct fingerprints.
+materialized `host_mcp_channel` bind because that bind has a random generation-directory source. The endpoint set is
+not a creation-time input: whether the channel exists is captured by `no_host_ports`, and what the relay forwards can
+grow. `no_host_ports` is a separate field so disabled forwarding and enabled forwarding with an empty set have
+distinct fingerprints.
 
 The canonical structure is encoded from ordered structs and slices, never maps or TOML bytes. The
 `agents-safe.launch-config` container label stores the resulting 64-character lowercase hexadecimal SHA-256 digest.
@@ -532,7 +539,7 @@ The following values are deliberately excluded:
 - configured and invocation command argv, including Codex sandbox and Claude permission arguments;
 - the invocation working directory, which every `docker exec` supplies independently;
 - built image IDs, Dockerfile contents, and mutable-tag resolution results;
-- host-MCP server names, host-port names, random channel-generation paths, and sidecar container/image identities;
+- the forwarded endpoint set, host-MCP server names, host-port names, random channel-generation paths, and sidecar container/image identities;
 - one-time host materialization state for the unconditional worktree registry source;
 - separate project-identity, host-UID, ownership, and manager-protocol fields, which are validated independently
   before the fingerprint; project paths still appear naturally in the normalized mount entries.
@@ -611,18 +618,19 @@ logical access modes; normalization may satisfy several logical roles with one p
 | `host_mcp_channel` | Host MCP enabled. | `rw` | Warn and continue. | Project works without forwarded host services. |
 | `additional` | Never generated. | configured `ro` or `rw` | Ignore. | User-requested access only. |
 
-The three project/Git roles are always generated and required. Two physical guards are launcher-derived and cannot be
-serialized or removed: `<CommonGitDir>/worktrees` is always `ro`, and a linked checkout's active GitDir is `rw` after
+The three project/Git roles are always generated and required. Three physical guards are launcher-derived and cannot be
+serialized or removed: `<CommonGitDir>/worktrees` is always `ro`, the active worktree's `.agents-safe` is always `ro`,
+and a linked checkout's active GitDir is `rw` after
 validation proves it is a canonical direct registry child. Their resulting plans are:
 
 | Checkout kind | Serialized topology | Derived guards | Physical result |
 | --- | --- | --- | --- |
-| Regular | root `rw`; nested `<root>/.git` `rw` | registry `ro` | Root `rw`, registry `ro`. |
-| Linked worktree | linked root `rw`; primary `ro`; common `.git` `rw` | registry `ro`; active GitDir `rw` | Five binds; nested Git parents precede children. |
+| Regular | root `rw`; nested `<root>/.git` `rw` | registry `ro`; `.agents-safe` `ro` | Root `rw`, registry and `.agents-safe` `ro`. |
+| Linked worktree | linked root `rw`; primary `ro`; common `.git` `rw` | registry `ro`; `.agents-safe` `ro`; active GitDir `rw` | Six binds; nested Git parents precede children. |
 
 For a regular checkout, the exact `worktree`/`primary_checkout` alias is deduplicated and the writable worktree mount
 already exposes the nested writable `.git` directory, so no separate `common_git_dir` bind is needed. The narrower
-registry guard remains. For a linked worktree, none of the three serialized roles or two derived guards is redundant.
+registry guard remains. For a linked worktree, none of the three serialized roles or three derived guards is redundant.
 `docker inspect` therefore shows the normalized physical result, not necessarily one entry per serialized logical
 role; derived guards intentionally have no TOML role.
 
@@ -672,9 +680,16 @@ ancestor exposes the same source subtree with the required mode. This preserves 
 fingerprint is computed from this normalized physical mount list, not from redundant logical aliases.
 
 The `host_mcp_channel` role is conditional. Its `runtime://host-mcp-channel` source is not treated as a filesystem
-path. The launcher materializes it only when `common.no_host_ports` is `false`, the role remains in the resolved list,
-and eligible endpoints exist. Otherwise the session has no channel mount. Channel creation and lifetime remain owned by
+path. The launcher materializes it when `common.no_host_ports` is `false`, the role remains in the resolved list, and
+a usable channel directory exists, whatever the endpoint set holds, so that an empty set can grow. Otherwise the
+session has no channel mount. Channel creation and lifetime remain owned by
 [Host MCP Access](host-mcp-forwarding.md).
+
+The active worktree's `.agents-safe` directory is a launcher-derived read-only bind at its own absolute path. It is not
+a serialized role; the launcher adds it to every plan, creates an empty directory when it is absent, and includes it in
+the normalized physical mounts and therefore in the fingerprint. A linked worktree's primary checkout is already
+read-only as a whole, so it needs no mount of its own. See
+[Growing the Forwarded Set](host-port-growth.md#9-read-only-launcher-configuration).
 
 Mount changes apply only when a container is created. A different normalized physical mount plan causes a
 creation-time fingerprint mismatch while the previous container is running.
@@ -689,15 +704,18 @@ Both files are loaded on every invocation. Creation-time changes require a match
 command-time changes apply to the current command.
 
 `config.toml` is local machine state and remains ignored. `common.toml` is project-controlled input, like the tracked
-`Dockerfile`: it can only select values the launcher already validates and cannot add host paths. Project code can
-edit either file through the writable worktree and affect a later launch, so every writable source in `config.toml`
-must be treated as accessible to project code.
+`Dockerfile`: it can only select values the launcher already validates and cannot add host paths. Neither file is
+writable from the session, because the worktree's `.agents-safe` directory is mounted read-only; edits happen on the
+host. This guards against mistakes by an agent, not against a hostile one, and a configured mount that exposes
+`.agents-safe` at another path is not covered. Every writable source in `config.toml` is still accessible to project
+code.
 
 ## Boundaries and Non-Goals
 
 - Internal Docker runtime, timeout, naming, relay, and lifecycle constants are not user configuration.
 - `--project`, positional agent commands, and one-invocation product arguments are not serialized.
-- Config changes do not mutate a running container.
+- Config changes do not mutate a running container, except that a changed `[host_ports]` list grows its forwarded
+  set on the next launch.
 - Neither file may contain credentials; `config.toml` is host-specific, `common.toml` is portable.
 
 ## Test Plan
@@ -715,22 +733,22 @@ must be treated as accessible to project code.
   host defaults.
 - Removing each required role fails before Docker access; removing each degradable role emits the exact warning and
   omits that mount from the effective plan.
-- A regular checkout serializes all three required roles and resolves to the writable root plus the read-only registry;
-  a linked worktree resolves to its five expected physical mounts in safe parent-before-child Git order.
+- A regular checkout serializes all three required roles and resolves to the writable root plus the read-only registry and
+  `.agents-safe`; a linked worktree resolves to its six expected physical mounts in safe parent-before-child Git order.
 - Derived guard tests cover an absent registry, invalid linked GitDir topology, nearest-ancestor mode transitions,
   symlink-aware configured-source checks, and cache/tmpfs overlap rejection.
 - An invalid or stale mount snapshot fails before Docker creation.
 - Creation-time fingerprints are stable, exclude comments and command argv, and cover every immutable config field.
-- Schema version 4 fingerprints include canonical cache entries, both implicit product volumes, and the merged
-  host-MCP endpoint set; product argv and executable versions remain excluded.
+- Schema version 4 fingerprints include canonical cache entries and both implicit product volumes; since schema 10
+  the host-MCP endpoint set is not hashed. Product argv and executable versions remain excluded.
 - Managed command routing points each configured tool to its mounted target and overrides conflicting image defaults.
 - A running-container fingerprint mismatch fails without reuse, stop, or replacement.
 - Config image and explicit CLI-image intent retain distinct project-Dockerfile behavior.
 - Explicit invocation sandbox arguments suppress the configured default sandbox pair.
 - Explicit invocation permission arguments suppress Claude's configured automatic-mode default.
-- Host-MCP mount presence follows `no_host_ports` and endpoint eligibility.
+- Host-MCP mount presence follows forwarding being enabled and a usable channel directory.
 - Real Sysbox smoke compares the normalized physical plan with session-container `docker inspect` output and traces
-  every bind back to serialized logical roles or the two launcher-derived guards.
+  every bind back to serialized logical roles or the launcher-derived guards.
 
 Implementation requires focused Go tests, `make lint`, `make test`, `make check-docs`, and `make test-smoke-go` on a
 host with Sysbox.

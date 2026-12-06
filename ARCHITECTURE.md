@@ -70,7 +70,8 @@ both the module paths and document links.
 
 ## Data and Trust Boundaries
 
-- The selected worktree is mounted read-write at the same absolute path.
+- The selected worktree is mounted read-write at the same absolute path, except its `.agents-safe` directory, which is
+  mounted read-only so the session cannot edit the launcher configuration.
 - Local `.agents-safe/config.toml` serializes the validated host-specific mount plan and may add explicit project
   mounts for new containers.
 - Tracked `.agents-safe/common.toml` carries portable launcher settings shared by every worktree; it cannot declare
@@ -94,7 +95,7 @@ both the module paths and document links.
   containers started after `make docker-build` or by the matching product update command.
 - The session container shares no host namespace. The optional relay sidecar in
   [Host MCP Access](docs/design-docs/host-mcp-forwarding.md) shares the host network namespace only, runs no agent
-  code, and exists only while a session forwards host MCP endpoints.
+  code, and exists only while a session has a host-MCP channel, which every session with forwarding enabled gets.
 - Nested Docker state is persisted in a writable named volume at `/var/lib/docker`. Branch scope is the default;
   project and host-wide scopes explicitly share state and accept concurrent-daemon conflicts.
 - Passwordless sudo grants root only inside the Sysbox container, not on the host.
@@ -110,7 +111,8 @@ both the module paths and document links.
 - Cline state, hub isolation, and executable volume belong to
   [Safe Cline Integration](docs/design-docs/cline-safe.md).
 - The `[host_ports]` section, the built-in Ollama port, and the `--no-host-ports` switch belong to
-  [Host Port Forwarding](docs/design-docs/host-port-forwarding.md).
+  [Host Port Forwarding](docs/design-docs/host-port-forwarding.md); adding ports to a live session belongs to
+  [Growing the Forwarded Set](docs/design-docs/host-port-growth.md).
 - Project initialization, typed local config, and CLI precedence belong to
   [Project Launcher Configuration](docs/design-docs/project-launcher-configuration.md).
 - Project-image discovery, automatic builds, BuildKit caching, and compatibility validation belong to

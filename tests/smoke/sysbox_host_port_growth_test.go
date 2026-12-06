@@ -79,7 +79,7 @@ func TestSysboxHostPortGrowsRunningSession(t *testing.T) {
 	const nestedName = "agents-safe-growth-nested"
 	hold := newProbeArtifacts(fixture.project.worktree, "grow-hold")
 	holder := fixture.launcher.start(fixture.project.worktree, "bash", "-c",
-		`docker run --detach --name "$3" "$4" sleep 600 >/dev/null; `+holdScript, "bash",
+		`docker run --detach --name "$3" "$4" sleep 600 >/dev/null && `+holdScript, "bash",
 		hold.ready, hold.release, nestedName, nestedImage)
 	fixture.waitForFile(hold.ready, holder)
 	sessionID := fixture.docker.inspectContainer().ID

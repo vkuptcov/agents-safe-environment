@@ -69,7 +69,7 @@ this plan fixes names, interfaces, order, and tests.
 
 ### Phase 1: Channel Wire Contract
 Purpose: Define socket names, listen expansion, and lease frames in one shared package.
-Status: to be done
+Status: done
 Done when: `internal/mcpchannel` exports the names below with unit tests, and existing callers compile.
 
 1. Add to `internal/mcpchannel/channel.go`:
@@ -91,7 +91,7 @@ Done when: `internal/mcpchannel` exports the names below with unit tests, and ex
 
 ### Phase 2: Relay Serves Any Set and Carries the List
 Purpose: Let the relay run with zero endpoints, name sockets by digest, and exchange list and status on the lease.
-Status: to be done
+Status: done
 Done when: relay tests prove the list is sent on every lease and probes return the latest status.
 
 1. In `internal/relay/relay.go`: drop the "at least one endpoint" rule; bind `SocketNameFor(endpoint)` per
@@ -106,7 +106,7 @@ Done when: relay tests prove the list is sent on every lease and probes return t
 
 ### Phase 3: Serve Takes the Set from the Lease
 Purpose: Make `serve` bind from the lease list, keep listeners across relay rebuilds, and report bind status.
-Status: to be done
+Status: done
 Done when: container tests cover bootstrap, a second list, address handover, retry, and fatal bootstrap.
 
 1. `hostMCPEndpointsFromEnvironment` becomes `hostMCPChannelFromEnvironment(lookup) (dir string, enabled bool,
@@ -127,7 +127,7 @@ Done when: container tests cover bootstrap, a second list, address handover, ret
 
 ### Phase 4: Pure Growth Planning in `hostmcp`
 Purpose: Encode design §1 and §2 as pure functions the launcher applies.
-Status: to be done
+Status: done
 Done when: table tests cover every outcome of design §1 and §2.
 
 1. `Set.Label()` returns `""` for an empty set; `ParseLabel("")` returns an empty set; `AbsentLabel` stays for "no
@@ -147,7 +147,7 @@ Done when: table tests cover every outcome of design §1 and §2.
 
 ### Phase 5: Fingerprint and Image Protocol
 Purpose: Stop hashing endpoints and refuse images that predate the protocol.
-Status: to be done
+Status: done
 Done when: fingerprint and image-label tests pass and the image builds with the label.
 
 1. `launch_fingerprint.go`: remove `HostMCPEndpoints` and the `endpoints` parameter; schema version 10; the
@@ -163,7 +163,7 @@ Done when: fingerprint and image-label tests pass and the image builds with the 
 
 ### Phase 6: Launcher Lifecycle
 Purpose: Create every enabled session with a channel and relay, grow running and stopped sessions, and warn.
-Status: to be done
+Status: done
 Done when: lifecycle tests with the fake Docker runner cover the design's outcomes and `make test` passes.
 
 1. `hostMCPPlan` gains `enabled bool`, `discovered`, `growable hostmcp.Set`, `creationErr error` (a deferred
@@ -193,7 +193,7 @@ Done when: lifecycle tests with the fake Docker runner cover the design's outcom
 
 ### Phase 7: Read-only Launcher Configuration
 Purpose: Keep agents from editing the launcher configuration by mistake.
-Status: to be done
+Status: done
 Done when: the mount plan holds the read-only bind, cold creation creates an absent directory, and plain Docker
 shows a nested read-only bind is enforced.
 
@@ -208,7 +208,7 @@ shows a nested read-only bind is enforced.
 
 ### Phase 8: Smoke Tests
 Purpose: Prove growth and the read-only directory on a real Sysbox host.
-Status: to be done
+Status: done
 Done when: `go -C tests/smoke vet ./...` passes; the tests are written for the owner to run.
 
 1. Add `tests/smoke/sysbox_host_port_growth_test.go` with the six smoke cases of the design's Test Plan, reusing
@@ -217,7 +217,7 @@ Done when: `go -C tests/smoke vet ./...` passes; the tests are written for the o
 
 ### Phase 9: Documentation
 Purpose: Make the four affected design documents match the code.
-Status: to be done
+Status: done
 Done when: every bullet of design §10 is applied, the design says `Status: Implemented`, and `make check-docs`
 passes.
 
@@ -268,3 +268,14 @@ passes.
 
 - 2026-12-06: design approved by the owner after three Codex design-review rounds
   (`docs/reviews/feature-review/2026-12-06-host-port-growth-design-review.md`).
+- 2026-12-06: phases 1 to 9 are implemented on `ports-customization-improvements`, one local commit per phase.
+- 2026-12-06: plain-Docker nested read-only check (Phase 7 step 4), run with
+  `docker run --rm -v $S:/w -v $S/.agents-safe:/w/.agents-safe:ro busybox`: writing beside the child succeeded, and
+  writing into the child failed with "Read-only file system". The host `.agents-safe` stayed empty. Sysbox itself is
+  not covered by this check.
+- 2026-12-06: the Sysbox smoke tests (`tests/smoke/sysbox_host_port_growth_test.go`) compile and pass
+  `go -C tests/smoke vet ./...`, but were not run on this host, which has no `sysbox-runc`. The owner runs
+  `make test-smoke-go` on a Sysbox host.
+- 2026-12-06: the design records one gap against its section 8: the launcher has no compatibility path to rebuild the
+  relay of a stopped legacy session. A legacy session is reachable only through `--force-exec`, which joins a running
+  one and leaves its relay alone; recreate a stopped one.

@@ -198,8 +198,9 @@ preflight.
 ### 3. Mount Plan
 
 All mounts use explicit `--mount` syntax. Configured sources must already exist. The launcher-derived
-`<CommonGitDir>/worktrees` guard is the sole bind-source exception: it is part of every resolved plan and a cold-create
-path materializes it when absent, after active-session reuse has been ruled out. Existing symlinks or non-directory
+`<CommonGitDir>/worktrees` guard and the active worktree's `.agents-safe` directory are the two bind-source exceptions:
+both are part of every resolved plan, and a cold-create path materializes each when absent, after active-session reuse
+has been ruled out. Existing symlinks or non-directory
 entries fail closed. Configured source spelling is preserved after symlink-aware validation; container targets are
 never rewritten through host symlink resolution.
 
@@ -296,6 +297,16 @@ silently broadens read-write access. Configured bind and dependency-cache source
 registry overlap checks only, while their recorded source and fingerprint spelling remains unchanged. Configured
 tmpfs targets that would cover any part of the registry are rejected.
 
+#### Read-only launcher configuration
+
+The active worktree's `.agents-safe` directory is mounted read-only at its own absolute path, over the writable
+worktree mount. The files the next host launch reads, `config.toml`, `common.toml`, and the project `Dockerfile`
+reference they hold, therefore cannot be edited from the session by mistake. When the directory is absent, a cold
+create makes an empty one, owned by the invoking user, so an agent cannot create it in the writable worktree. A linked
+worktree's primary checkout is already read-only as a whole. The mount is part of the creation fingerprint. This
+guards against mistakes, not against a hostile agent, and a Git operation in the session that writes there fails; the
+developer runs it on the host. See [Growing the Forwarded Set](host-port-growth.md#9-read-only-launcher-configuration).
+
 #### Shared user mounts
 
 Every regular-checkout and linked-worktree launch receives the same user mounts:
@@ -316,8 +327,10 @@ degradable roles warn when omitted, and present paths and security-sensitive mod
 creation. The role classification, syntax, layering, and CLI precedence are owned by
 [Project Launcher Configuration](project-launcher-configuration.md).
 
-The file is local and Git-ignored, but it remains writable project content. A process with worktree access can modify
-it for a later cold launch, so every configured writable source is explicit operator trust.
+The file is local and Git-ignored. The session cannot modify it, because the worktree's `.agents-safe` directory is
+mounted read-only (see [Read-only launcher configuration](#read-only-launcher-configuration)), so a launch reads what
+the developer wrote on the host. Every configured writable source is still explicit operator trust: a configured mount
+that exposes the directory at another path is not covered.
 
 #### Host home path and Git configuration
 
@@ -436,7 +449,7 @@ only in the host operating system's keychain or keyring are also unavailable ins
 not mount keyring services, browser profiles, desktop sockets, `.ssh`, cloud credential directories, password stores,
 Git credential helpers, or pre-existing Unix sockets. The only socket mount this project allows is the
 launcher-created host MCP channel owned by [`host-mcp-forwarding.md`](host-mcp-forwarding.md), which carries no host
-credential and exposes only the endpoints that design selected.
+credential and exposes only the endpoints a host launcher selected.
 
 The launcher neither changes `cli_auth_credentials_store` nor converts credentials between storage modes. If the
 mounted configuration requires an unavailable keyring, Codex reports the authentication error and the launcher
@@ -734,13 +747,15 @@ a duplicate name. The relay sidecar keeps `--rm`; it is transient by constructio
 A launch that finds a stopped, owned, non-auto-remove container applies the same ownership, protocol, and creation
 fingerprint predicates as running-container reuse, including `--force-exec`. On a match it prints a notice naming the
 container and the `docker rm` command that discards it, rebuilds the host MCP resources in cold-create order when the
-launch forwards endpoints (the recorded generation directory is recreated under this project's runtime parent, then the
-sidecar is ensured from the stopped session's own image ID), runs `docker start`, and then continues through the
+session has a channel (the recorded generation directory is recreated under this project's runtime parent, then the
+sidecar is ensured from the stopped session's own image ID, serving the relay set of
+[Growing the Forwarded Set](host-port-growth.md#1-growth-on-launch): the creation entries the launch still resolves
+plus the `[host_ports]` entries and built-in port it adds), runs `docker start`, and then continues through the
 ordinary readiness and host MCP reuse steps. A fingerprint mismatch fails with the usual mismatch error extended by
 the `docker rm` hint. Under `--force-exec` the stopped container is still restarted with its own creation-time
 contract, and because bootstrap cannot complete without a relay to lease from, its relay is rebuilt from the endpoint
 set recorded in `agents-safe.host-mcp`, never from the current launch's resolution, which may differ or forward
-nothing. A persistent session that shuts down under an exec is restarted and the command retried once,
+nothing, and it adds nothing. A persistent session that shuts down under an exec is restarted and the command retried once,
 exactly as an auto-remove session is replaced. Two launchers racing to restart one container both succeed, because
 `docker start` on a running container is a no-op.
 

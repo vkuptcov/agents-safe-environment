@@ -187,7 +187,8 @@ configuration on the host, and joins with a second launch:
 
 Every other scenario is not about forwarding. The baseline commit of the fixture repository therefore tracks
 `.agents-safe/common.toml` with an explicit empty `[host_ports]` section. Git puts the file into every worktree,
-which cancels the built-in port and keeps those scenarios on the zero-relay path. Forwarding tests overwrite the
+which cancels the built-in port, so those scenarios forward nothing. An empty set still gets a channel and a relay,
+so they run on the relay path with zero endpoints. Forwarding tests overwrite the
 file with `writeHostPortsConfig`.
 
 ## Probe synchronization
