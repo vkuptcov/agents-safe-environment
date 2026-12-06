@@ -1,6 +1,6 @@
 # Exec Plan: cline-safe with Host Ollama
 
-- Status: in review
+- Status: completed
 - Created: 2026-10-28
 - Design: `docs/design-docs/cline-safe.md`
 - Scope:
@@ -259,3 +259,10 @@ Done when: smoke tests pass (or the blocker is reported) and `make check-docs` p
   and `ResolvedConfig.DefaultRoles` replace per-product argv fields, `SelectArguments`, and home-absent flags (the
   plan's `WarnWhenClineHomeAbsent` no longer exists); shared `cli.RunUpdate` and `updateInstallation`; shared JSON
   MCP discovery; the updater skips an already-installed version.
+- 2026-12-04: the Ollama-specific forwarding of this plan (the `[ollama]` settings, `--ollama-enabled`, the
+  `agents-safe.ollama` label) was replaced by the neutral `[host_ports]` section in
+  [Host Port Forwarding](2026-12-04-host-port-forwarding-exec-plan.md). The Cline launcher, state mount, hub
+  isolation, and updater of this plan remain.
+- 2026-12-04: the deferred minors above are closed by that plan: the three Ollama items no longer apply, the
+  updater stages into a unique `mktemp` file, and `AGENTS_SAFE_NPM_REGISTRY` is removed.
+- 2026-12-06: the owner accepted the plan.
