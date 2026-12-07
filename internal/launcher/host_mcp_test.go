@@ -187,7 +187,7 @@ func TestBuildCreateRequestOmitsHostMCPForAnEmptySet(t *testing.T) {
 func TestBuildCreateRequestAddsHostMCPForANonEmptySet(t *testing.T) {
 	t.Parallel()
 	set := oneEndpointSet(t)
-	forwarding := hostMCPPlan{set: set, channel: testChannel(t), candidate: true}
+	forwarding := hostMCPPlan{set: set, channel: testChannel(t), cold: &coldDecision{withChannel: true}, candidate: true}
 	request, err := hostLauncher(1000, 1001, "/home/developer", "").buildCreateRequest(
 		testPlan(), "image", "agents-safe-aba8b4ca4ff345d5d0443c0c", forwarding, "fingerprint", false,
 	)
@@ -201,8 +201,8 @@ func TestBuildCreateRequestAddsHostMCPForANonEmptySet(t *testing.T) {
 			env = environment.Value
 		}
 	}
-	if !strings.Contains(env, "/run/agents-safe-host-mcp/e0.sock") {
-		t.Fatalf("%s must carry the session socket view, got %q", hostMCPEnv, env)
+	if env != hostmcp.SessionTarget {
+		t.Fatalf("%s must carry the container channel directory, got %q", hostMCPEnv, env)
 	}
 	mounted := false
 	for _, mount := range request.Mounts {
@@ -403,5 +403,31 @@ func TestHostMCPSourcesTranslatesRolesThroughCarryingBind(t *testing.T) {
 				t.Fatalf("source = %q, want %q", got, want)
 			}
 		})
+	}
+}
+
+// A join that adopted a channel leaves its generation in the plan. A cold retry that then decides on no channel
+// must not mount it: the request follows the cold decision, not the stale channel.
+func TestBuildCreateRequestIgnoresAdoptedChannelWithoutColdDecision(t *testing.T) {
+	t.Parallel()
+	forwarding := hostMCPPlan{channel: testChannel(t)}
+	request, err := hostLauncher(1000, 1001, "/home/developer", "").buildCreateRequest(
+		testPlan(), "image", "agents-safe-aba8b4ca4ff345d5d0443c0c", forwarding, "fingerprint", false,
+	)
+	if err != nil {
+		t.Fatalf("buildCreateRequest() error = %v", err)
+	}
+	for _, environment := range request.Environment {
+		if environment.Key == hostMCPEnv {
+			t.Fatalf("a session without a channel decision must add no %s", hostMCPEnv)
+		}
+	}
+	for _, mount := range request.Mounts {
+		if mount.Target == hostmcp.SessionTarget {
+			t.Fatalf("mounts = %v, want no channel mount", request.Mounts)
+		}
+	}
+	if got := sessionHostMCPLabel(forwarding); got != hostmcp.AbsentLabel {
+		t.Fatalf("label = %q, want %q", got, hostmcp.AbsentLabel)
 	}
 }

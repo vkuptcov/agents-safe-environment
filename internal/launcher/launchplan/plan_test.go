@@ -31,9 +31,11 @@ func TestResolveRegularCheckoutNormalizesRequiredRoles(t *testing.T) {
 		t.Fatal(err)
 	}
 	registry := filepath.Join(gitDir, "worktrees")
+	launcherConfig := filepath.Join(root, ".agents-safe")
 	wantMounts := []BindMount{
 		{Source: root, Target: root},
 		{Source: registry, Target: registry, ReadOnly: true},
+		{Source: launcherConfig, Target: launcherConfig, ReadOnly: true},
 	}
 	if !reflect.DeepEqual(resolution.Plan.Mounts, wantMounts) {
 		t.Fatalf("Mounts = %#v, want %#v", resolution.Plan.Mounts, wantMounts)
@@ -109,6 +111,7 @@ func TestResolveLinkedWorktreePreservesNestedWritableGitMount(t *testing.T) {
 		{Source: worktree, Target: worktree},
 		{Source: registry, Target: registry, ReadOnly: true},
 		{Source: gitDir, Target: gitDir},
+		{Source: filepath.Join(worktree, ".agents-safe"), Target: filepath.Join(worktree, ".agents-safe"), ReadOnly: true},
 	}
 	if len(resolution.Plan.Mounts) != len(want) {
 		t.Fatalf("Mounts = %#v, want %d mounts", resolution.Plan.Mounts, len(want))
@@ -123,6 +126,57 @@ func TestResolveLinkedWorktreePreservesNestedWritableGitMount(t *testing.T) {
 		if findMountIndex(resolution.Plan.Mounts, chain[index-1]) >= findMountIndex(resolution.Plan.Mounts, chain[index]) {
 			t.Fatalf("Mounts = %#v, want parent-before-child chain %#v", resolution.Plan.Mounts, chain)
 		}
+	}
+}
+
+func TestResolveMountsLauncherConfigReadOnly(t *testing.T) {
+	t.Parallel()
+	for _, linked := range []bool{false, true} {
+		name := "regular"
+		if linked {
+			name = "linked"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			base := t.TempDir()
+			primary := filepath.Join(base, "primary")
+			worktree := primary
+			commonGit := filepath.Join(primary, ".git")
+			project := gitproject.Project{
+				Branch: "main", PrimaryRoot: primary, CommonGitDir: commonGit,
+			}
+			dirs := []string{commonGit}
+			if linked {
+				worktree = filepath.Join(base, "worktree")
+				project.GitDir = filepath.Join(commonGit, "worktrees", "feature")
+				project.Linked = true
+				dirs = append(dirs, worktree, project.GitDir)
+			}
+			project.RequestedDir, project.WorktreeRoot = worktree, worktree
+			for _, dir := range dirs {
+				if err := os.MkdirAll(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			defaults := resolvedConfig(project, linked)
+			resolution, err := Resolve(project, defaults, defaults)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir := filepath.Join(worktree, ".agents-safe")
+			if resolution.Plan.LauncherConfigDir != dir {
+				t.Fatalf("LauncherConfigDir = %q, want %q", resolution.Plan.LauncherConfigDir, dir)
+			}
+			mounts := resolution.Plan.Mounts
+			child := findMountIndex(mounts, BindMount{Source: dir, Target: dir, ReadOnly: true})
+			parent := findMountIndex(mounts, BindMount{Source: worktree, Target: worktree})
+			if child < 0 || parent < 0 || child < parent {
+				t.Fatalf("Mounts = %#v, want read-only %q after writable worktree", mounts, dir)
+			}
+			if _, err := os.Lstat(dir); !os.IsNotExist(err) {
+				t.Fatalf("Resolve materialized launcher configuration %q: %v", dir, err)
+			}
+		})
 	}
 }
 

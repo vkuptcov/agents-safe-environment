@@ -5,42 +5,39 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
-	"github.com/vkuptcov/agents-safe-environment/internal/launcher/hostmcp"
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher/launchplan"
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher/projectenv"
 )
 
 func TestCreationFingerprintCoversOnlyCreationTimeFields(t *testing.T) {
 	plan := testPlan()
-	endpoints := hostmcp.Set{Endpoints: []hostmcp.Endpoint{{Host: "localhost", Port: 8080, Names: []string{"idea"}}}}
-	base := mustCreationFingerprint(t, plan, "image:one", false, false, false, endpoints)
+	base := mustCreationFingerprint(t, plan, "image:one", false, false, false)
 
 	mutations := []struct {
-		name              string
-		plan              launchplan.Plan
-		image             string
-		imageOverride     bool
-		noHostPorts       bool
-		useHostPythonVenv bool
-		endpoints         hostmcp.Set
+		name               string
+		plan               launchplan.Plan
+		image              string
+		imageOverride      bool
+		forwardingDisabled bool
+		useHostPythonVenv  bool
 	}{
-		{name: "image reference", plan: plan, image: "image:two", endpoints: endpoints},
-		{name: "image override", plan: plan, image: "image:one", imageOverride: true, endpoints: endpoints},
-		{name: "mount", plan: changedMountPlan(plan), image: "image:one", endpoints: endpoints},
-		{name: "host MCP policy", plan: plan, image: "image:one", noHostPorts: true, endpoints: endpoints},
-		{name: "host virtual environment policy", plan: plan, image: "image:one", useHostPythonVenv: true, endpoints: endpoints},
-		{name: "endpoint", plan: plan, image: "image:one", endpoints: hostmcp.Set{Endpoints: []hostmcp.Endpoint{{Host: "localhost", Port: 8081}}}},
-		{name: "dependency cache", plan: planWithCache(plan), image: "image:one", endpoints: endpoints},
-		{name: "uv cache", plan: planWithUVCache(plan), image: "image:one", endpoints: endpoints},
-		{name: "tmpfs mount", plan: planWithTmpfsMount(plan), image: "image:one", endpoints: endpoints},
+		{name: "image reference", plan: plan, image: "image:two"},
+		{name: "image override", plan: plan, image: "image:one", imageOverride: true},
+		{name: "mount", plan: changedMountPlan(plan), image: "image:one"},
+		{name: "forwarding disabled", plan: plan, image: "image:one", forwardingDisabled: true},
+		{name: "host virtual environment policy", plan: plan, image: "image:one", useHostPythonVenv: true},
+		{name: "dependency cache", plan: planWithCache(plan), image: "image:one"},
+		{name: "uv cache", plan: planWithUVCache(plan), image: "image:one"},
+		{name: "tmpfs mount", plan: planWithTmpfsMount(plan), image: "image:one"},
 	}
 	for _, mutation := range mutations {
 		t.Run(mutation.name, func(t *testing.T) {
 			if got := mustCreationFingerprint(
-				t, mutation.plan, mutation.image, mutation.imageOverride, mutation.noHostPorts, mutation.useHostPythonVenv, mutation.endpoints,
+				t, mutation.plan, mutation.image, mutation.imageOverride, mutation.forwardingDisabled, mutation.useHostPythonVenv,
 			); got == base {
 				t.Fatalf("fingerprint = %q, want change from %q", got, base)
 			}
@@ -51,8 +48,7 @@ func TestCreationFingerprintCoversOnlyCreationTimeFields(t *testing.T) {
 	commandOnly.WorkingDir = "/another/invocation/directory"
 	commandOnly.HostMCPChannel = !plan.HostMCPChannel
 	commandOnly.Provenance = nil
-	if got := mustCreationFingerprint(t, commandOnly, "image:one", false, false, false,
-		hostmcp.Set{Endpoints: []hostmcp.Endpoint{{Host: "localhost", Port: 8080, Names: []string{"renamed"}}}}); got != base {
+	if got := mustCreationFingerprint(t, commandOnly, "image:one", false, false, false); got != base {
 		t.Fatalf("non-creation fields changed fingerprint = %q, want %q", got, base)
 	}
 
@@ -60,16 +56,16 @@ func TestCreationFingerprintCoversOnlyCreationTimeFields(t *testing.T) {
 	beforeCreate := materialized
 	beforeCreate.TmpfsMounts = append([]launchplan.TmpfsMount(nil), materialized.TmpfsMounts...)
 	beforeCreate.TmpfsMounts[0].CreateTarget = true
-	if got, want := mustCreationFingerprint(t, beforeCreate, "image:one", false, false, false, endpoints),
-		mustCreationFingerprint(t, materialized, "image:one", false, false, false, endpoints); got != want {
+	if got, want := mustCreationFingerprint(t, beforeCreate, "image:one", false, false, false),
+		mustCreationFingerprint(t, materialized, "image:one", false, false, false); got != want {
 		t.Fatalf("one-time target materialization changed fingerprint = %q, want %q", got, want)
 	}
 }
 
-func TestCreationFingerprintIncludesSchemaVersionNine(t *testing.T) {
+func TestCreationFingerprintIncludesSchemaVersionTen(t *testing.T) {
 	plan := testPlan()
-	got := mustCreationFingerprint(t, plan, "image", false, false, false, hostmcp.Set{})
-	if launchConfigSchemaVersion != 9 || got == "" {
+	got := mustCreationFingerprint(t, plan, "image", false, false, false)
+	if launchConfigSchemaVersion != 10 || got == "" {
 		t.Fatalf("schema/fingerprint = %d/%q", launchConfigSchemaVersion, got)
 	}
 }
@@ -106,8 +102,8 @@ func TestCreationFingerprintChangesOnceWhenRegistryGuardIsAdded(t *testing.T) {
 			before := launchplan.Plan{ProjectRoot: "/feature", Mounts: test.before}
 			after := before
 			after.Mounts = append(append([]launchplan.BindMount(nil), test.before...), test.guardMount...)
-			beforeFingerprint := mustCreationFingerprint(t, before, "image", false, false, false, hostmcp.Set{})
-			afterFingerprint := mustCreationFingerprint(t, after, "image", false, false, false, hostmcp.Set{})
+			beforeFingerprint := mustCreationFingerprint(t, before, "image", false, false, false)
+			afterFingerprint := mustCreationFingerprint(t, after, "image", false, false, false)
 			if beforeFingerprint == afterFingerprint {
 				t.Fatalf("fingerprint = %q before and after derived registry guard", afterFingerprint)
 			}
@@ -131,10 +127,10 @@ func TestCreationFingerprintIgnoresWorktreeRegistryHostState(t *testing.T) {
 		},
 		WorktreeRegistryDir: registry,
 	}
-	want := mustCreationFingerprint(t, plan, "image", false, false, false, hostmcp.Set{})
+	want := mustCreationFingerprint(t, plan, "image", false, false, false)
 	assertFingerprint := func(state string) {
 		t.Helper()
-		if got := mustCreationFingerprint(t, plan, "image", false, false, false, hostmcp.Set{}); got != want {
+		if got := mustCreationFingerprint(t, plan, "image", false, false, false); got != want {
 			t.Fatalf("%s registry fingerprint = %q, want %q", state, got, want)
 		}
 	}
@@ -157,20 +153,20 @@ func TestCreationFingerprintIgnoresWorktreeRegistryHostState(t *testing.T) {
 	assertFingerprint("host-pruned")
 }
 
-func TestCreationFingerprintKeepsVersionNineBaselines(t *testing.T) {
+func TestCreationFingerprintKeepsVersionTenBaselines(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		name string
 		plan launchplan.Plan
 		want string
 	}{
-		{name: "empty", plan: testPlan(), want: "a909cc4d3f27c79b4adf8f7f5040ab344dddf0911ae40307c3c76a5550d857ff"},
-		{name: "go only", plan: planWithCache(testPlan()), want: "4628cb20ebeab073b1588364416b04d259501e62b81da1d0a166b9ea49ec5fbd"},
+		{name: "empty", plan: testPlan(), want: "0747037bdc2c9722e6736202a11bc11af986e16834e8fb69ee0cb08e7b7111af"},
+		{name: "go only", plan: planWithCache(testPlan()), want: "121057a26ee9daaf99526e4abde34bf7d617441422d69bdab8485a5dbe2069f3"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			if got := mustCreationFingerprint(t, test.plan, "image", false, false, false, hostmcp.Set{}); got != test.want {
-				t.Fatalf("fingerprint = %q, want version-9 baseline %q", got, test.want)
+			if got := mustCreationFingerprint(t, test.plan, "image", false, false, false); got != test.want {
+				t.Fatalf("fingerprint = %q, want version-10 baseline %q", got, test.want)
 			}
 		})
 	}
@@ -187,8 +183,8 @@ func TestCreationFingerprintDistinguishesOwnedTmpfsMask(t *testing.T) {
 	if scratch.TmpfsMounts[0].Owned {
 		t.Fatal("baseline tmpfs mask should be unowned scratch")
 	}
-	scratchPrint := mustCreationFingerprint(t, scratch, "image", false, false, false, hostmcp.Set{})
-	ownedPrint := mustCreationFingerprint(t, owned, "image", false, false, false, hostmcp.Set{})
+	scratchPrint := mustCreationFingerprint(t, scratch, "image", false, false, false)
+	ownedPrint := mustCreationFingerprint(t, owned, "image", false, false, false)
 	if scratchPrint == ownedPrint {
 		t.Fatalf("fingerprints match despite differing Owned bit: %q", ownedPrint)
 	}
@@ -261,12 +257,11 @@ func mustCreationFingerprint(
 	plan launchplan.Plan,
 	image string,
 	imageOverride bool,
-	noHostPorts bool,
+	forwardingDisabled bool,
 	useHostPythonVenv bool,
-	endpoints hostmcp.Set,
 ) string {
 	t.Helper()
-	fingerprint, err := creationFingerprint(plan, image, imageOverride, noHostPorts, useHostPythonVenv, endpoints)
+	fingerprint, err := creationFingerprint(plan, image, imageOverride, forwardingDisabled, useHostPythonVenv)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -307,7 +302,30 @@ func planWithTmpfsMount(plan launchplan.Plan) launchplan.Plan {
 func TestCreationFingerprintRejectsUnknownDependencyCacheKind(t *testing.T) {
 	plan := testPlan()
 	plan.DependencyCaches = []launchplan.DependencyCache{{Kind: "future", Source: "/physical/cache", Target: "/host/cache"}}
-	if _, err := creationFingerprint(plan, "image", false, false, false, hostmcp.Set{}); err == nil {
+	if _, err := creationFingerprint(plan, "image", false, false, false); err == nil {
 		t.Fatal("creationFingerprint() accepted unknown cache kind")
+	}
+}
+
+// The fingerprint hashes whether forwarding is on, never which endpoints it carries: a session's set
+// grows after creation, so hashing it would make every grown session mismatch its own relaunch.
+func TestFingerprintIgnoresEndpoints(t *testing.T) {
+	plan := testPlan()
+	first := mustCreationFingerprint(t, plan, "image", false, false, false)
+	if second := mustCreationFingerprint(t, plan, "image", false, false, false); second != first {
+		t.Fatalf("fingerprint = %q, want %q: it must not depend on the endpoint set", second, first)
+	}
+	if _, hasField := reflect.TypeOf(launchFingerprintInput{}).FieldByName("HostMCPEndpoints"); hasField {
+		t.Fatal("launchFingerprintInput must not carry the endpoint set")
+	}
+}
+
+// The caller computes forwardingDisabled as the switch or an omitted channel role; either value must
+// move the fingerprint, because both change what the container is created with.
+func TestFingerprintChangesWhenForwardingDisabled(t *testing.T) {
+	plan := testPlan()
+	enabled := mustCreationFingerprint(t, plan, "image", false, false, false)
+	if got := mustCreationFingerprint(t, plan, "image", false, true, false); got == enabled {
+		t.Fatalf("fingerprint = %q, want change from %q", got, enabled)
 	}
 }

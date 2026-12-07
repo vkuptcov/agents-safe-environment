@@ -146,15 +146,17 @@ url = "http://localhost:64342/"
 		"only the name localhost expands to both concrete loopback addresses")
 }
 
-func TestDiscoverRejectsLocalhostAgainstIPv4OnOnePort(t *testing.T) {
-	_, err := hostmcp.Discover(codexHome(t, `
+func TestDiscoverLeavesLocalhostAgainstIPv4OnOnePort(t *testing.T) {
+	set, err := hostmcp.Discover(codexHome(t, `
 [mcp_servers.byName]
 url = "http://localhost:64342/stream"
 
 [mcp_servers.byAddress]
 url = "http://127.0.0.1:64342/stream"
 `))
-	require.Error(t, err, "two endpoints contending for one listener must fail preflight")
+	require.NoError(t, err, "discovery deduplicates but leaves collisions to the creation merge")
+	_, err = hostmcp.Merge(set)
+	require.Error(t, err, "two endpoints contending for one listener must fail the creation merge")
 	var collision *hostmcp.CollisionError
 	require.ErrorAs(t, err, &collision, "the failure must be a named collision")
 	require.Equal(t, "127.0.0.1:64342", collision.Address, "the contested address is named")
@@ -163,15 +165,17 @@ url = "http://127.0.0.1:64342/stream"
 	require.Contains(t, err.Error(), "localhost:64342", "the diagnostic names both configured endpoints")
 }
 
-func TestDiscoverRejectsLocalhostAgainstIPv6OnOnePort(t *testing.T) {
-	_, err := hostmcp.Discover(codexHome(t, `
+func TestDiscoverLeavesLocalhostAgainstIPv6OnOnePort(t *testing.T) {
+	set, err := hostmcp.Discover(codexHome(t, `
 [mcp_servers.byName]
 url = "http://localhost:64342/stream"
 
 [mcp_servers.byAddress]
 url = "http://[::1]:64342/stream"
 `))
-	require.Error(t, err, "localhost against an explicit ::1 on one port must fail preflight")
+	require.NoError(t, err, "discovery leaves collisions to the creation merge")
+	_, err = hostmcp.Merge(set)
+	require.Error(t, err, "localhost against an explicit ::1 on one port must fail the creation merge")
 	var collision *hostmcp.CollisionError
 	require.ErrorAs(t, err, &collision, "the failure must be a named collision")
 	require.Equal(t, "[::1]:64342", collision.Address, "the contested address is the IPv6 leg")
@@ -194,7 +198,7 @@ func TestDiscoverTreatsAbsentConfigAsEmptySet(t *testing.T) {
 	set, err := hostmcp.Discover(t.TempDir())
 	require.NoError(t, err, "an absent config.toml is not an error")
 	require.True(t, set.Empty(), "a user with no Codex configuration forwards nothing")
-	require.Equal(t, hostmcp.AbsentLabel, set.Label(), "an empty set records the absent label")
+	require.Empty(t, set.Label(), "an empty set has an empty label")
 	require.Empty(t, set.BannerLines(), "an empty set prints nothing")
 }
 
@@ -264,7 +268,7 @@ url = "ws://localhost/mcp"
 	require.Contains(t, err.Error(), "mcp_servers.streamed", "the diagnostic names the server")
 }
 
-func TestSetLabelAndSocketIndexFollowSortedOrder(t *testing.T) {
+func TestSetLabelFollowsSortedOrder(t *testing.T) {
 	set, err := hostmcp.Discover(codexHome(t, `
 [mcp_servers.b]
 url = "http://localhost:64342/"
@@ -275,8 +279,6 @@ url = "http://127.0.0.1:8080/"
 	require.NoError(t, err, "two endpoints must resolve")
 	require.Equal(t, "127.0.0.1:8080,localhost:64342", set.Label(),
 		"the compared label carries the sorted endpoint addresses")
-	require.Equal(t, "e0.sock", hostmcp.SocketName(0), "socket names are indexed over the sorted set")
-	require.Equal(t, "e1.sock", hostmcp.SocketName(1), "socket names are indexed over the sorted set")
 	require.Equal(t, []string{"a -> 127.0.0.1:8080", "b -> localhost:64342"}, set.BannerLines(),
 		"the banner follows the same sorted order")
 }
@@ -342,7 +344,7 @@ func TestDiscoverAllFailsOnMalformedClaudeConfig(t *testing.T) {
 	require.Contains(t, err.Error(), "parse Claude configuration")
 }
 
-func TestDiscoverAllRejectsCrossProductListenerCollision(t *testing.T) {
+func TestDiscoverAllLeavesCrossProductListenerCollisionToMerge(t *testing.T) {
 	codex := codexHome(t, `
 [mcp_servers.byName]
 url = "http://localhost:8080/mcp"
@@ -352,7 +354,10 @@ url = "http://localhost:8080/mcp"
 			"byAddress": map[string]any{"type": "http", "url": "http://127.0.0.1:8080/mcp"},
 		},
 	})
-	_, err := hostmcp.DiscoverAll(hostmcp.Sources{CodexHome: codex, ClaudeConfigFile: claudeConfig})
+	set, err := hostmcp.DiscoverAll(hostmcp.Sources{CodexHome: codex, ClaudeConfigFile: claudeConfig})
+	require.NoError(t, err)
+	require.Len(t, set.Endpoints, 2, "both colliding endpoints are discovered")
+	_, err = hostmcp.Merge(set)
 	require.Error(t, err)
 	var collision *hostmcp.CollisionError
 	require.ErrorAs(t, err, &collision)

@@ -3,7 +3,6 @@ package hostmcp
 import (
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -64,7 +63,7 @@ type Channel struct {
 // session. That is what makes cleanup safe: successive containers for one worktree share a project
 // key and a container name, so a directory keyed only by project would let a departing sidecar
 // delete the channel of the session that replaced it.
-func NewChannel(lookupEnv func(string) (string, bool), projectKey string, endpoints int) (Channel, error) {
+func NewChannel(lookupEnv func(string) (string, bool), projectKey string, endpoints []Endpoint) (Channel, error) {
 	runtimeDir, err := validatedRuntimeDir(lookupEnv)
 	if err != nil {
 		return Channel{}, err
@@ -87,7 +86,7 @@ func NewChannel(lookupEnv func(string) (string, bool), projectKey string, endpoi
 // nothing itself. It lets a launcher fail before any container work when a channel could not be
 // allocated. The socket-path length depends on the generation name, so it checks a placeholder of the
 // length NewChannel allocates.
-func ChannelAvailable(lookupEnv func(string) (string, bool), projectKey string, endpoints int) error {
+func ChannelAvailable(lookupEnv func(string) (string, bool), projectKey string, endpoints []Endpoint) error {
 	runtimeDir, err := validatedRuntimeDir(lookupEnv)
 	if err != nil {
 		return err
@@ -106,8 +105,8 @@ func newChannel(runtimeDir, projectKey, name string) Channel {
 
 // AdoptChannel reconstructs a channel from the generation directory a running session recorded.
 //
-// The recorded path is read, never compared: a reusing launcher has already allocated its own
-// candidate, which necessarily differs, and it adopts this one instead.
+// The recorded path is read, never compared: a reusing launcher may hold a candidate of its own after an exec
+// retry, which necessarily differs, and it removes that one and adopts this one instead.
 func AdoptChannel(generation string) (Channel, error) {
 	if !filepath.IsAbs(generation) {
 		return Channel{}, fmt.Errorf("recorded host MCP channel %q is not absolute", generation)
@@ -240,16 +239,22 @@ func generationName() (string, error) {
 
 // validateSocketPaths rejects a channel whose sockets would not fit sockaddr_un, on either side of
 // the mount, before any container is created.
-func (channel Channel) validateSocketPaths(endpoints int) error {
+func (channel Channel) validateSocketPaths(endpoints []Endpoint) error {
 	candidates := []string{
 		channel.ControlPath(),
 		filepath.Join(channel.SidecarGeneration(), mcpchannel.ControlSocketName),
 	}
-	for index := range endpoints {
+	// Every endpoint socket name has the same length, so one placeholder makes an empty set validate what a
+	// later growth would add: a session that gets a channel can always grow.
+	names := []string{mcpchannel.SocketNameFor("")}
+	for _, endpoint := range endpoints {
+		names = append(names, mcpchannel.SocketNameFor(endpoint.Address()))
+	}
+	for _, name := range names {
 		candidates = append(candidates,
-			filepath.Join(channel.Generation, mcpchannel.SocketName(index)),
-			filepath.Join(SessionTarget, mcpchannel.SocketName(index)),
-			filepath.Join(channel.SidecarGeneration(), mcpchannel.SocketName(index)),
+			filepath.Join(channel.Generation, name),
+			filepath.Join(SessionTarget, name),
+			filepath.Join(channel.SidecarGeneration(), name),
 		)
 	}
 	for _, path := range candidates {
@@ -263,24 +268,8 @@ func (channel Channel) validateSocketPaths(endpoints int) error {
 	return nil
 }
 
-// Environment encodes AGENTS_SAFE_HOST_MCP: the endpoint set as the session container sees it.
-func (set Set) Environment() (string, error) {
-	wire := make([]mcpchannel.Endpoint, 0, len(set.Endpoints))
-	for index, endpoint := range set.Endpoints {
-		wire = append(wire, mcpchannel.Endpoint{
-			Listen: endpoint.Listen(),
-			Socket: filepath.Join(SessionTarget, mcpchannel.SocketName(index)),
-		})
-	}
-	encoded, err := json.Marshal(wire)
-	if err != nil {
-		return "", fmt.Errorf("encode host MCP endpoint set: %w", err)
-	}
-	return string(encoded), nil
-}
-
 // RelayCommand is the sidecar's Docker command: the mode, its generation as the sidecar sees it, and
-// the endpoints in the set's sorted order, which fixes each endpoint's socket index.
+// the endpoints in the set's sorted order. Each is served on a socket named by its address, so order carries no meaning.
 func (set Set) RelayCommand(channel Channel, initialLeaseTimeout time.Duration) []string {
 	command := []string{
 		"relay",

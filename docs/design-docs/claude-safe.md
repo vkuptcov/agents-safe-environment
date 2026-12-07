@@ -153,9 +153,9 @@ Preflight forms one canonical union of loopback HTTP endpoints from trusted host
 - Claude user scope: top-level `mcpServers` in the resolved global `.claude.json`;
 - Claude local scope: `projects[<worktree>].mcpServers` in the same host file.
 
-The union deduplicates identical host/port destinations, rejects listener collisions, participates in the creation
-fingerprint, and uses the existing confined relay sidecar. Source-qualified names appear in the startup banner so the
-operator can identify which product requested each endpoint.
+The union deduplicates identical host/port destinations, forms the creation set recorded in the session label, and
+uses the existing confined relay sidecar. Source-qualified names appear in the startup banner so the operator can
+identify which product requested each endpoint.
 
 Repository-controlled `.mcp.json`, plugin-provided configuration, and managed system configuration do not widen host
 loopback access during launcher preflight. Public or LAN endpoints continue through normal container egress, and stdio

@@ -84,27 +84,8 @@ func (client *Client) ensureImage(ctx context.Context, image string) error {
 	return nil
 }
 
-// ResolveImageID returns the immutable content ID of a locally present reference.
-//
-// The session container and its relay sidecar implement one private protocol, so a compatible tag is
-// not enough: both must be created from this exact ID, even when the user supplied a mutable tag
-// that moves underneath them.
-func (client *Client) ResolveImageID(ctx context.Context, image string) (string, error) {
-	if strings.TrimSpace(image) == "" {
-		return "", errors.New("container image is required")
-	}
-	output, err := client.combinedOutput(ctx, "image", "inspect", "--format", "{{.Id}}", image)
-	if err != nil {
-		return "", commandFailure(fmt.Sprintf("resolve image %q to an immutable ID", image), output, err)
-	}
-	imageID := strings.TrimSpace(string(output))
-	if err := validateImageID(imageID); err != nil {
-		return "", err
-	}
-	return imageID, nil
-}
-
-// InspectImage returns the config needed to validate a freshly built project image.
+// InspectImage returns the content ID and the config needed to validate a project image or to pin the image of a
+// session with a host MCP channel.
 func (client *Client) InspectImage(ctx context.Context, image string) (ImageInspection, error) {
 	if strings.TrimSpace(image) == "" {
 		return ImageInspection{}, errors.New("container image is required")

@@ -1,6 +1,7 @@
 package relay_test
 
 import (
+	"bufio"
 	"context"
 	"fmt"
 	"io"
@@ -107,29 +108,85 @@ func controlPath(generationDir string) string {
 	return filepath.Join(generationDir, mcpchannel.ControlSocketName)
 }
 
-// lease opens the single lease connection `serve` holds for the session's life.
-func lease(t *testing.T, generationDir string) net.Conn {
+// leaseConn is the lease connection `serve` holds, with the frame reader it needs for the list.
+type leaseConn struct {
+	net.Conn
+	reader *bufio.Reader
+}
+
+// lease opens the single lease connection `serve` holds for the session's life. It sends the role
+// byte only; the list and the status are exchanged by the helpers below.
+func lease(t *testing.T, generationDir string) *leaseConn {
 	t.Helper()
 	connection, err := net.Dial("unix", controlPath(generationDir))
 	require.NoError(t, err, "the lease must connect")
 	_, err = connection.Write([]byte{mcpchannel.RoleLease})
 	require.NoError(t, err, "the lease must send its role byte")
-	return connection
+	return &leaseConn{Conn: connection, reader: bufio.NewReader(connection)}
+}
+
+// leaseReady opens a lease, reads the list, and reports an empty status, so the channel is ready.
+func leaseReady(t *testing.T, generationDir string) *leaseConn {
+	t.Helper()
+	holder := lease(t, generationDir)
+	holder.list(t)
+	holder.report(t, mcpchannel.Status{})
+	return holder
+}
+
+// list reads the endpoint list the relay sends right after the role byte.
+func (holder *leaseConn) list(t *testing.T) mcpchannel.EndpointList {
+	t.Helper()
+	_ = holder.SetReadDeadline(time.Now().Add(testBound))
+	var list mcpchannel.EndpointList
+	require.NoError(t, mcpchannel.ReadFrame(holder.reader, &list), "the relay must send the endpoint list")
+	_ = holder.SetReadDeadline(time.Time{})
+	return list
+}
+
+// report sends one status frame, as `serve` does after binding and after each retry change.
+func (holder *leaseConn) report(t *testing.T, status mcpchannel.Status) {
+	t.Helper()
+	require.NoError(t, mcpchannel.WriteFrame(holder, status), "the status must be written")
+}
+
+// socketFor is the endpoint socket path inside the generation.
+func socketFor(generationDir string, address string) string {
+	return filepath.Join(generationDir, mcpchannel.SocketNameFor(address))
 }
 
 // probe asks the channel whether it is ready, as a launcher does.
-func probe(t *testing.T, generationDir string) byte {
+func probe(t *testing.T, generationDir string) bool {
 	t.Helper()
-	connection, err := net.Dial("unix", controlPath(generationDir))
-	require.NoError(t, err, "the probe must connect")
+	ready, _ := probeStatus(t, generationDir)
+	return ready
+}
+
+// probeStatus is probe plus the status frame that follows a ready answer. It speaks the wire itself, so a relay
+// that answered bare Ready, or anything but ReadyWithStatus and NotReady, fails the test instead of passing as a
+// bool.
+func probeStatus(t *testing.T, generationDir string) (bool, mcpchannel.Status) {
+	t.Helper()
+	connection, err := net.DialTimeout("unix", controlPath(generationDir), testBound)
+	require.NoError(t, err, "the control socket must accept a probe")
 	defer connection.Close()
+	_ = connection.SetDeadline(time.Now().Add(testBound))
 	_, err = connection.Write([]byte{mcpchannel.RoleProbe})
-	require.NoError(t, err, "the probe must send its role byte")
-	answer := make([]byte, 1)
-	_ = connection.SetReadDeadline(time.Now().Add(testBound))
-	_, err = io.ReadFull(connection, answer)
-	require.NoError(t, err, "the probe must read one readiness byte")
-	return answer[0]
+	require.NoError(t, err, "the probe role must be written")
+	reader := bufio.NewReader(connection)
+	reply, err := reader.ReadByte()
+	require.NoError(t, err, "the probe must get an answer")
+	switch reply {
+	case mcpchannel.ReadyWithStatus:
+		var status mcpchannel.Status
+		require.NoError(t, mcpchannel.ReadFrame(reader, &status), "the status frame must follow")
+		return true, status
+	case mcpchannel.NotReady:
+		return false, mcpchannel.Status{}
+	}
+	require.Failf(t, "unexpected probe reply", "reply byte = %q, want %q or %q",
+		reply, mcpchannel.ReadyWithStatus, mcpchannel.NotReady)
+	return false, mcpchannel.Status{}
 }
 
 // nonce drives the byte path: through an endpoint socket, out to the sentinel, and back.
@@ -154,40 +211,38 @@ func TestRelayCopiesBytesBothWaysWithHalfClose(t *testing.T) {
 	_, done := start(t, relay.Config{Generation: generationDir, Endpoints: []string{server.address()}})
 	awaitFile(t, controlPath(generationDir))
 
-	socket := filepath.Join(generationDir, mcpchannel.SocketName(0))
+	socket := socketFor(generationDir, server.address())
 	require.Equal(t, "echo:request-nonce", nonce(t, socket, "request-nonce"),
 		"the relay must copy the request out and the response back")
 
-	holder := lease(t, generationDir)
+	holder := leaseReady(t, generationDir)
 	require.NoError(t, holder.Close(), "the lease must close")
 	require.NoError(t, <-done, "lease EOF ends the relay cleanly")
 }
 
-// A partial bind must remove the endpoint sockets it already bound, and control.sock must never be
-// published.
+// A failed bind must publish nothing: control.sock is bound last, so no launcher can mistake a
+// failed attempt for a ready channel.
 //
-// The failure is injected at control.sock's bind, not before it: the generation directory is sized
-// so e0.sock (7 characters) fits inside the 108-byte sockaddr_un limit but control.sock (12
-// characters) overflows it. e0.sock therefore binds successfully and must then be removed when
-// control.sock fails, which is the "remove what was bound" path -- and it is a real failure the
-// launcher's own path-length preflight exists to prevent.
-func TestRelayPartialBindRemovesWhatItBoundAndNeverPublishesControl(t *testing.T) {
+// The failure is a real one the launcher's own path-length preflight exists to prevent: the
+// generation directory is sized so an endpoint socket name (14 characters, a digest) overflows the
+// 108-byte sockaddr_un limit while control.sock (12 characters) would still fit. The digest name is
+// longer than control.sock, so the failure can no longer fall between the two binds.
+func TestRelayFailedBindPublishesNothing(t *testing.T) {
 	root, err := os.MkdirTemp("", "cs")
 	require.NoError(t, err, "the short root must be created")
 	t.Cleanup(func() { _ = os.RemoveAll(root) })
 
-	// Size the generation directory so dir/e0.sock (len 7) stays under 108 while dir/control.sock
-	// (len 12) reaches it. len(dir) must be in [95, 99]; target the top of that window.
-	const generationLength = 99
+	// len(dir)+1+14 >= 108 while len(dir)+1+12 < 108 holds for len(dir) = 93.
+	const generationLength = 93
 	pad := generationLength - len(root) - 1 // minus the separator before the generation name
 	require.Positive(t, pad, "the temp root is unexpectedly long: %d", len(root))
 	generationDir := filepath.Join(root, "g"+strings.Repeat("x", pad-1))
 	require.Len(t, generationDir, generationLength, "the generation path must be sized exactly")
 	require.NoError(t, os.Mkdir(generationDir, 0o700), "the sized generation directory must be created")
 
-	require.Less(t, len(filepath.Join(generationDir, mcpchannel.SocketName(0))), 108,
-		"e0.sock must fit the limit")
-	require.GreaterOrEqual(t, len(controlPath(generationDir)), 108, "control.sock must overflow the limit")
+	require.GreaterOrEqual(t, len(socketFor(generationDir, "127.0.0.1:1")), 108,
+		"the endpoint socket must overflow the limit")
+	require.Less(t, len(controlPath(generationDir)), 108, "control.sock alone would fit")
 
 	err = relay.Run(context.Background(), relay.Config{
 		Generation:          generationDir,
@@ -195,12 +250,10 @@ func TestRelayPartialBindRemovesWhatItBoundAndNeverPublishesControl(t *testing.T
 		InitialLeaseTimeout: testBound,
 		Log:                 log.New(io.Discard, "", 0),
 	})
-	require.Error(t, err, "a partial bind must exit nonzero")
-	require.Contains(t, err.Error(), "control socket", "the failure is the control-socket bind")
+	require.Error(t, err, "a failed bind must exit nonzero")
+	require.Contains(t, err.Error(), "endpoint socket", "the failure is the endpoint-socket bind")
 
-	require.NoFileExists(t, filepath.Join(generationDir, mcpchannel.SocketName(0)),
-		"the endpoint socket that did bind must be removed when the attempt fails")
-	require.NoFileExists(t, controlPath(generationDir), "control.sock is never published on a partial bind")
+	require.NoFileExists(t, controlPath(generationDir), "control.sock is never published on a failed bind")
 	require.DirExists(t, generationDir, "a failed attempt preserves the generation directory")
 }
 
@@ -209,7 +262,7 @@ func TestRelayPartialBindRemovesWhatItBoundAndNeverPublishesControl(t *testing.T
 // relay's call.
 func TestRelayRefusesToRemoveANonSocketEntry(t *testing.T) {
 	generationDir := generation(t)
-	intruder := filepath.Join(generationDir, mcpchannel.SocketName(0))
+	intruder := socketFor(generationDir, "127.0.0.1:1")
 	require.NoError(t, os.Mkdir(intruder, 0o700), "a non-socket entry must occupy the endpoint path")
 
 	err := relay.Run(context.Background(), relay.Config{
@@ -229,9 +282,9 @@ func TestRelayProbeReportsNotReadyUntilTheLeaseExists(t *testing.T) {
 	_, done := start(t, relay.Config{Generation: generationDir, Endpoints: []string{server.address()}})
 	awaitFile(t, controlPath(generationDir))
 
-	require.Equal(t, mcpchannel.NotReady, probe(t, generationDir), "a bound channel with no lease is not ready")
-	holder := lease(t, generationDir)
-	require.Eventually(t, func() bool { return probe(t, generationDir) == mcpchannel.Ready },
+	require.False(t, probe(t, generationDir), "a bound channel with no lease is not ready")
+	holder := leaseReady(t, generationDir)
+	require.Eventually(t, func() bool { return probe(t, generationDir) },
 		testBound, 5*time.Millisecond, "the channel is ready once the lease exists")
 
 	// Readiness never touches a host MCP server: probing a data socket would hand the real server a
@@ -248,8 +301,8 @@ func TestRelayRefusesASecondLeaseWhileOneIsHeld(t *testing.T) {
 	_, done := start(t, relay.Config{Generation: generationDir, Endpoints: []string{server.address()}})
 	awaitFile(t, controlPath(generationDir))
 
-	holder := lease(t, generationDir)
-	require.Eventually(t, func() bool { return probe(t, generationDir) == mcpchannel.Ready },
+	holder := leaseReady(t, generationDir)
+	require.Eventually(t, func() bool { return probe(t, generationDir) },
 		testBound, 5*time.Millisecond, "the first lease must establish")
 
 	second := lease(t, generationDir)
@@ -271,8 +324,8 @@ func TestRelayEstablishedLeaseEOFRemovesTheGenerationAndExits(t *testing.T) {
 	_, done := start(t, relay.Config{Generation: generationDir, Endpoints: []string{server.address()}})
 	awaitFile(t, controlPath(generationDir))
 
-	holder := lease(t, generationDir)
-	require.Eventually(t, func() bool { return probe(t, generationDir) == mcpchannel.Ready },
+	holder := leaseReady(t, generationDir)
+	require.Eventually(t, func() bool { return probe(t, generationDir) },
 		testBound, 5*time.Millisecond, "the lease must establish")
 	require.NoError(t, holder.Close(), "the session's lease closes when the container dies")
 
@@ -296,7 +349,7 @@ func TestRelayInitialLeaseTimeoutRemovesSocketsButKeepsTheDirectory(t *testing.T
 	require.Contains(t, err.Error(), "no session lease", "the diagnostic names the missing lease")
 
 	require.NoFileExists(t, controlPath(generationDir), "the timeout removes control.sock")
-	require.NoFileExists(t, filepath.Join(generationDir, mcpchannel.SocketName(0)),
+	require.NoFileExists(t, socketFor(generationDir, server.address()),
 		"the timeout removes the endpoint sockets")
 	after, err := os.Stat(generationDir)
 	require.NoError(t, err, "the generation directory is preserved for a live session's bind mount")
@@ -313,9 +366,9 @@ func TestRelaySignalWhileLeasedPreservesTheGenerationInode(t *testing.T) {
 
 	cancel, done := start(t, relay.Config{Generation: generationDir, Endpoints: []string{server.address()}})
 	awaitFile(t, controlPath(generationDir))
-	holder := lease(t, generationDir)
+	holder := leaseReady(t, generationDir)
 	defer holder.Close()
-	require.Eventually(t, func() bool { return probe(t, generationDir) == mcpchannel.Ready },
+	require.Eventually(t, func() bool { return probe(t, generationDir) },
 		testBound, 5*time.Millisecond, "the lease must establish")
 
 	cancel()
@@ -333,7 +386,7 @@ func TestRelayRemovesStaleSocketsBeforeBinding(t *testing.T) {
 	generationDir := generation(t)
 
 	// A stale socket, as a SIGKILLed sidecar would leave behind.
-	stale, err := net.Listen("unix", filepath.Join(generationDir, mcpchannel.SocketName(0)))
+	stale, err := net.Listen("unix", socketFor(generationDir, server.address()))
 	require.NoError(t, err, "the stale socket must be created")
 	staleListener := stale.(*net.UnixListener)
 	staleListener.SetUnlinkOnClose(false)
@@ -341,10 +394,10 @@ func TestRelayRemovesStaleSocketsBeforeBinding(t *testing.T) {
 
 	_, done := start(t, relay.Config{Generation: generationDir, Endpoints: []string{server.address()}})
 	awaitFile(t, controlPath(generationDir))
-	require.Equal(t, "echo:live", nonce(t, filepath.Join(generationDir, mcpchannel.SocketName(0)), "live"),
+	require.Equal(t, "echo:live", nonce(t, socketFor(generationDir, server.address()), "live"),
 		"the replacement rebinds over the stale socket and serves")
 
-	holder := lease(t, generationDir)
+	holder := leaseReady(t, generationDir)
 	require.NoError(t, holder.Close(), "the lease must close")
 	require.NoError(t, <-done, "lease EOF ends the relay cleanly")
 }
@@ -360,8 +413,8 @@ func TestRelayRemovesOnlyItsOwnGenerationNeverAParentOrSibling(t *testing.T) {
 
 	_, done := start(t, relay.Config{Generation: own, Endpoints: []string{server.address()}})
 	awaitFile(t, controlPath(own))
-	holder := lease(t, own)
-	require.Eventually(t, func() bool { return probe(t, own) == mcpchannel.Ready },
+	holder := leaseReady(t, own)
+	require.Eventually(t, func() bool { return probe(t, own) },
 		testBound, 5*time.Millisecond, "the lease must establish")
 	require.NoError(t, holder.Close(), "the lease must close")
 	require.NoError(t, <-done, "lease EOF ends the relay cleanly")
@@ -393,11 +446,11 @@ func TestRelayPassesLocalhostToTheResolverAsWritten(t *testing.T) {
 		},
 	})
 	awaitFile(t, controlPath(generationDir))
-	require.Equal(t, "echo:x", nonce(t, filepath.Join(generationDir, mcpchannel.SocketName(0)), "x"),
+	require.Equal(t, "echo:x", nonce(t, socketFor(generationDir, configured), "x"),
 		"the localhost endpoint must reach the sentinel")
 	require.Equal(t, configured, <-dialed, "the relay dials the configured host as written")
 
-	holder := lease(t, generationDir)
+	holder := leaseReady(t, generationDir)
 	require.NoError(t, holder.Close(), "the lease must close")
 	require.NoError(t, <-done, "lease EOF ends the relay cleanly")
 }
@@ -420,7 +473,7 @@ func TestRelaySurvivesADialFailureAndKeepsAccepting(t *testing.T) {
 	})
 	awaitFile(t, controlPath(generationDir))
 
-	socket := filepath.Join(generationDir, mcpchannel.SocketName(0))
+	socket := socketFor(generationDir, server.address())
 	first, err := net.Dial("unix", socket)
 	require.NoError(t, err, "the socket accepts even while the host server is down")
 	_, _ = first.Write([]byte("x\n"))
@@ -435,7 +488,7 @@ func TestRelaySurvivesADialFailureAndKeepsAccepting(t *testing.T) {
 	fail.Store(false)
 	require.Equal(t, "echo:back", nonce(t, socket, "back"), "a later connection succeeds once the server returns")
 
-	holder := lease(t, generationDir)
+	holder := leaseReady(t, generationDir)
 	require.NoError(t, holder.Close(), "the lease must close")
 	require.NoError(t, <-done, "lease EOF ends the relay cleanly")
 }
@@ -443,7 +496,6 @@ func TestRelaySurvivesADialFailureAndKeepsAccepting(t *testing.T) {
 func TestRelayRejectsInvalidConfiguration(t *testing.T) {
 	for name, config := range map[string]relay.Config{
 		"relative generation": {Generation: "relative", Endpoints: []string{"127.0.0.1:1"}, InitialLeaseTimeout: testBound},
-		"no endpoints":        {Generation: "/tmp/g", InitialLeaseTimeout: testBound},
 		"no timeout":          {Generation: "/tmp/g", Endpoints: []string{"127.0.0.1:1"}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -457,4 +509,125 @@ func inode(t *testing.T, info os.FileInfo) uint64 {
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	require.True(t, ok, "the directory identity must be readable")
 	return stat.Ino
+}
+
+// A lease ends its relay, so successive leases belong to successive sidecars: a replacement sidecar
+// rebinds in the generation the cancelled one left, and its lease must receive the list just the same.
+func TestRelaySendsListOnEveryLease(t *testing.T) {
+	generationDir := generation(t)
+	endpoints := []string{"localhost:4000", "127.0.0.1:5000"}
+	want := mcpchannel.EndpointList{Endpoints: []mcpchannel.ListedEndpoint{
+		{Socket: mcpchannel.SocketNameFor("localhost:4000"), Listen: []string{"127.0.0.1:4000", "[::1]:4000"}},
+		{Socket: mcpchannel.SocketNameFor("127.0.0.1:5000"), Listen: []string{"127.0.0.1:5000"}},
+	}}
+
+	for round := 1; round <= 2; round++ {
+		cancel, done := start(t, relay.Config{Generation: generationDir, Endpoints: endpoints})
+		awaitFile(t, controlPath(generationDir))
+		holder := lease(t, generationDir)
+		require.Equal(t, want, holder.list(t), "lease %d must receive the full list", round)
+		holder.report(t, mcpchannel.Status{})
+		require.Eventually(t, func() bool { return probe(t, generationDir) },
+			testBound, 5*time.Millisecond, "lease %d must become ready", round)
+
+		cancel()
+		require.NoError(t, <-done, "a signal stops the relay cleanly and preserves the generation")
+		require.NoError(t, holder.Close(), "the lease must close")
+	}
+}
+
+func TestProbeNotReadyUntilFirstStatus(t *testing.T) {
+	generationDir := generation(t)
+	_, done := start(t, relay.Config{Generation: generationDir})
+	awaitFile(t, controlPath(generationDir))
+
+	holder := lease(t, generationDir)
+	holder.list(t)
+	require.False(t, probe(t, generationDir), "a lease without a status is not ready")
+
+	holder.report(t, mcpchannel.Status{})
+	require.Eventually(t, func() bool { return probe(t, generationDir) },
+		testBound, 5*time.Millisecond, "the first status makes the channel ready")
+
+	require.NoError(t, holder.Close(), "the lease must close")
+	require.NoError(t, <-done, "lease EOF ends the relay cleanly")
+}
+
+func TestProbeReturnsLatestStatus(t *testing.T) {
+	generationDir := generation(t)
+	_, done := start(t, relay.Config{Generation: generationDir, Endpoints: []string{"127.0.0.1:4000"}})
+	awaitFile(t, controlPath(generationDir))
+
+	holder := lease(t, generationDir)
+	holder.list(t)
+	failed := mcpchannel.Status{Addresses: []mcpchannel.AddressStatus{
+		{Address: "127.0.0.1:4000", State: mcpchannel.StateFailed, Error: "address in use"},
+	}}
+	bound := mcpchannel.Status{Addresses: []mcpchannel.AddressStatus{
+		{Address: "127.0.0.1:4000", State: mcpchannel.StateBound},
+	}}
+
+	holder.report(t, failed)
+	require.Eventually(t, func() bool {
+		ready, status := probeStatus(t, generationDir)
+		return ready && status.Addresses[0].State == mcpchannel.StateFailed
+	}, testBound, 5*time.Millisecond, "the probe carries the first status")
+
+	holder.report(t, bound)
+	require.Eventually(t, func() bool {
+		_, status := probeStatus(t, generationDir)
+		return len(status.Addresses) == 1 && status.Addresses[0] == bound.Addresses[0]
+	}, testBound, 5*time.Millisecond, "the probe carries the latest status after a retry changed it")
+
+	require.NoError(t, holder.Close(), "the lease must close")
+	require.NoError(t, <-done, "lease EOF ends the relay cleanly")
+}
+
+// A frame that is not a Status is a read error, so the generation survives like for any other lease
+// failure, and the status never becomes ready.
+func TestRelayMalformedStatusPreservesTheGeneration(t *testing.T) {
+	generationDir := generation(t)
+	_, done := start(t, relay.Config{Generation: generationDir})
+	awaitFile(t, controlPath(generationDir))
+
+	holder := lease(t, generationDir)
+	defer holder.Close()
+	holder.list(t)
+	_, err := holder.Write([]byte("not json\n"))
+	require.NoError(t, err, "the malformed frame must be written")
+
+	require.Error(t, <-done, "a malformed status frame ends the relay with an error")
+	require.DirExists(t, generationDir, "a read error preserves the generation directory")
+}
+
+func TestRelayRejectsSocketNameCollision(t *testing.T) {
+	generationDir := generation(t)
+	err := relay.Run(context.Background(), relay.Config{
+		Generation:          generationDir,
+		Endpoints:           []string{"127.0.0.1:4000", "127.0.0.1:4000"},
+		InitialLeaseTimeout: testBound,
+		Log:                 log.New(io.Discard, "", 0),
+	})
+	require.Error(t, err, "two endpoints with one socket name must fail")
+	require.Contains(t, err.Error(), "share the socket name", "the diagnostic names the collision")
+	require.NoFileExists(t, controlPath(generationDir), "nothing is bound when the set is rejected")
+}
+
+func TestRelayRunsWithZeroEndpoints(t *testing.T) {
+	generationDir := generation(t)
+	_, done := start(t, relay.Config{Generation: generationDir})
+	awaitFile(t, controlPath(generationDir))
+
+	entries, err := os.ReadDir(generationDir)
+	require.NoError(t, err, "the generation must be listable")
+	require.Len(t, entries, 1, "an empty set binds control.sock and nothing else")
+
+	holder := lease(t, generationDir)
+	require.Empty(t, holder.list(t).Endpoints, "an empty set sends an empty list")
+	holder.report(t, mcpchannel.Status{})
+	require.Eventually(t, func() bool { return probe(t, generationDir) },
+		testBound, 5*time.Millisecond, "an empty channel becomes ready like any other")
+
+	require.NoError(t, holder.Close(), "the lease must close")
+	require.NoError(t, <-done, "lease EOF ends the relay cleanly")
 }

@@ -168,9 +168,27 @@ configured port. The host-port tests prove the neutral `[host_ports]` forward:
 - `TestSysboxHostPortsBuiltinOllamaPort`: the built-in `ollama = 11434` default works. The test skips when the host
   already uses port 11434 or has no `XDG_RUNTIME_DIR`.
 
+The growth tests in `sysbox_host_port_growth_test.go` prove that a launch grows the forwarded set of a live session
+(see [Host Port Growth](../../docs/design-docs/host-port-growth.md)). Each holds a session open, edits the
+configuration on the host, and joins with a second launch:
+
+- `TestSysboxHostPortGrowsRunningSession`: an added `[host_ports]` port answers inside the session; the container
+  ID, a nested container, and the earlier port are unchanged; the launch prints the addition and the relay-restart
+  warning.
+- `TestSysboxHostPortGrowsFromEmptySection`: a session created with an empty `[host_ports]` section reaches a port
+  added later.
+- `TestSysboxHostPortRemovalStaysForwardedWithWarning`: a removed port still answers and the launch names it.
+- `TestSysboxNoHostPortsSessionCannotGrow`: a `--no-host-ports` session rejects a launch that enables forwarding
+  with a creation fingerprint mismatch.
+- `TestSysboxNewMCPEndpointIsNotForwardedToRunningSession`: a loopback MCP server added to the Codex configuration
+  stays unreachable and the launch warns with the `[host_ports]` hint.
+- `TestSysboxAgentsSafeDirectoryIsReadOnly` and `TestSysboxAbsentAgentsSafeDirectoryIsCreatedReadOnly`: writing into
+  the worktree's `.agents-safe` fails, and a missing directory is created empty, host-owned, and read-only.
+
 Every other scenario is not about forwarding. The baseline commit of the fixture repository therefore tracks
 `.agents-safe/common.toml` with an explicit empty `[host_ports]` section. Git puts the file into every worktree,
-which cancels the built-in port and keeps those scenarios on the zero-relay path. Forwarding tests overwrite the
+which cancels the built-in port, so those scenarios forward nothing. An empty set still gets a channel and a relay,
+so they run on the relay path with zero endpoints. Forwarding tests overwrite the
 file with `writeHostPortsConfig`.
 
 ## Probe synchronization

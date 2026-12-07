@@ -95,15 +95,16 @@ type BuildRequest struct {
 	Context   string
 }
 
-// ImageInspection is the image-config subset used to validate a built project image.
+// ImageInspection is the image subset used to validate a built project image and to pin the host MCP image by ID.
 type ImageInspection struct {
 	ID           string `json:"Id"`
 	Architecture string `json:"Architecture"`
 	Config       struct {
-		User        string   `json:"User"`
-		Entrypoint  []string `json:"Entrypoint"`
-		Command     []string `json:"Cmd"`
-		Environment []string `json:"Env"`
+		User        string            `json:"User"`
+		Entrypoint  []string          `json:"Entrypoint"`
+		Command     []string          `json:"Cmd"`
+		Environment []string          `json:"Env"`
+		Labels      map[string]string `json:"Labels"`
 	} `json:"Config"`
 }
 

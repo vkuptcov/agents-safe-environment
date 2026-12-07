@@ -9,7 +9,6 @@ package hostmcp
 import (
 	"fmt"
 	"net"
-	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,7 +16,8 @@ import (
 	"github.com/vkuptcov/agents-safe-environment/internal/mcpchannel"
 )
 
-// AbsentLabel is the diagnostic agents-safe.host-mcp value recorded for a launch that forwards nothing.
+// AbsentLabel is the diagnostic agents-safe.host-mcp value recorded for a session created without a channel.
+// A session with a channel and an empty set records the empty label instead.
 const AbsentLabel = "absent"
 
 // localhostName is the one configured host that needs both concrete loopback addresses.
@@ -51,45 +51,38 @@ func (endpoint Endpoint) Address() string {
 	return net.JoinHostPort(endpoint.Host, strconv.Itoa(endpoint.Port))
 }
 
+// Describe is "<names> -> <address>", or the address alone for an entry that carries no names, such as a
+// retained entry that is no longer configured.
+func (endpoint Endpoint) Describe() string {
+	if len(endpoint.Names) == 0 {
+		return endpoint.Address()
+	}
+	return strings.Join(endpoint.Names, ", ") + " -> " + endpoint.Address()
+}
+
 // Listen returns the concrete container addresses this endpoint's host requires. A loopback IP
 // literal listens on that literal only; only the name localhost expands to both loopback addresses,
 // because the container's resolver may answer with either.
 func (endpoint Endpoint) Listen() []string {
-	port := strconv.Itoa(endpoint.Port)
-	if endpoint.Host == localhostName {
-		return []string{
-			net.JoinHostPort("127.0.0.1", port),
-			net.JoinHostPort("::1", port),
-		}
-	}
-	return []string{endpoint.Address()}
+	return mcpchannel.ListenAddresses(endpoint.Host, endpoint.Port)
 }
 
-// SocketName is the endpoint's socket file name, indexed over the sorted endpoint set. It delegates
-// to the shared wire contract so the launcher and the relay cannot disagree about a path they both
-// depend on across the mount.
-func SocketName(index int) string {
-	return mcpchannel.SocketName(index)
-}
-
-// Set is one launch's canonical, sorted, collision-free endpoint set.
+// Set is one launch's canonical, sorted endpoint set. A creation set is collision-free; a set of discovered
+// endpoints only deduplicates, so it can hold two endpoints that need one listener.
 type Set struct {
-	// Endpoints are sorted by host then port, which fixes each endpoint's socket index.
+	// Endpoints are sorted by host then port, so labels, banners, and diagnostics are stable.
 	Endpoints []Endpoint
 }
 
-// Empty reports whether this launch forwards nothing. An empty set is the zero-cost path: no
-// environment variable, no mount, no relay, no listener, and no banner line.
+// Empty reports whether the set holds no endpoint. It does not mean the session has no channel: a session with
+// forwarding enabled gets a channel and a relay even for an empty set, so it can grow.
 func (set Set) Empty() bool {
 	return len(set.Endpoints) == 0
 }
 
-// Label returns the diagnostic agents-safe.host-mcp value. It carries the sorted endpoint addresses,
-// or AbsentLabel for a launch that forwards nothing.
+// Label returns the diagnostic agents-safe.host-mcp value: the sorted endpoint addresses. An empty set
+// yields the empty string; the launcher records AbsentLabel for a session without a channel.
 func (set Set) Label() string {
-	if set.Empty() {
-		return AbsentLabel
-	}
 	addresses := make([]string, 0, len(set.Endpoints))
 	for _, endpoint := range set.Endpoints {
 		addresses = append(addresses, endpoint.Address())
@@ -102,13 +95,13 @@ func (set Set) Label() string {
 func (set Set) BannerLines() []string {
 	lines := make([]string, 0, len(set.Endpoints))
 	for _, endpoint := range set.Endpoints {
-		lines = append(lines, strings.Join(endpoint.Names, ", ")+" -> "+endpoint.Address())
+		lines = append(lines, endpoint.Describe())
 	}
 	return lines
 }
 
-// sortEndpoints puts the set in its canonical order. The order is load-bearing: it fixes the socket
-// index each endpoint is served on, and both containers must agree on it.
+// sortEndpoints puts the set in its canonical order. A stable order keeps labels,
+// banners, and the relay command line the same for the same set.
 func sortEndpoints(endpoints []Endpoint) {
 	slices.SortFunc(endpoints, compareEndpoints)
 }
@@ -120,10 +113,10 @@ func compareEndpoints(first, second Endpoint) int {
 	return first.Port - second.Port
 }
 
-// Merge forms one canonical endpoint set from independently parsed product configurations or host ports.
-// Identical destinations share one relay endpoint and retain every source-qualified server name;
-// listener collisions are rejected.
-func Merge(sets ...Set) (Set, error) {
+// Union forms one canonical endpoint set from independently parsed product configurations or host ports.
+// Identical destinations share one relay endpoint and retain every source-qualified server name. It does not
+// check listener collisions; Merge does.
+func Union(sets ...Set) Set {
 	byAddress := make(map[string]*Endpoint)
 	order := make([]*Endpoint, 0)
 	for _, set := range sets {
@@ -145,16 +138,22 @@ func Merge(sets ...Set) (Set, error) {
 		endpoints = append(endpoints, *endpoint)
 	}
 	sortEndpoints(endpoints)
-	if err := rejectCollisions(endpoints); err != nil {
+	return Set{Endpoints: endpoints}
+}
+
+// Merge is Union that also rejects listener collisions, for a set one session is created with.
+func Merge(sets ...Set) (Set, error) {
+	union := Union(sets...)
+	if err := rejectCollisions(union.Endpoints); err != nil {
 		return Set{}, err
 	}
-	return Set{Endpoints: endpoints}, nil
+	return union, nil
 }
 
 // CollisionError reports two endpoints that need one container listener address. They are
 // individually valid but select different relay destinations, and one listener cannot serve both.
-// Discovery rejects the pair during preflight rather than letting the second bind fail with
-// EADDRINUSE and take the whole container down at start.
+// Merge, ParseLabel, and PlanGrowth return it, so the pair is rejected during preflight rather than letting the
+// second bind fail with EADDRINUSE and take the whole container down at start. Discovery only deduplicates.
 type CollisionError struct {
 	First   Endpoint
 	Second  Endpoint
@@ -176,26 +175,12 @@ func (err *CollisionError) Error() string {
 func rejectCollisions(endpoints []Endpoint) error {
 	claimed := make(map[string]Endpoint, len(endpoints)*2)
 	for _, endpoint := range endpoints {
-		for _, address := range endpoint.Listen() {
-			socket := listenerSocket(address)
-			if other, found := claimed[socket]; found {
-				return &CollisionError{First: other, Second: endpoint, Address: socket}
-			}
-			claimed[socket] = endpoint
+		if held := heldSockets(claimed, endpoint); len(held) > 0 {
+			return &CollisionError{First: held[0].holder, Second: endpoint, Address: held[0].socket}
 		}
+		claimSockets(claimed, endpoint)
 	}
 	return nil
-}
-
-// listenerSocket names the socket a listener address binds, whatever its spelling. `0:0:0:0:0:0:0:1` and
-// `::1` are one socket, and so are `::ffff:127.0.0.1` and `127.0.0.1`. The configured spelling still
-// identifies the endpoint and is what the relay dials.
-func listenerSocket(address string) string {
-	parsed, err := netip.ParseAddrPort(address)
-	if err != nil {
-		return address
-	}
-	return netip.AddrPortFrom(parsed.Addr().Unmap(), parsed.Port()).String()
 }
 
 // isLoopbackHost reports whether a configured host names the loopback the container must reproduce:
@@ -210,13 +195,14 @@ func isLoopbackHost(host string) bool {
 }
 
 // ParseLabel restores the endpoint set a session container recorded in its agents-safe.host-mcp
-// label. It exists for restarting a stopped persistent session whose creation contract the current
-// launch does not reproduce: the container still expects exactly these endpoints, in this order,
-// so its relay must be rebuilt from the record rather than from the current resolution.
+// label. A joining launch reads the relay sidecar's label with it to learn the retained set. A restarting
+// launch reads the session's own label for a stopped persistent session whose creation contract the current
+// launch does not reproduce: the container still expects exactly these endpoints, so its relay must be rebuilt
+// from the record rather than from the current resolution.
 //
 // Server names are not recorded, so restored endpoints carry none; only banner lines use them. The
-// label order is the sorted order the socket indices depend on, so it is preserved, and the same
-// loopback and collision rules that governed creation are re-applied.
+// label is written in canonical sorted order, which is verified, and the same loopback and collision rules
+// that governed creation are re-applied.
 func ParseLabel(label string) (Set, error) {
 	label = strings.TrimSpace(label)
 	if label == "" || label == AbsentLabel {

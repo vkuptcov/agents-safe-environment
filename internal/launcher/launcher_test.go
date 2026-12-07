@@ -14,7 +14,6 @@ import (
 	"testing"
 
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher/dockercli"
-	"github.com/vkuptcov/agents-safe-environment/internal/launcher/hostmcp"
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher/launchplan"
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher/projectenv"
 	"github.com/vkuptcov/agents-safe-environment/internal/session"
@@ -157,6 +156,31 @@ func TestDockerLaunchDoesNotMaterializeWorktreeRegistryWhenReusing(t *testing.T)
 	}
 	if _, err := os.Lstat(registry); !os.IsNotExist(err) {
 		t.Fatalf("reuse materialized worktree registry %q: %v", registry, err)
+	}
+}
+
+func TestColdCreateMaterializesLauncherConfigDir(t *testing.T) {
+	containerID := strings.Repeat("5", 64)
+	root := t.TempDir()
+	configDir := filepath.Join(root, ".agents-safe")
+	plan := projectOnlyPlan(root)
+	plan.LauncherConfigDir = configDir
+	plan.Mounts = append(plan.Mounts, launchplan.BindMount{Source: configDir, Target: configDir, ReadOnly: true})
+	runner := &fakeCommandRunner{outputs: []commandResult{
+		containerNotFound(),
+		{output: []byte(`{"runc":{},"sysbox-runc":{}}`)},
+		{output: []byte(`[]`)},
+		{output: []byte(containerID + "\n")},
+	}}
+
+	if err := testDocker(runner).Launch(
+		context.Background(), plan, "image", []string{"true"}, launchplan.Options{},
+	); err != nil {
+		t.Fatalf("Launch() error = %v", err)
+	}
+	info, err := os.Lstat(configDir)
+	if err != nil || !info.IsDir() {
+		t.Fatalf("launcher configuration = %#v, %v, want host directory", info, err)
 	}
 }
 
@@ -499,7 +523,7 @@ func mustContainerName(t *testing.T, hostUID int, projectRoot string) string {
 
 func matchingLabels(t *testing.T, plan launchplan.Plan, hostUID int) map[string]string {
 	t.Helper()
-	fingerprint, err := creationFingerprint(plan, "image", false, false, false, hostmcp.Set{})
+	fingerprint, err := creationFingerprint(plan, "image", false, !plan.HostMCPChannel, false)
 	if err != nil {
 		t.Fatal(err)
 	}

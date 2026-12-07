@@ -19,6 +19,9 @@ Use [README.md](README.md) for design-doc format and maintenance rules.
   boundary.
 - [Host Port Forwarding into Shared Agent Containers](host-port-forwarding.md): the `[host_ports]` section, the
   built-in Ollama port, the `--no-host-ports` switch, and one forwarded set for every product.
+- [Growing the Forwarded Set of a Live Session](host-port-growth.md): adding `[host_ports]` entries to a running or
+  stopped session by rebuilding its relay, growth-only semantics, the lease-carried endpoint list, and the read-only
+  `.agents-safe` mount.
 - [Project-Specific Agent Environments](project-environments.md): project-owned derived images, automatic builds,
   BuildKit-owned caching, compatibility validation, and active-session reuse.
 - [Project Launcher Configuration](project-launcher-configuration.md): typed project defaults, TOML serialization,

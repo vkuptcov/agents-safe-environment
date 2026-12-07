@@ -217,8 +217,11 @@ stratallm = 4000
 
 Each port is reachable inside the container as `localhost:<port>`. Every launcher forwards the same set, so any
 product can join any session. A section in `config.toml` replaces the one in `common.toml`, and a present section
-replaces the built-in `ollama = 11434`; an empty `[host_ports]` forwards nothing. A changed list takes effect in a new
-session.
+replaces the built-in `ollama = 11434`; an empty `[host_ports]` forwards nothing. A port added to the list is
+forwarded into a running session by the next launch, which restarts the forwarding sidecar and closes open forwarded
+connections. A removed port stays forwarded until the session restarts, and a new host MCP server is forwarded only in
+a new session. A session started with `--no-host-ports` cannot grow. See
+[Growing the forwarded set](docs/design-docs/host-port-growth.md).
 
 `--no-host-ports` (or `no_host_ports = true` in the `[common]` table) turns off every host forward for the session,
 host MCP servers included. Details: [Host Port Forwarding](docs/design-docs/host-port-forwarding.md).
@@ -339,7 +342,10 @@ For all config fields and precedence rules, see
 
 - One active container is reused per Git worktree and host user. Codex, Claude Code, and `agents-safe` commands can
   run concurrently in it.
-- The worktree and its Git metadata are writable. A linked worktree is supported; its primary checkout is read-only.
+- The worktree and its Git metadata are writable, except the worktree's `.agents-safe` directory, which is
+  read-only in the session and is edited on the host
+  ([why](docs/design-docs/host-port-growth.md#9-read-only-launcher-configuration)). A linked worktree is supported; its
+  primary checkout is read-only.
 - Codex and Claude state are separate writable mounts. They are persistence stores, not isolation boundaries: every
   process in the shared container can read mounted agent state and file-based credentials allowed by host file modes.
 - Personal skills in `~/.agents/skills`, when present, are mounted read-only.

@@ -30,3 +30,9 @@ func TestParseLabelRejectsMalformedEntries(t *testing.T) {
 		require.Error(t, err, "label %q must be rejected", label)
 	}
 }
+
+func TestParseLabelEmptyIsAnEmptySet(t *testing.T) {
+	set, err := hostmcp.ParseLabel("")
+	require.NoError(t, err, "an empty label records an empty set")
+	require.True(t, set.Empty())
+}

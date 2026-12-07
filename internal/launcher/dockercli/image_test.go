@@ -102,29 +102,15 @@ func TestPreflightSurfacesAPullFailure(t *testing.T) {
 	}
 }
 
-func TestResolveImageIDReturnsTheImmutableContentID(t *testing.T) {
-	t.Parallel()
-	runner := &scriptedRunner{replies: map[string]scriptedReply{
-		"image inspect": {output: []byte(testImageID + "\n")},
-	}}
-	got, err := New("docker", runner).ResolveImageID(context.Background(), "agents-safe-mvp:local")
-	if err != nil {
-		t.Fatalf("ResolveImageID() error = %v", err)
-	}
-	if got != testImageID {
-		t.Fatalf("ResolveImageID() = %q, want %q", got, testImageID)
-	}
-}
-
 // A malformed value must never reach a create as if it pinned the image.
-func TestResolveImageIDRejectsAMalformedID(t *testing.T) {
+func TestInspectImageRejectsAMalformedID(t *testing.T) {
 	t.Parallel()
 	for _, malformed := range []string{"", "agents-safe-mvp:local", "sha256:short", "sha256:" + strings.Repeat("z", 64)} {
 		runner := &scriptedRunner{replies: map[string]scriptedReply{
-			"image inspect": {output: []byte(malformed)},
+			"image inspect": {output: []byte(`[{"Id":"` + malformed + `","Config":{}}]`)},
 		}}
-		if _, err := New("docker", runner).ResolveImageID(context.Background(), "reference"); err == nil {
-			t.Errorf("ResolveImageID() accepted malformed ID %q", malformed)
+		if _, err := New("docker", runner).InspectImage(context.Background(), "reference"); err == nil {
+			t.Errorf("InspectImage() accepted malformed ID %q", malformed)
 		}
 	}
 }

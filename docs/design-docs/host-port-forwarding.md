@@ -72,15 +72,17 @@ With no `[host_ports]` section at all, every session forwards `ollama = 11434`.
 - `cline-safe` reaches host Ollama on the default port with no launcher configuration.
 - `cline-safe` joins a session that `codex-safe` or `claude-safe` created, and the reverse.
 - A port list written once in `common.toml` applies in every worktree of the project.
-- `--no-host-ports` yields a session with no relay, no channel, and no listener.
+- `--no-host-ports` yields a session with no relay, no channel, and no listener. An empty set does not: a session
+  with forwarding enabled gets a channel and a relay, so it can grow ([Growing the Forwarded Set](host-port-growth.md)).
 
 ### Tradeoff
 
 - Every product sees every port. A session created by `codex-safe` also forwards the Ollama port.
 - Every session has a relay by default. The built-in port removes the zero-cost path that a session without MCP
   servers had: one sidecar container and one channel directory per session.
-- A changed list needs a new session. The forwarded set is creation-time state, so a port added to the section
-  while a session runs is a fingerprint mismatch. Live growth of the set is a planned follow-up design.
+- A removed port waits for a restart. A port added to the section while a session runs joins the session on the
+  next launch, and a port removed from it stays forwarded until the session restarts, as
+  [Growing the Forwarded Set](host-port-growth.md) defines. A session created with `--no-host-ports` cannot grow.
 
 Approaches considered:
 
@@ -168,23 +170,25 @@ The earlier names:
 
 ### 4. Session Reuse
 
-The forwarded set is one set, fixed at container creation, and it takes part in reuse exactly as the MCP endpoint
-set already does:
+The forwarded set is one set, but it is no longer fixed at container creation. It grows on launch under
+[Growing the Forwarded Set](host-port-growth.md):
 
-- the creation fingerprint covers the merged endpoint addresses and the resolved `no_host_ports` value;
-- the `agents-safe.host-mcp` label records the merged set;
-- a launch joins a running or stopped session only when the fingerprint matches;
-- `--force-exec` keeps its meaning: it executes in the existing session with that session's set.
+- the creation fingerprint covers the resolved "forwarding disabled" value, not the endpoint addresses;
+- the `agents-safe.host-mcp` label of the session records the set at creation, and the label of the relay sidecar
+  records the set the relay serves;
+- a launch joins a running or stopped session when the fingerprint matches, and adds the `[host_ports]` entries and
+  the built-in port that the relay lacks;
+- `--force-exec` keeps its meaning: it executes in the existing session and never grows its set.
 
 There is no per-product request, no separate port label, and no asymmetric comparison.
 
-Relay adoption and recovery follow [Host MCP Access](host-mcp-forwarding.md) as released, without the
-Ollama-specific changes:
+Relay adoption and recovery follow [Host MCP Access](host-mcp-forwarding.md):
 
-- Running session: a launch whose own set is empty leaves the session's relay alone. Without `--force-exec` such a
-  launch only joins a session that recorded an empty set.
-- Stopped session: before a restart the channel directory and the sidecar are rebuilt. Under `--force-exec` with a
-  fingerprint mismatch they are rebuilt from the set the container recorded, also when the current set is empty.
+- Running session: a launch with nothing to add leaves the relay alone. A launch that adds entries replaces the
+  sidecar with one that serves the larger set.
+- Stopped session: before a restart the channel directory and the sidecar are rebuilt with the relay set formula of
+  [Growing the Forwarded Set](host-port-growth.md#1-growth-on-launch). Under `--force-exec` with a fingerprint
+  mismatch they are rebuilt from the set the container recorded, also when the current set is empty.
 - Forced reuse: a `--force-exec` launch with a fingerprint mismatch prints the mismatch warning and not the endpoint
   banner, as it does today.
 
@@ -193,8 +197,9 @@ Ollama-specific changes:
 An explicit request is a requirement. The built-in default is best-effort.
 
 The channel needs a valid `XDG_RUNTIME_DIR` and a socket path within the platform limit. The rules below apply only
-to a non-empty set that remains after `no_host_ports` and the `host_mcp_channel` mount role are applied. An empty
-set needs no channel and never fails for the lack of one; an empty `[host_ports]` section requests nothing.
+when forwarding stays enabled after `no_host_ports` and the `host_mcp_channel` mount role are applied. An empty set
+now gets a channel and a relay when a usable channel directory exists, so that it can grow. It never fails for the
+lack of one; an empty `[host_ports]` section requests nothing.
 
 Explicit entries are the ports of a `[host_ports]` section and the discovered MCP endpoints:
 
@@ -205,7 +210,10 @@ Explicit entries are the ports of a `[host_ports]` section and the discovered MC
 The built-in port, used when neither file has a `[host_ports]` section:
 
 - No channel: when the set holds nothing but the built-in port, the launcher prints one warning and resolves an
-  empty set. The warning names the cause and the port that is not forwarded.
+  empty set. The warning names the cause and the port that is not forwarded. A session created this way has no
+  channel and cannot grow; the launch also prints `warning: no host port channel is available; this session cannot
+  forward ports added later`. A later launch that joins such a session with growable entries it lacks prints one
+  warning that names them and says that the session must be recreated.
 - Collision: when a discovered MCP endpoint needs the same container listener, the built-in port is omitted with
   one warning and the MCP endpoint is kept.
 
@@ -223,7 +231,8 @@ An omitted `host_mcp_channel` mount role disables ports together with MCP server
 
 - Product and repository configuration other than the launcher's own two files never selects a host port.
 - Every product launcher resolves the same forwarded set for one worktree and one terminal environment.
-- The forwarded set of a session does not change after the container is created.
+- The forwarded set of a session only grows after the container is created, and only by a launch that prints the
+  added entries.
 - A launch that creates a session, or joins one with a matching fingerprint, prints its non-empty forwarded set
   before the command starts.
 - The built-in port never makes a launch fail for the two reasons of
@@ -232,8 +241,9 @@ An omitted `host_mcp_channel` mount role disables ports together with MCP server
 
 ## Boundaries and Non-Goals
 
-- No live change of the set. Adding or removing a port of a running session is a separate follow-up design, which
-  will also cover MCP servers added on the host during a session.
+- No live removal. A port leaves a session only when the session restarts or is recreated. An MCP server added on
+  the host during a session is forwarded in a new session, or through a `[host_ports]` entry now
+  ([Growing the Forwarded Set](host-port-growth.md)).
 - No per-product port lists and no per-product switch.
 - No non-loopback destinations. A LAN or public address already works through ordinary container egress.
 - No choice of loopback address per port. A service that must be reached at a specific loopback IP literal is out of
@@ -248,9 +258,10 @@ Trust boundary of the launcher configuration:
 
 - Owner: both files are the developer's own launcher configuration in the developer's own repository. A port list
   in the tracked file is a decision the developer made or accepted through Git.
-- Writable from the session: both files sit in the writable worktree, so a process in the session can edit
-  `[host_ports]` and affect a later launch. [Project Launcher Configuration](project-launcher-configuration.md)
-  already states this for mounts, and this design adds no protection for either file.
+- Read-only in the session: the worktree's `.agents-safe` directory, which holds both files, is mounted read-only,
+  so a process in the session cannot edit `[host_ports]` by mistake and widen a later launch. This guards against
+  mistakes, not against a hostile agent, as
+  [Growing the Forwarded Set](host-port-growth.md#9-read-only-launcher-configuration) states.
 - Visibility: the banner line is the signal that a port is forwarded. A change to `common.toml` also shows in
   `git diff`; a change to the ignored `config.toml` does not.
 - Narrowed rule: [Host MCP Access](host-mcp-forwarding.md) says repository-controlled configuration never widens
@@ -281,16 +292,18 @@ Not fixed by this design, left to the implementation:
   An invalid port still fails with the switch set.
 - Built-in default tests: a collision with a discovered MCP endpoint omits the built-in port with a warning; the
   same collision with a `[host_ports]` entry fails; an empty section without `XDG_RUNTIME_DIR` launches silently.
-- Restart tests: a stopped session restarts with its recorded relay, including `--force-exec` with an empty
-  current set.
+- Restart tests: a stopped session restarts with the relay set of
+  [Growing the Forwarded Set](host-port-growth.md#1-growth-on-launch); under `--force-exec` with a fingerprint
+  mismatch, from the creation set only, also when the current set is empty.
 - Endpoint tests: `localhost` listeners for a port, merge with an MCP server on the same endpoint, collision with a
   loopback IP literal on the same port, and banner lines.
-- Fingerprint tests: a changed port list changes the fingerprint; the product that launches does not.
-- Reuse tests: every product pair joins in both orders; a launch with an empty set does not touch a recorded relay.
+- Fingerprint tests: a changed port list does not change the fingerprint; each way to disable forwarding does; the
+  product that launches does not.
+- Reuse tests: every product pair joins in both orders; a launch with nothing to add does not touch the relay.
 - Channel tests: missing `XDG_RUNTIME_DIR` with the built-in default warns and forwards nothing; with an explicit
   section it fails and names `--no-host-ports`.
-- Docker request tests: no `agents-safe.ollama` label; the `agents-safe.host-mcp` label and the
-  `AGENTS_SAFE_HOST_MCP` variable carry the port endpoints.
+- Docker request tests: no `agents-safe.ollama` label; the `agents-safe.host-mcp` label carries the
+  port endpoints, and the `AGENTS_SAFE_HOST_MCP` variable carries only the channel directory.
 - Sysbox smoke tests: a stub HTTP server on a host loopback port answers inside the container on both `127.0.0.1` and
   `localhost`; `cline-safe` joins a session created by `codex-safe`.
 

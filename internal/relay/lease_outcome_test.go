@@ -5,7 +5,6 @@ import (
 	"io"
 	"net"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -55,14 +54,13 @@ func TestHandleControlClassifiesLeaseEnd(t *testing.T) {
 	for name, testCase := range cases {
 		t.Run(name, func(t *testing.T) {
 			bound := &channel{}
-			var leaseHeld atomic.Bool
 			var establishedOnce sync.Once
 			established := make(chan struct{}, 1)
 			ended := make(chan leaseOutcome, 1)
 
 			bound.handleControl(
 				&scriptedConn{role: mcpchannel.RoleLease, readErr: testCase.readErr},
-				&leaseHeld, &establishedOnce, established, ended,
+				&establishedOnce, established, ended,
 			)
 
 			select {

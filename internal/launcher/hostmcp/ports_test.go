@@ -59,13 +59,13 @@ func TestParseLabelRoundTripsPortEndpoints(t *testing.T) {
 
 func TestChannelAvailable(t *testing.T) {
 	t.Run("unset runtime directory", func(t *testing.T) {
-		err := hostmcp.ChannelAvailable(func(string) (string, bool) { return "", false }, "key", 1)
+		err := hostmcp.ChannelAvailable(func(string) (string, bool) { return "", false }, "key", oneEndpoint)
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "XDG_RUNTIME_DIR")
 	})
 	t.Run("valid directory creates nothing", func(t *testing.T) {
 		dir, lookup := shortRuntimeDir(t)
-		require.NoError(t, hostmcp.ChannelAvailable(lookup, "key", 2))
+		require.NoError(t, hostmcp.ChannelAvailable(lookup, "key", oneEndpoint))
 		entries, err := os.ReadDir(dir)
 		require.NoError(t, err)
 		require.Empty(t, entries, "the pre-check must not create anything under the runtime directory")
@@ -75,7 +75,7 @@ func TestChannelAvailable(t *testing.T) {
 		require.NoError(t, os.MkdirAll(deep, 0o700))
 		t.Cleanup(func() { _ = os.RemoveAll(deep) })
 		lookup := func(string) (string, bool) { return deep, true }
-		err := hostmcp.ChannelAvailable(lookup, "0123456789abcdef01234567", 1)
+		err := hostmcp.ChannelAvailable(lookup, "0123456789abcdef01234567", oneEndpoint)
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "platform limit")
 	})

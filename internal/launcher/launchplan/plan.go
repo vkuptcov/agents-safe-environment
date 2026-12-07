@@ -112,6 +112,10 @@ type Plan struct {
 	// administrative metadata. Cold creation materializes it when absent; it is already represented in Mounts
 	// and therefore needs no separate fingerprint field.
 	WorktreeRegistryDir string
+	// LauncherConfigDir is the active worktree's .agents-safe directory, mounted read-only at the same path so
+	// an agent working in the writable worktree cannot edit what the next host launch reads. Cold creation
+	// materializes it when absent; it is already represented in Mounts.
+	LauncherConfigDir string
 }
 
 // DependencyCache is the ordered, validated dependency-cache routing contract.
@@ -327,6 +331,11 @@ func ResolveWithHostHome(
 	logical = append(logical, logicalMount{mount: BindMount{
 		Source: worktreeRegistry, Target: worktreeRegistry, ReadOnly: true,
 	}})
+	// The read-only child must follow its writable worktree parent; orderMountParentsFirst guarantees it below.
+	launcherConfig := filepath.Join(project.WorktreeRoot, projectenv.Directory)
+	logical = append(logical, logicalMount{mount: BindMount{
+		Source: launcherConfig, Target: launcherConfig, ReadOnly: true,
+	}})
 	if project.Linked {
 		logical = append(logical, logicalMount{mount: BindMount{
 			Source: project.GitDir, Target: project.GitDir,
@@ -379,6 +388,7 @@ func ResolveWithHostHome(
 			DependencyCaches:    caches,
 			TmpfsMounts:         tmpfsMounts,
 			WorktreeRegistryDir: worktreeRegistry,
+			LauncherConfigDir:   launcherConfig,
 		},
 		Degradations: degradations,
 	}, nil

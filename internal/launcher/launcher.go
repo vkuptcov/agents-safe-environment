@@ -117,6 +117,13 @@ func NewDockerLauncher(hostHome string) (*DockerLauncher, error) {
 	return docker, nil
 }
 
+// forwardingDisabled reports that a launch forwards nothing and so gets no channel: --no-host-ports,
+// common.no_host_ports, or an omitted host_mcp_channel mount role. The fingerprint and the host-MCP plan
+// share this one decision.
+func forwardingDisabled(noHostPorts bool, plan launchplan.Plan) bool {
+	return noHostPorts || !plan.HostMCPChannel
+}
+
 // lookupEnv returns this launcher's environment reader, defaulting to the process environment.
 func (docker *DockerLauncher) lookupEnv() func(string) (string, bool) {
 	if docker.LookupEnv != nil {
@@ -162,7 +169,7 @@ func (docker *DockerLauncher) Launch(
 		return err
 	}
 	fingerprint, err := creationFingerprint(
-		plan, image, options.ImageOverride, options.NoHostPorts, options.UseHostPythonVenv, attempt.hostMCP.set,
+		plan, image, options.ImageOverride, forwardingDisabled(options.NoHostPorts, plan), options.UseHostPythonVenv,
 	)
 	if err != nil {
 		return err
@@ -198,7 +205,7 @@ func (docker *DockerLauncher) Launch(
 	// The first session shut down. Its old generation belongs to its own sidecar, which removes it on
 	// lease EOF, so the replacement gets a fresh candidate rather than reusing a generation another
 	// sidecar may be cleaning up.
-	if err := attempt.reallocateHostMCPCandidate(); err != nil {
+	if err := attempt.allocateHostMCPCandidate(true); err != nil {
 		return errors.Join(execErr, err)
 	}
 	containerID, err = attempt.acquireContainer(ctx)

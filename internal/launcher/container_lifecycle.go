@@ -80,6 +80,10 @@ func (attempt *launchAttempt) acquireContainer(
 		}
 	}
 
+	// The channel decision needs nothing from the image, and a creation collision should not cost a build.
+	if err := attempt.decideColdChannel(); err != nil {
+		return "", err
+	}
 	if err := attempt.prepareImage(ctx); err != nil {
 		return "", err
 	}
@@ -87,6 +91,9 @@ func (attempt *launchAttempt) acquireContainer(
 		return "", err
 	}
 	if err := materializeWorktreeRegistry(attempt.plan.WorktreeRegistryDir); err != nil {
+		return "", err
+	}
+	if err := materializeLauncherConfigDir(attempt.plan.LauncherConfigDir); err != nil {
 		return "", err
 	}
 	if err := materializeTmpfsTargets(attempt.plan.TmpfsMounts); err != nil {
@@ -126,7 +133,7 @@ func (attempt *launchAttempt) acquireContainer(
 		}
 		// The winner vanished before it could be adopted, so this attempt will try to create again.
 		// Its previous candidate generation was just removed, so allocate a fresh one before retrying.
-		if err := attempt.reallocateHostMCPCandidate(); err != nil {
+		if err := attempt.allocateHostMCPCandidate(true); err != nil {
 			return "", err
 		}
 		if err := waitForContainerPoll(ctx); err != nil {
@@ -163,6 +170,15 @@ func materializeWorktreeRegistry(registry string) error {
 		return nil
 	}
 	return materializeHostDirectory("protected worktree registry", registry)
+}
+
+// materializeLauncherConfigDir creates an absent .agents-safe directory on cold creation. Without it the
+// read-only mount would have no source, and an agent could create the directory in the writable worktree.
+func materializeLauncherConfigDir(dir string) error {
+	if dir == "" {
+		return nil
+	}
+	return materializeHostDirectory("launcher configuration", dir)
 }
 
 // materializeTmpfsTargets creates only heuristic-selected mountpoints and only on the cold-create path.
@@ -367,6 +383,11 @@ func (attempt *launchAttempt) restartContainer(
 		return "", err
 	}
 	if err := attempt.prepareHostMCPRestart(ctx, inspection); err != nil {
+		return "", err
+	}
+	// The directory is untracked and empty when the worktree had none, so a host `git clean -fd` can remove it
+	// while the session is stopped, and Docker would then fail to start on the missing bind source.
+	if err := materializeLauncherConfigDir(attempt.plan.LauncherConfigDir); err != nil {
 		return "", err
 	}
 	if err := attempt.cli.Start(ctx, attempt.containerName); err != nil {
