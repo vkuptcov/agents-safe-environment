@@ -117,7 +117,8 @@ func (collector *candidateCollector) readModels(agentDir string) {
 }
 
 // readVariables resolves the endpoint variables as OMP does: the worktree .env first, then the agent .env, and the
-// first file that sets a key to a non-empty value wins; OMP applies a file value only while the variable is empty. OLLAMA_HOST counts only when OLLAMA_BASE_URL is empty, as in OMP.
+// first file that sets a key to a non-empty value wins, because OMP applies a file value only while the variable is
+// empty. OLLAMA_HOST counts only when OLLAMA_BASE_URL is empty, as in OMP.
 func (collector *candidateCollector) readVariables(agentDir, worktreeRoot string) {
 	type setting struct{ value, source string }
 	settings := map[string]setting{}
