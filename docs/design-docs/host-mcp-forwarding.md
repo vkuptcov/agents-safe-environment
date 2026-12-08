@@ -184,7 +184,9 @@ Discovery rules:
   resolved global `.claude.json`.
 - OMP sources: `mcpServers` in `~/.omp/agent/mcp.json` and `~/.omp/agent/.mcp.json`. A server listed in
   `disabledServers` is skipped; otherwise it is active unless `enabled` is false and `enabledServers` does not list
-  it. Both lists are read from `mcp.json` only. A `url` that contains `${` is OMP's environment expansion, which
+  it. Both lists are read from `mcp.json` only and apply to both files. When both files define one name, the
+  `mcp.json` entry owns it, as in OMP. An entry is remote only by OMP's transport inference: `type` `http` or `sse`,
+  or no `type` and no `command`. A `url` that contains `${` is OMP's environment expansion, which
   the launcher does not perform: the entry is not forwarded, one warning names it, and preflight never fails on it.
   See [Safe OMP Integration](omp-safe.md#5-omp-mcp-endpoints).
 - Selection: an entry qualifies only when it has a `url` key whose host part is a loopback host and it is not

@@ -262,20 +262,27 @@ OMP looks for `manager.json` two directories above the real path of its executab
 
 OMP's global MCP config becomes a fourth trusted source for [Host MCP Access](host-mcp-forwarding.md):
 
-- source: `mcpServers` in `~/.omp/agent/mcp.json` and in `~/.omp/agent/.mcp.json`, the two user-level files OMP reads;
-- eligible entries: loopback HTTP URLs (`type` `http` or `sse`, or a URL with no `type`), under the same rules as the
-  Codex, Claude, and Cline entries;
+- source: `mcpServers` in `~/.omp/agent/mcp.json` and in `~/.omp/agent/.mcp.json`, the two user-level files OMP reads,
+  in that order;
+- one definition per name, by OMP's own rule: when both files define a server name, the `mcp.json` entry owns it,
+  even when that entry is disabled or is not an HTTP server, and the `.mcp.json` entry is ignored. The two entries are
+  never merged;
+- eligible entries: loopback HTTP URLs, under the same rules as the Codex, Claude, and Cline entries. The transport
+  follows OMP's inference: a `type` of `http` or `sse` is remote, and any other present `type` is stdio for OMP; with
+  no `type` (absent or `null`), an entry with a non-empty `command` is stdio, even when it also has a `url`, and any
+  other entry uses its `url`;
 - a `url` that contains `${` is OMP's environment expansion, which the launcher does not perform: the entry is not
   forwarded, and one warning names it. It never fails preflight, so valid OMP input cannot block any product's launch;
 - active entries, by OMP's own rule: a server is skipped when it is listed in `disabledServers`; otherwise it is
   active unless `enabled` is false and the server is not listed in `enabledServers`. Both lists are read from
-  `mcp.json` only, never from `.mcp.json`. `enabled` follows OMP's forms: a boolean, or the strings `"true"`, `"1"`,
-  `"false"`, `"0"` compared without regard to case; any other value is ignored and leaves the server active, and never
-  fails preflight;
+  `mcp.json` only, never from `.mcp.json`, and apply to the servers of both files. `enabled` follows OMP's forms: a
+  boolean, or the strings `"true"`, `"1"`, `"false"`, `"0"` compared without regard to case; any other value is
+  ignored and leaves the server active, and never fails preflight;
 - banner names: `omp:<server>`;
 - `--no-host-ports` skips this source with the others.
 
-A missing file contributes nothing. An unreadable or unparsable file fails preflight, as for the other trusted
+A missing, empty, or blank file contributes nothing, and so does valid JSON whose top level is not an object: OMP
+ignores both, so neither fails preflight. An unreadable or unparsable file fails preflight, as for the other trusted
 sources. Project-level OMP config (`.omp/mcp.json`, root `.mcp.json`), MCP servers inside OMP plugins, and the other
 tools' project configs that OMP reads never widen host loopback access.
 
@@ -473,10 +480,13 @@ path.
   and `<value>/omp` present) treated as absent by the default resolver, and an explicit snapshot entry failing with
   the XDG cause; `~/.local/share/omp` with the variable unset not counted as XDG; one serialized entry; the lease bind
   derived only with the role; no other `~/.omp` path mounted.
-- Host-MCP tests: both user files; `disabledServers` and `enabledServers` read from `mcp.json` only; `enabled` as a
-  boolean, as each string form in any case, and as another value (server stays active, no preflight failure); with
-  and without `enabledServers`; `disabledServers` winning over `enabledServers`; a `${...}` URL warned about and
-  skipped, never failing preflight; deduplication across all four products; collision and parse failures.
+- Host-MCP tests: both user files; `disabledServers` and `enabledServers` read from `mcp.json` only and applied to
+  the servers of both files; one name in both files (the `mcp.json` entry wins, a disabled or stdio one included);
+  OMP's transport inference, including `command` with `url` and no `type`; an empty or blank file and a non-object
+  top level contributing nothing without failing preflight; `enabled` as a boolean, as each string form in any case,
+  and as another value (server stays active, no preflight failure); with and without `enabledServers`;
+  `disabledServers` winning over `enabledServers`; a `${...}` URL warned about and skipped, never failing preflight;
+  deduplication across all four products; collision and parse failures.
 - Init discovery tests: `localhost`, `127.0.0.1`, `::1`, and a `127.0.0.2` warning; non-loopback values; bare
   `OLLAMA_HOST`; provider and model `baseUrl`; `.env` precedence over the two files, and `~/.omp/.env` and `~/.env`
   not read; `!command` and `${VAR}` values ignored; one port named by two sources; name sanitizing and suffixes;
