@@ -159,16 +159,50 @@ func TestProposeKeepsExplicitEntries(t *testing.T) {
 	}
 }
 
-func TestProposeSuffixesNameTakenByEffectiveEntry(t *testing.T) {
+// TestProposeSuffixesTakenNamesOnce: a name already taken, by an effective entry or an earlier candidate, gets the
+// next free numeric suffix, counted once across both.
+func TestProposeSuffixesTakenNamesOnce(t *testing.T) {
 	t.Parallel()
 	fixture := newOMPPortsFixture(t)
-	fixture.write(t, filepath.Join(fixture.agentDir, ".env"), "OLLAMA_HOST=localhost:11500\n")
+	fixture.write(t, filepath.Join(fixture.agentDir, "models.yml"), `providers:
+  ollama:
+    baseUrl: http://localhost:8002
+  Ollama:
+    baseUrl: http://localhost:8003
+  strata:
+    baseUrl: http://localhost:47831/v1
+    models:
+      - baseUrl: http://localhost:47832/v1
+`)
 	proposal := fixture.propose(t)
-	if want := map[string]int{"ollama": 11434, "ollama_2": 11500}; !reflect.DeepEqual(proposal.Section, want) {
+	want := map[string]int{"ollama": 11434, "ollama_2": 8002, "ollama_3": 8003, "strata": 47831, "strata_2": 47832}
+	if !reflect.DeepEqual(proposal.Section, want) {
 		t.Fatalf("section = %#v, want %#v", proposal.Section, want)
 	}
-	if len(proposal.Added) != 1 || proposal.Added[0].Name != "ollama_2" {
-		t.Fatalf("added = %#v, want the suffixed name", proposal.Added)
+	var added []string
+	for _, candidate := range proposal.Added {
+		added = append(added, candidate.Name)
+	}
+	if wantAdded := []string{"ollama_2", "ollama_3", "strata", "strata_2"}; !reflect.DeepEqual(added, wantAdded) {
+		t.Fatalf("added names = %v, want %v", added, wantAdded)
+	}
+}
+
+// TestProposeSkipNamesOMPStateCause: an explicit omp_state entry on a host whose OMP state is unusable names the
+// cause, as a launch does.
+func TestProposeSkipNamesOMPStateCause(t *testing.T) {
+	t.Parallel()
+	fixture := newOMPPortsFixture(t)
+	const cause = "host OMP keeps its data in the XDG layout (/xdg/omp exists)"
+	host := launcher.HostEnvironment{HomeDir: fixture.home, OMPStateUnavailable: cause}
+	defaults, err := launcher.DefaultProjectConfig(fixture.input.Project, host, "test:image")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture.input.Host, fixture.input.Defaults = host, defaults
+	proposal := fixture.propose(t)
+	if !strings.Contains(proposal.Skipped, "omp_state") || !strings.HasSuffix(proposal.Skipped, ": "+cause) {
+		t.Fatalf("skipped = %q, want the unavailable role and its cause", proposal.Skipped)
 	}
 }
 
@@ -303,7 +337,7 @@ func TestProposeSkipsWhenNothingIsForwarded(t *testing.T) {
 		}, "XDG_RUNTIME_DIR"},
 		{"unreadable MCP source", func(t *testing.T, fixture *ompPortsFixture) {
 			fixture.write(t, filepath.Join(fixture.agentDir, "mcp.json"), "{not json")
-		}, "mcp.json"},
+		}, "~/.omp/agent/mcp.json"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -315,6 +349,9 @@ func TestProposeSkipsWhenNothingIsForwarded(t *testing.T) {
 			if !strings.Contains(proposal.Skipped, test.reason) || proposal.Section != nil ||
 				proposal.Added != nil || proposal.Warnings != nil {
 				t.Fatalf("proposal = %#v, want a skip naming %q", proposal, test.reason)
+			}
+			if strings.Contains(proposal.Skipped, fixture.home) {
+				t.Fatalf("skipped = %q carries the absolute home path", proposal.Skipped)
 			}
 		})
 	}

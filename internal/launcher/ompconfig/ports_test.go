@@ -103,7 +103,7 @@ func TestReadPortCandidatesProviderAndModelBaseURL(t *testing.T) {
 	candidates, warnings := fixture.read(t)
 	want := []PortCandidate{
 		{Name: "strata", Host: "127.0.0.1", Port: 47831, Source: modelsSource},
-		{Name: "strata_2", Host: "localhost", Port: 47832, Source: modelsSource},
+		{Name: "strata", Host: "localhost", Port: 47832, Source: modelsSource},
 		{Name: "plain", Host: "localhost", Port: 80, Source: modelsSource},
 		{Name: "secure", Host: "localhost", Port: 443, Source: modelsSource},
 	}
@@ -290,7 +290,9 @@ func TestReadPortCandidatesOnePortOneCandidate(t *testing.T) {
 	}
 }
 
-func TestReadPortCandidatesNameSanitizingAndSuffixes(t *testing.T) {
+// TestReadPortCandidatesNameSanitizing: candidates keep their base names; the proposal makes them unique against
+// the effective [host_ports] names as well.
+func TestReadPortCandidatesNameSanitizing(t *testing.T) {
 	t.Parallel()
 	fixture := newPortFixture(t)
 	fixture.write(t, filepath.Join(fixture.agentDir, "models.yml"), `providers:
@@ -307,7 +309,7 @@ func TestReadPortCandidatesNameSanitizingAndSuffixes(t *testing.T) {
 	for _, candidate := range candidates {
 		got = append(got, fmt.Sprintf("%s=%d", candidate.Name, candidate.Port))
 	}
-	want := []string{"my_provider_v2=8001", "ollama=8002", "ollama_2=8003", "ollama_3=8004"}
+	want := []string{"my_provider_v2=8001", "ollama=8002", "ollama=8003", "ollama=8004"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("candidates = %v, want %v", got, want)
 	}

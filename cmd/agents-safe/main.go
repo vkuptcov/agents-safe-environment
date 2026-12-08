@@ -168,7 +168,7 @@ func proposeHostPorts(
 ) (launchcli.OMPPortProposal, error) {
 	defaults, err := launcher.DefaultProjectConfig(project, host, defaultImage)
 	if err != nil {
-		return launchcli.OMPPortProposal{Skipped: err.Error()}, nil
+		return launchcli.SkippedOMPPorts(err.Error(), host.HomeDir), nil
 	}
 	base := defaults
 	if generated != nil {
@@ -176,7 +176,7 @@ func proposeHostPorts(
 	}
 	config, _, err := projectenv.LoadLayers(project.WorktreeRoot, base)
 	if err != nil {
-		return launchcli.OMPPortProposal{Skipped: err.Error()}, nil
+		return launchcli.SkippedOMPPorts(err.Error(), host.HomeDir), nil
 	}
 	return launchcli.ProposeOMPHostPorts(launchcli.OMPPortInput{
 		Project: project, Host: host, Defaults: defaults, Config: config, LookupEnv: lookupEnv,

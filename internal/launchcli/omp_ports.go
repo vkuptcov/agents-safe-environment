@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 
 	"github.com/vkuptcov/agents-safe-environment/internal/gitproject"
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher"
@@ -46,9 +47,10 @@ type OMPPortProposal struct {
 // way a launch from the same terminal would validate them, so a written section never fails the next launch. Every
 // reason not to propose is reported in Skipped or Warnings rather than as an error: discovery never fails init.
 func ProposeOMPHostPorts(in OMPPortInput) (OMPPortProposal, error) {
+	skipped := func(reason string) OMPPortProposal { return SkippedOMPPorts(reason, in.Host.HomeDir) }
 	resolution, err := launchplan.ResolveWithHostHome(in.Project, in.Defaults, in.Config, in.Host.HomeDir)
 	if err != nil {
-		return skippedProposal(err.Error()), nil
+		return skipped(launcher.WithOMPStateCause(err, in.Host).Error()), nil
 	}
 	plan := resolution.Plan
 	agentDir, shared := plan.HostPathForRole(projectenv.RoleOMPState, filepath.Join(in.Host.HomeDir, ".omp", "agent"))
@@ -58,27 +60,26 @@ func ProposeOMPHostPorts(in OMPPortInput) (OMPPortProposal, error) {
 		if in.Host.OMPStateUnavailable != "" {
 			reason += "; " + in.Host.OMPStateUnavailable
 		}
-		return skippedProposal(reason), nil
+		return skipped(reason), nil
 	}
 	if in.Config.Common.NoHostPorts {
-		return skippedProposal("no_host_ports is set, so no host port is forwarded"), nil
+		return skipped("no_host_ports is set, so no host port is forwarded"), nil
 	}
 	if !plan.HostMCPChannel {
-		return skippedProposal("the configuration omits the host_mcp_channel mount role, so no host port is forwarded"),
-			nil
+		return skipped("the configuration omits the host_mcp_channel mount role, so no host port is forwarded"), nil
 	}
 	mcp, mcpWarnings, err := hostmcp.DiscoverAll(launcher.HostMCPSources(plan, in.Host.HomeDir))
 	if err != nil {
-		return skippedProposal(err.Error()), nil
+		return skipped(err.Error()), nil
 	}
 	effective, current, err := effectiveHostPorts(in.Config, mcp)
 	if err != nil {
-		return skippedProposal(err.Error()), nil
+		return skipped(err.Error()), nil
 	}
 	// A written section makes every port explicit, so the check a launch applies to explicit entries applies here.
 	projectKey := launcher.ProjectKey(os.Getuid(), plan.ProjectRoot)
 	if err := hostmcp.ChannelAvailable(in.LookupEnv, projectKey, current.Endpoints); err != nil {
-		return skippedProposal(err.Error()), nil
+		return skipped(err.Error()), nil
 	}
 
 	candidates, warnings := ompconfig.ReadPortCandidates(agentDir, plan.ProjectRoot)
@@ -98,7 +99,7 @@ func ProposeOMPHostPorts(in OMPPortInput) (OMPPortProposal, error) {
 		if effectivePorts[candidate.Port] {
 			continue
 		}
-		name := ompconfig.UniqueName(candidate.Name, taken)
+		name := uniqueName(candidate.Name, taken)
 		// The entry written is always localhost:P, whatever the source spelled, so that is what is checked.
 		entry := hostmcp.PortEndpoint(name, candidate.Port)
 		_, err := hostmcp.Merge(mcp, effectiveSet, accepted, hostmcp.Set{Endpoints: []hostmcp.Endpoint{entry}})
@@ -133,8 +134,27 @@ func ProposeOMPHostPorts(in OMPPortInput) (OMPPortProposal, error) {
 	return proposal, nil
 }
 
-func skippedProposal(reason string) OMPPortProposal {
+// SkippedOMPPorts is a proposal that names why discovery proposed nothing. Paths below homeDir are written in the
+// ~/ form: the reason often quotes a file from an error, and init output never carries the developer's home path.
+func SkippedOMPPorts(reason, homeDir string) OMPPortProposal {
+	if homeDir != "" && homeDir != string(filepath.Separator) {
+		reason = strings.ReplaceAll(reason, homeDir+string(filepath.Separator), "~"+string(filepath.Separator))
+	}
 	return OMPPortProposal{Skipped: reason}
+}
+
+// uniqueName returns name, or name with the first numeric suffix from _2 on that taken does not hold. It runs once
+// per candidate against the effective names and the accepted ones, so a name taken twice gets _3, not _2_2.
+func uniqueName(name string, taken map[string]bool) string {
+	if !taken[name] {
+		return name
+	}
+	for suffix := 2; ; suffix++ {
+		candidate := name + "_" + strconv.Itoa(suffix)
+		if !taken[candidate] {
+			return candidate
+		}
+	}
 }
 
 // effectiveHostPorts returns what a launch in this worktree forwards today, and the creation set it merges into. As

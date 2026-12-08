@@ -94,12 +94,7 @@ func ResolveProjectConfig(
 	hostPorts, hostPortsBuiltin := projectenv.ResolveHostPorts(config)
 	resolution, err := launchplan.ResolveWithHostHome(project, defaults, config, host.HomeDir)
 	if err != nil {
-		var unavailable *launchplan.UnavailableRoleError
-		if errors.As(err, &unavailable) && unavailable.Role == projectenv.RoleOMPState &&
-			host.OMPStateUnavailable != "" {
-			return ResolvedProjectConfig{}, fmt.Errorf("%w: %s", err, host.OMPStateUnavailable)
-		}
-		return ResolvedProjectConfig{}, err
+		return ResolvedProjectConfig{}, WithOMPStateCause(err, host)
 	}
 	return ResolvedProjectConfig{
 		Config:     config,
@@ -115,6 +110,17 @@ func ResolveProjectConfig(
 		},
 		Warnings: warnings,
 	}, nil
+}
+
+// WithOMPStateCause adds the host's reason to a resolution error for an explicit omp_state role the host default
+// lacks, so the developer learns why the role is unavailable rather than only that it is. Other errors are returned
+// unchanged.
+func WithOMPStateCause(err error, host HostEnvironment) error {
+	var unavailable *launchplan.UnavailableRoleError
+	if errors.As(err, &unavailable) && unavailable.Role == projectenv.RoleOMPState && host.OMPStateUnavailable != "" {
+		return fmt.Errorf("%w: %s", err, host.OMPStateUnavailable)
+	}
+	return err
 }
 
 // DefaultProjectConfig returns the full typed snapshot generated for one project and host environment.

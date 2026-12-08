@@ -17,7 +17,8 @@ import (
 // PortCandidate is a host loopback port that OMP configuration names, as `agents-safe init` may propose it for
 // [host_ports]. It carries the address and where it came from, never any other value of the source.
 type PortCandidate struct {
-	// Name is the [host_ports] key: the sanitized provider name or the variable's fixed name, made unique.
+	// Name is the [host_ports] key it asks for: the sanitized provider name or the variable's fixed name. Several
+	// candidates can share one; the proposal makes the names unique against the section it extends.
 	Name string
 	// Host is the loopback host the source spelled: localhost, 127.0.0.1, or ::1.
 	Host string
@@ -59,7 +60,7 @@ var endpointVariables = []struct {
 // cannot be read or parsed, and a loopback address a [host_ports] entry does not serve, become warnings; every other
 // value is ignored silently. It never runs an OMP !command and never expands a variable.
 func ReadPortCandidates(agentDir, worktreeRoot string) (candidates []PortCandidate, warnings []string) {
-	collector := candidateCollector{ports: map[int]bool{}, names: map[string]bool{}}
+	collector := candidateCollector{ports: map[int]bool{}}
 	collector.readModels(agentDir)
 	collector.readVariables(agentDir, worktreeRoot)
 	return collector.candidates, collector.warnings
@@ -69,7 +70,6 @@ type candidateCollector struct {
 	candidates []PortCandidate
 	warnings   []string
 	ports      map[int]bool
-	names      map[string]bool
 }
 
 // readModels reads models.yml, or models.yaml only when models.yml does not exist.
@@ -175,10 +175,8 @@ func (collector *candidateCollector) add(name, value, source string, ollamaHost 
 		return
 	}
 	collector.ports[port] = true
-	unique := UniqueName(name, collector.names)
-	collector.names[unique] = true
 	collector.candidates = append(collector.candidates,
-		PortCandidate{Name: unique, Host: host, Port: port, Source: source})
+		PortCandidate{Name: name, Host: host, Port: port, Source: source})
 }
 
 // parseAddress reads the host and port of an http or https URL, defaulting the port by scheme. For OLLAMA_HOST it
@@ -217,19 +215,6 @@ func parseAddress(value string, ollamaHost bool) (host string, port int, ok bool
 		return host, httpPort, true
 	default:
 		return host, 443, true
-	}
-}
-
-// UniqueName returns name, or name with the first numeric suffix from _2 on that taken does not hold.
-func UniqueName(name string, taken map[string]bool) string {
-	if !taken[name] {
-		return name
-	}
-	for suffix := 2; ; suffix++ {
-		candidate := name + "_" + strconv.Itoa(suffix)
-		if !taken[candidate] {
-			return candidate
-		}
 	}
 }
 
