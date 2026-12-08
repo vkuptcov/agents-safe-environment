@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/vkuptcov/agents-safe-environment/internal/cli"
+	"github.com/vkuptcov/agents-safe-environment/internal/launcher"
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher/ompconfig"
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher/projectenv"
 )
@@ -22,43 +23,32 @@ func OMPWarnings(resolved cli.ResolvedConfig) []string {
 	return []string{ompconfig.CredentialWarning}
 }
 
-// OMPGaps reports, as one item of the launch's configuration-gap block, the loopback ports OMP configuration names
-// that the worktree does not forward, so a model or service OMP is set up to use is unreachable from the session.
-// Like OMPWarnings, it reads OMP's files only when omp_state resolves.
+// OMPGaps reports, as one item of the launch's configuration-gap block, the host ports `agents-safe init --update`
+// would add from OMP configuration. It runs the update's own proposal over the launch configuration, so the Fix line
+// always clears the item. A port the proposal leaves out (forwarded already, served by an MCP endpoint, colliding,
+// or a skipped discovery) is no gap: the launch's own diagnostics report what a launch would fail on.
 func OMPGaps(resolved cli.ResolvedConfig) []string {
-	hostAgentDir, found := hostOMPAgentDir(resolved)
-	if !found {
+	proposal, err := ProposeOMPHostPorts(OMPPortInput{
+		Project: resolved.Project,
+		// The ports proposed depend on the host only through its home directory; the other host fields name skip
+		// reasons, and a skip is no gap.
+		Host:      launcher.HostEnvironment{HomeDir: resolved.HostHome},
+		Defaults:  resolved.HostDefaults,
+		Config:    resolved.ProjectConfig,
+		LookupEnv: os.LookupEnv,
+	})
+	if err != nil || len(proposal.Added) == 0 {
 		return nil
 	}
-	missing := unforwardedOMPPorts(resolved, hostAgentDir)
-	if len(missing) == 0 {
-		return nil
+	entries := make([]string, 0, len(proposal.Added))
+	for _, port := range proposal.Added {
+		entries = append(entries, fmt.Sprintf("%s = %d (%s)", port.Name, port.Port, port.Source))
 	}
-	return []string{"OMP configuration names host ports this worktree does not forward: " + strings.Join(missing, ", ")}
+	return []string{"OMP configuration names host ports this worktree does not forward: " + strings.Join(entries, ", ")}
 }
 
 // hostOMPAgentDir is the host directory the session sees as its OMP agent directory, when omp_state resolves.
 func hostOMPAgentDir(resolved cli.ResolvedConfig) (string, bool) {
 	containerAgentDir := filepath.Join(resolved.HostHome, ".omp", "agent")
 	return resolved.Plan.HostPathForRole(projectenv.RoleOMPState, containerAgentDir)
-}
-
-// unforwardedOMPPorts lists, as `name = port (source)`, the loopback ports OMP configuration names that the
-// worktree's [host_ports] set does not hold. Forwarding turned off is the developer's choice and lists nothing.
-// Files OMP cannot parse are reported by agents-safe init, not here.
-func unforwardedOMPPorts(resolved cli.ResolvedConfig, hostAgentDir string) []string {
-	if resolved.Options.NoHostPorts || !resolved.Plan.HostMCPChannel {
-		return nil
-	}
-	effective := EffectivePortSet(resolved.ProjectConfig)
-	candidates, _ := ompconfig.ReadPortCandidates(hostAgentDir, resolved.Plan.ProjectRoot)
-	var missing []string
-	for _, candidate := range candidates {
-		if effective[candidate.Port] {
-			continue
-		}
-		effective[candidate.Port] = true
-		missing = append(missing, fmt.Sprintf("%s = %d (%s)", candidate.Name, candidate.Port, candidate.Source))
-	}
-	return missing
 }

@@ -22,10 +22,11 @@ const modelsSource = "~/.omp/agent/models.yml"
 // ompPortsFixture is a host with OMP state, a worktree, and a usable runtime directory, so a proposal passes every
 // launch check unless a test breaks one.
 type ompPortsFixture struct {
-	home     string
-	agentDir string
-	root     string
-	input    OMPPortInput
+	home       string
+	agentDir   string
+	root       string
+	runtimeDir string
+	input      OMPPortInput
 }
 
 func newOMPPortsFixture(t *testing.T) *ompPortsFixture {
@@ -48,6 +49,7 @@ func newOMPPortsFixture(t *testing.T) *ompPortsFixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(runtimeDir) })
+	fixture.runtimeDir = runtimeDir
 	host := launcher.HostEnvironment{HomeDir: fixture.home, OMPAgentDir: fixture.agentDir}
 	project := gitproject.Project{
 		Branch:       "main",

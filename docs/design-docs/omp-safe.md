@@ -307,7 +307,9 @@ source; see [Growing the Forwarded Set of a Live Session](host-port-growth.md).
 
 OMP often talks to a model server or a helper service on the host's loopback. `agents-safe init` finds those ports in
 the host's OMP configuration and proposes them as `[host_ports]` entries, so the developer does not copy them by hand.
-The launch itself never reads these files; the ports reach a session only through the launcher's own configuration.
+A launch never forwards a port from these files; the ports reach a session only through the launcher's own
+configuration. `omp-safe` reads them at launch only to report the ports `--update` would add
+([Boundaries](#boundaries-and-non-goals)).
 
 Example, host `~/.omp/agent/models.yml`:
 
@@ -346,7 +348,8 @@ Run "agents-safe init --update" to apply them.
 `agents-safe init --update` then adds `strata = 47831` to the file; see
 [Configuration Updates](project-launcher-configuration.md#7-configuration-updates).
 
-Sources, all read on the host at init time only, and only those a session's OMP also reads:
+Sources, all read on the host, and only those a session's OMP also reads. Init proposes from them; a launch never
+forwards from them and reads them only for the gap report ([Boundaries](#boundaries-and-non-goals)):
 
 - model providers: `providers.<name>.baseUrl` and `providers.<name>.models[].baseUrl` in `~/.omp/agent/models.yml`,
   or `models.yaml` when only that exists;
@@ -458,10 +461,11 @@ one line. This is the risk class of tech-debt item TD-10, recorded there.
 Statements of other documents that change with this design:
 
 - [Host Port Forwarding](host-port-forwarding.md): "No discovery of ports from product configuration" becomes
-  discovery at init time only; "Product and repository configuration other than the launcher's own two files never
-  selects a host port" becomes: only the launcher's own two files select a host port, and `agents-safe init` may
-  propose entries for them from OMP configuration; "Generated files: `agents-safe init` writes the section into
-  neither file" becomes: init writes it into `config.toml` only, from this discovery.
+  discovery at init time only, which `omp-safe` repeats at launch only to report a gap; "Product and repository
+  configuration other than the launcher's own two files never selects a host port" becomes: only the launcher's own
+  two files select a host port, and `agents-safe init` may propose entries for them from OMP configuration; "Generated
+  files: `agents-safe init` writes the section into neither file" becomes: init writes it into `config.toml` only,
+  from this discovery.
 - [Project Launcher Configuration](project-launcher-configuration.md):
   - section 1: `config.toml` holds the host-specific lists and, from init, a discovered `[host_ports]` section;
   - section 1: "discovery runs only when `config.toml` itself is missing" becomes: cache discovery runs only then,
@@ -491,18 +495,21 @@ path.
 - Ollama itself, its models, and its bind address are host-owned. Forwarding a host loopback port is owned by
   [Host Port Forwarding](host-port-forwarding.md); this design only proposes entries for it at init time. Codex,
   Claude, and Cline model settings are not read.
-- A launch never forwards a port from OMP configuration. With `omp_state` shared and forwarding on, `omp-safe` reads
-  the same sources as init discovery only to compare their loopback ports with the effective `[host_ports]` set, and
-  reports the ones it lacks as one item of the configuration-gap block
-  ([Configuration Updates](project-launcher-configuration.md#7-configuration-updates)):
+- A launch never forwards a port from OMP configuration. `omp-safe` runs the proposal of section 6 over the launch
+  configuration, as `agents-safe init --update` would, and reports the ports it would add, named as it would write
+  them, as one item of the configuration-gap block
+  ([Configuration Updates](project-launcher-configuration.md#7-configuration-updates)), so the Fix line always clears
+  the item:
 
   ```text
     - OMP configuration names host ports this worktree does not forward: strata = 47831 (~/.omp/agent/models.yml)
   ```
 
   A provider added after init reaches a session only after the developer adds its port, by hand or with
-  `agents-safe init --update`. The warning does not validate the port; `--update` does, and reports why it does not
-  add one.
+  `agents-safe init --update`. A candidate the proposal leaves out is no gap: a port already forwarded, a port an MCP
+  endpoint holds (served already, or colliding), and every case where discovery proposes nothing (`omp_state` not
+  shared, forwarding turned off, no usable runtime directory). `agents-safe init` reports why it does not add one;
+  the launch's own diagnostics report what would fail the launch.
 - Host OMP plugins, named profiles, the root `~/.omp/.env`, and worktrees under `~/.omp/wt` are not shared.
 - `omp gc` is a host-only operation. Its lock in the agent directory holds a process ID, and a container has its own
   process ID namespace, so a session `omp gc` would break a live host lock. It is not supported through `omp-safe`.

@@ -170,9 +170,8 @@ type Resolution struct {
 	Degradations []Degradation
 }
 
-// degradableRoleOrder is the canonical warning order for the optional roles the resolver may report
-// as omitted. It is the single source of truth for both the Resolve degradation list and the CLI's
-// output ordering, so the two cannot drift.
+// degradableRoleOrder is the canonical order of the optional roles the resolver may report as omitted. Resolve
+// lists Degradations in this order, and the CLI prints them as gap items in the order it receives them.
 var degradableRoleOrder = []projectenv.MountRole{
 	projectenv.RoleHostGitConfig,
 	projectenv.RoleCodexHome,

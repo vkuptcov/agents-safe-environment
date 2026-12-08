@@ -402,8 +402,9 @@ override the file for one invocation. Reusable Python downloads remain a separat
 ### 3. File Layering
 
 The base is the complete default `ProjectConfig`, or the config-less generator output when `config.toml` is absent.
-That output is no longer identical to what `agents-safe init` generates: a launch without `config.toml` never runs OMP
-port discovery and resolves the built-in port only.
+That output is no longer identical to what `agents-safe init` generates: a launch without `config.toml` forwards no
+port from OMP port discovery and resolves the built-in port only; `omp-safe` runs the discovery only to report its
+ports as a configuration gap (section 7).
 Only local `config.toml` presence selects the base: a worktree with just `common.toml` still uses the generator and
 keeps its auto-discovered dependency caches, while an existing `config.toml` suppresses discovery even when it omits
 `dependency_caches`.
@@ -664,26 +665,32 @@ longer describes a complete topology that can be validated and normalized safely
 role from host discovery. It continues when the loss is limited to an optional host integration; the warning keeps
 that degradation visible rather than silently changing behavior.
 
-Warnings are deterministic one-line diagnostics on `stderr`, emitted after config validation and before any Docker
-inspection, build, or create operation:
+An omitted role is reported on `stderr` with a deterministic one-line text, after config validation and before any
+Docker inspection, build, or create operation. The texts, in this role order:
 
 ```text
-<binary>: warning: mount role "host_git_config" is omitted; host Git identity and includes are unavailable
-<binary>: warning: mount role "codex_home" is omitted; host Codex state is unavailable; using ephemeral state
-<binary>: warning: mount role "claude_home" is omitted; host Claude Code state is unavailable; using ephemeral state
-<binary>: warning: mount role "claude_config" is omitted; host Claude Code global configuration is unavailable
-<binary>: warning: mount role "personal_skills" is omitted; personal skills are unavailable
-<binary>: warning: mount role "host_mcp_channel" is omitted; host MCP forwarding is disabled
+mount role "host_git_config" is omitted; host Git identity and includes are unavailable
+mount role "codex_home" is omitted; host Codex state is unavailable; using ephemeral state
+mount role "claude_home" is omitted; host Claude Code state is unavailable; using ephemeral state
+mount role "claude_config" is omitted; host Claude Code global configuration is unavailable
+mount role "cline_state" is omitted; host Cline state is unavailable; using ephemeral state
+mount role "omp_state" is omitted; host OMP state is unavailable; using ephemeral state
+mount role "personal_skills" is omitted; personal skills are unavailable
+mount role "host_mcp_channel" is omitted; host MCP forwarding is disabled
 ```
 
-An omitted role the host default offers is reported as an item of the configuration-gap block of section 7, with
-the text above, instead of a warning line.
+The form depends on the cause:
 
-Warnings and gap items use this role order and print at most once per invocation. If config removes a product-state role present in
-the current default snapshot, all launchers emit its warning because the shared container loses that creation-time
-mount. If the host product state never existed and the default snapshot therefore omitted the role, only its product
-launcher emits the product-specific ephemeral-state warning. Other optional host state absent from the default
-snapshot does not produce a deletion warning.
+- A role that the current default snapshot holds and the configuration omits is an item of the configuration-gap
+  block of section 7, in every launcher, because the shared container loses that creation-time mount. This covers
+  every role above except a product-state role the host never had.
+- A product-state role that the host never had, so the default snapshot omitted it, is not a gap: only its product
+  launcher prints it, as the warning line `<binary>: warning: <text>`, with a more specific cause appended when the
+  host has one (for example the XDG layout of OMP state).
+- Other optional host state absent from the default snapshot is not reported.
+
+Ordinary warning lines print once per invocation. Gap items print in the block before the launch and again when it
+returns (section 7).
 
 A present mount whose source is stale or invalid is not treated as an omission. It fails closed so a typo or host-path
 change cannot silently broaden or redirect access. Optionality authorizes deletion of the entry, not invalid content.
@@ -744,12 +751,14 @@ An update is available for an existing `config.toml` when:
 
 Where the developer learns about it:
 
-- A product launch reports configuration gaps in one block, printed on standard error after every other pre-launch
-  warning and immediately before the launcher contacts Docker. A gap is something `agents-safe init --update` can
-  add: an omitted role the host default offers (the `Degradations` of section 6) and, for `omp-safe`, a loopback
-  port OMP configuration names that the worktree does not forward (see
-  [Safe OMP Integration](omp-safe.md#boundaries-and-non-goals)). These items are not also printed as separate warning
-  lines. The product's own state role that the host never had is not a gap: it keeps its ordinary warning line.
+- A product launch reports configuration gaps in one block, printed on standard error after every warning of
+  configuration resolution and immediately before the launcher contacts Docker. The launcher's host-forwarding
+  preflight (MCP discovery, the built-in port) runs after the block and prints its own diagnostics there. A gap is
+  something `agents-safe init --update` can add: an omitted role the host default offers (the `Degradations` of
+  section 6) and, for `omp-safe`, the host ports the update would add from OMP configuration, computed by the same
+  proposal over the launch configuration (see [Safe OMP Integration](omp-safe.md#boundaries-and-non-goals)). These
+  items are not also printed as separate warning lines. The product's own state role that the host never had is not
+  a gap: it keeps its ordinary warning line.
 
   ```text
   omp-safe: host configuration is not fully connected:
@@ -759,12 +768,17 @@ Where the developer learns about it:
   Press Enter to start anyway, Ctrl-C to cancel.
   ```
 
-  - When standard input and standard error are both terminals, the header line is bold yellow and the launch waits
-    for Enter. Ctrl-C at the prompt ends the launcher before any Docker work, with exit status 130. End of input also
-    cancels, with exit status 1 and the line `<binary>: launch cancelled`.
+  - When standard input and standard error are both terminals, the launch waits for Enter. Input typed before the
+    block, such as a pasted line or a second Enter, is discarded first (Linux amd64 and arm64; elsewhere it is kept),
+    so only an Enter typed after the prompt confirms. A newline or a carriage return counts as Enter; input after it
+    stays for the agent. Ctrl-C at the prompt ends the launcher before any Docker work, with exit status 130. End of
+    input or a read error cancels, with exit status 1 and the line `<binary>: launch cancelled`.
+  - On such a terminal the header line is bold yellow, before and after the launch, unless `NO_COLOR` is set (to any
+    value) or `TERM` is `dumb` or empty.
   - Otherwise the block is printed without the last line and without colour, and the launch does not wait.
   - When the launch returns, after the session ends or fails, the block is printed again without the last line, so it
-    is the last thing on the screen.
+    is the last thing on the screen. A launcher that cannot be constructed never reached Docker, and its error line
+    follows the first block without a repeat.
   - With no gap there is no block, no wait, and no repeat.
 
   A launch given `--project` names the worktree, so the command updates the worktree that was launched:

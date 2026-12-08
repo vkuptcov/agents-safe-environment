@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher/launchplan"
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher/projectenv"
 	"github.com/vkuptcov/agents-safe-environment/internal/testutil/clitest"
+	"github.com/vkuptcov/agents-safe-environment/internal/testutil/ptytest"
 )
 
 func TestRunHelpAndUsageErrorsAvoidResolution(t *testing.T) {
@@ -439,7 +441,16 @@ func gapDependencies(stderr io.Writer, stdin io.Reader, interactive bool, err er
 	}
 	deps.Stdin = stdin
 	deps.Interactive = func() bool { return interactive }
+	deps.LookupEnv = colourTerminal
 	return deps
+}
+
+// colourTerminal is the environment of a terminal that shows colour.
+func colourTerminal(name string) (string, bool) {
+	if name == "TERM" {
+		return "xterm-256color", true
+	}
+	return "", false
 }
 
 // gapWarnings are the warning lines of gapConfig and gapDependencies: the absent product state role, then the generic
@@ -452,8 +463,9 @@ var gapWarnings = "test-safe: warning: " + launchplan.DegradationMessage(project
 func TestRunPrintsGapBlockWithoutWaitingWhenNotInteractive(t *testing.T) {
 	t.Parallel()
 	stderr := new(bytes.Buffer)
-	exit := cli.Run(context.Background(), gapConfig(), []string{"cmd"}, new(bytes.Buffer), stderr,
-		gapDependencies(stderr, unreadStdin{t}, false, nil))
+	deps := gapDependencies(stderr, unreadStdin{t}, false, nil)
+	deps.DiscardInput = func(io.Reader) { t.Error("pending input discarded without a prompt") }
+	exit := cli.Run(context.Background(), gapConfig(), []string{"cmd"}, new(bytes.Buffer), stderr, deps)
 	if exit != 0 {
 		t.Fatalf("Run() = %d", exit)
 	}
@@ -595,5 +607,145 @@ func TestRunFixNamesTheLaunchedProject(t *testing.T) {
 				t.Fatalf("stderr = %q, want suffix %q", stderr.String(), want)
 			}
 		})
+	}
+}
+
+// TestRunDiscardsPendingInputBeforePrompt: input typed before the prompt, such as a pasted line or a second Enter, is
+// discarded before the block, so only an Enter typed after the prompt confirms the launch.
+func TestRunDiscardsPendingInputBeforePrompt(t *testing.T) {
+	t.Parallel()
+	stderr := new(bytes.Buffer)
+	stdin := strings.NewReader("\n")
+	deps := gapDependencies(stderr, stdin, true, nil)
+	deps.DiscardInput = func(reader io.Reader) {
+		if reader != stdin {
+			t.Errorf("discarded input of %T, want standard input", reader)
+		}
+		fmt.Fprintln(stderr, "DISCARD")
+	}
+	if exit := cli.Run(context.Background(), gapConfig(), []string{"cmd"}, new(bytes.Buffer), stderr, deps); exit != 0 {
+		t.Fatalf("Run() = %d", exit)
+	}
+	block := colouredGapHeader() + gapItems + gapFix
+	if want := gapWarnings + "DISCARD\n" + block + gapPrompt + "LAUNCH\n" + block; stderr.String() != want {
+		t.Fatalf("stderr = %q, want %q", stderr.String(), want)
+	}
+}
+
+// TestRunAcceptsCarriageReturnAsEnter: a terminal a wrapper left in non-canonical mode sends a carriage return for
+// Enter; it confirms the launch and leaves the rest of the input unread.
+func TestRunAcceptsCarriageReturnAsEnter(t *testing.T) {
+	t.Parallel()
+	stderr := new(bytes.Buffer)
+	stdin := strings.NewReader("\rfor the agent")
+	exit := cli.Run(context.Background(), gapConfig(), []string{"cmd"}, new(bytes.Buffer), stderr,
+		gapDependencies(stderr, stdin, true, nil))
+	if exit != 0 || !strings.Contains(stderr.String(), "LAUNCH\n") {
+		t.Fatalf("Run() = %d, stderr = %q; want a launch", exit, stderr.String())
+	}
+	if stdin.Len() != len("for the agent") {
+		t.Fatalf("unread input = %d bytes, want the bytes after the carriage return left unread", stdin.Len())
+	}
+}
+
+// failingStdin returns a read error that is not end of input.
+type failingStdin struct{}
+
+func (failingStdin) Read([]byte) (int, error) { return 0, errors.New("read failed") }
+
+// TestRunCancelsOnReadError: a read error at the prompt cancels the launch like end of input.
+func TestRunCancelsOnReadError(t *testing.T) {
+	t.Parallel()
+	stderr := new(bytes.Buffer)
+	deps := gapDependencies(stderr, failingStdin{}, true, nil)
+	deps.NewLauncher = func(string) (cli.Launcher, error) {
+		t.Error("NewLauncher called after a failed read")
+		return nil, errors.New("launcher constructed")
+	}
+	if exit := cli.Run(context.Background(), gapConfig(), []string{"cmd"}, new(bytes.Buffer), stderr, deps); exit != 1 {
+		t.Fatalf("Run() = %d, want 1", exit)
+	}
+	if !strings.HasSuffix(stderr.String(), gapPrompt+"test-safe: launch cancelled\n") {
+		t.Fatalf("stderr = %q, want the cancel line after the prompt", stderr.String())
+	}
+}
+
+// TestRunPrintsNoRepeatWhenLauncherCannotStart: a launcher that cannot be constructed never reached Docker, so the
+// block printed just above its error is not repeated.
+func TestRunPrintsNoRepeatWhenLauncherCannotStart(t *testing.T) {
+	t.Parallel()
+	stderr := new(bytes.Buffer)
+	deps := gapDependencies(stderr, unreadStdin{t}, false, nil)
+	deps.NewLauncher = func(string) (cli.Launcher, error) { return nil, errors.New("no docker") }
+	if exit := cli.Run(context.Background(), gapConfig(), []string{"cmd"}, new(bytes.Buffer), stderr, deps); exit != 1 {
+		t.Fatalf("Run() = %d, want 1", exit)
+	}
+	want := gapWarnings + gapHeader + gapItems + gapFix + "test-safe: initialize Docker launcher: no docker\n"
+	if stderr.String() != want {
+		t.Fatalf("stderr = %q, want %q", stderr.String(), want)
+	}
+}
+
+// TestRunColourFollowsTheTerminal: the header is coloured only on a terminal that shows colour; NO_COLOR set to any
+// value, TERM=dumb, or no TERM keep it plain. The launch waits for Enter either way.
+func TestRunColourFollowsTheTerminal(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		environment map[string]string
+		coloured    bool
+	}{
+		"colour terminal": {map[string]string{"TERM": "xterm-256color"}, true},
+		"NO_COLOR empty":  {map[string]string{"TERM": "xterm-256color", "NO_COLOR": ""}, false},
+		"NO_COLOR set":    {map[string]string{"TERM": "xterm-256color", "NO_COLOR": "1"}, false},
+		"dumb terminal":   {map[string]string{"TERM": "dumb"}, false},
+		"empty TERM":      {map[string]string{"TERM": ""}, false},
+		"no TERM":         {map[string]string{}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			stderr := new(bytes.Buffer)
+			deps := gapDependencies(stderr, strings.NewReader("\n"), true, nil)
+			deps.LookupEnv = func(name string) (string, bool) {
+				value, found := test.environment[name]
+				return value, found
+			}
+			exit := cli.Run(context.Background(), gapConfig(), []string{"cmd"}, new(bytes.Buffer), stderr, deps)
+			if exit != 0 {
+				t.Fatalf("Run() = %d", exit)
+			}
+			header := gapHeader
+			if test.coloured {
+				header = colouredGapHeader()
+			}
+			want := gapWarnings + header + gapItems + gapFix + gapPrompt + "LAUNCH\n"
+			if !strings.HasPrefix(stderr.String(), want) {
+				t.Fatalf("stderr = %q, want prefix %q", stderr.String(), want)
+			}
+		})
+	}
+}
+
+// TestRunNeedsTerminalStdinToWait: with no Interactive seam, a terminal stderr is not enough; piped standard input
+// (for example a prompt piped to the agent) is never read as the confirmation, and the launch does not wait.
+func TestRunNeedsTerminalStdinToWait(t *testing.T) {
+	t.Parallel()
+	_, terminal := ptytest.Open(t)
+	stdin, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = stdin.Close() })
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	launched := false
+	deps := gapDependencies(terminal, stdin, false, nil)
+	deps.Interactive = nil
+	deps.NewLauncher = func(string) (cli.Launcher, error) {
+		return launchFunc(func() error { launched = true; return nil }), nil
+	}
+	exit := cli.Run(context.Background(), gapConfig(), []string{"cmd"}, new(bytes.Buffer), terminal, deps)
+	if exit != 0 || !launched {
+		t.Fatalf("Run() = %d, launched = %t; want a launch without waiting", exit, launched)
 	}
 }

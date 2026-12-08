@@ -233,7 +233,8 @@ An omitted `host_mcp_channel` mount role disables ports together with MCP server
 ## Invariants
 
 - Only the launcher's own two files select a host port. `agents-safe init` may propose entries for them from host OMP
-  configuration; a launch never reads that configuration.
+  configuration. A launch never forwards a port from that configuration; `omp-safe` reads it only to report the
+  ports `agents-safe init --update` would add ([Safe OMP Integration](omp-safe.md#boundaries-and-non-goals)).
 - Every product launcher resolves the same forwarded set for one worktree and one terminal environment.
 - The forwarded set of a session only grows after the container is created, and only by a launch that prints the
   added entries.
@@ -253,8 +254,8 @@ An omitted `host_mcp_channel` mount role disables ports together with MCP server
 - No choice of loopback address per port. A service that must be reached at a specific loopback IP literal is out of
   scope until someone needs it.
 - No discovery of ports at launch. Discovery happens only in `agents-safe init`, and only from host OMP configuration
-  ([Safe OMP Integration](omp-safe.md#6-omp-ports-in-agents-safe-init)). Cline's, Codex's, and Claude's own model
-  settings are not read.
+  ([Safe OMP Integration](omp-safe.md#6-omp-ports-in-agents-safe-init)); `omp-safe` repeats it at launch only to
+  report a gap, never to forward a port. Cline's, Codex's, and Claude's own model settings are not read.
 - The launcher neither starts nor configures the services behind the ports.
 - Internal names keep the `host-mcp` spelling: the `hostmcp` package, the `agents-safe.host-mcp*` labels, the
   `AGENTS_SAFE_HOST_MCP` variable, the `host_mcp_channel` role, and the sidecar name. Renaming them is not part of

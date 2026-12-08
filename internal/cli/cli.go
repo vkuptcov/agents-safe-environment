@@ -36,9 +36,13 @@ type Dependencies struct {
 	NewLauncher func(hostHome string) (Launcher, error)
 	// Stdin is read for the Enter that confirms a launch with configuration gaps. Nil means os.Stdin.
 	Stdin io.Reader
-	// Interactive reports whether the gap block is coloured and the launch waits for Enter. Nil means standard
-	// input and Run's stderr are both terminals.
+	// Interactive reports whether the launch waits for Enter, with the gap block coloured when the terminal shows
+	// colour. Nil means standard input and Run's stderr are both terminals.
 	Interactive func() bool
+	// DiscardInput drops input typed before the Enter prompt. Nil means terminal.DiscardInput.
+	DiscardInput func(io.Reader)
+	// LookupEnv reads the NO_COLOR and TERM variables that decide the gap block's colour. Nil means os.LookupEnv.
+	LookupEnv func(string) (string, bool)
 }
 
 // ResolvedConfig is the resolver output shared by command assembly and container launch.
@@ -46,9 +50,13 @@ type ResolvedConfig struct {
 	Plan    launchplan.Plan
 	Image   string
 	Options launchplan.Options
+	// Project is the discovered project the configuration was resolved for.
+	Project gitproject.Project
 	// ProjectConfig is the fully layered configuration; Run reads the product section from it.
 	ProjectConfig projectenv.ProjectConfig
-	Degradations  []launchplan.Degradation
+	// HostDefaults is this host's generated default configuration, the base a configuration update compares with.
+	HostDefaults projectenv.ProjectConfig
+	Degradations []launchplan.Degradation
 	// Warnings are operator-facing notices surfaced before launch (for example a uv config override that
 	// automatic discovery skipped for safety). They are distinct from role Degradations.
 	Warnings []string
@@ -165,9 +173,21 @@ func Run(ctx context.Context, cfg Config, args []string, stdout, stderr io.Write
 		if stdin == nil {
 			stdin = os.Stdin
 		}
-		gaps.interactive = isInteractive(dependencies, stdin, stderr)
-		gaps.print(stderr, gaps.interactive)
-		if gaps.interactive && !waitForEnter(stdin) {
+		interactive := isInteractive(dependencies, stdin, stderr)
+		if interactive {
+			discardInput := dependencies.DiscardInput
+			if discardInput == nil {
+				discardInput = terminal.DiscardInput
+			}
+			discardInput(stdin)
+			lookupEnv := dependencies.LookupEnv
+			if lookupEnv == nil {
+				lookupEnv = os.LookupEnv
+			}
+			gaps.colour = showsColour(lookupEnv)
+		}
+		gaps.print(stderr, interactive)
+		if interactive && !waitForEnter(stdin) {
 			fmt.Fprintf(stderr, "%s: launch cancelled\n", cfg.Name)
 			return 1
 		}
@@ -233,20 +253,20 @@ func gapItems(cfg Config, resolved ResolvedConfig) []string {
 // gapBlock is the configuration-gap notice of a launch. It is printed as one block right before Docker work, and
 // again after the launch returns, so it is not lost among build logs and the agent's full-screen interface.
 type gapBlock struct {
-	name        string
-	items       []string
-	fixCommand  string
-	interactive bool
+	name       string
+	items      []string
+	fixCommand string
+	colour     bool
 }
 
-// print writes the block, with a bold yellow header on a terminal, and the Enter prompt when prompt is set. A block
-// without items prints nothing.
+// print writes the block, with a bold yellow header when colour is set, and the Enter prompt when prompt is set. A
+// block without items prints nothing.
 func (block gapBlock) print(stderr io.Writer, prompt bool) {
 	if len(block.items) == 0 {
 		return
 	}
 	header := block.name + ": host configuration is not fully connected:"
-	if block.interactive {
+	if block.colour {
 		header = "\x1b[1;33m" + header + "\x1b[0m"
 	}
 	fmt.Fprintln(stderr, header)
@@ -269,14 +289,25 @@ func isInteractive(dependencies Dependencies, stdin io.Reader, stderr io.Writer)
 	return isFile && terminal.IsTerminal(stdin) && terminal.IsTerminal(stderrFile)
 }
 
-// waitForEnter reads standard input up to a newline and reports whether one arrived before end of input or a read
-// error. It reads one byte at a time so input typed after the newline stays for the agent. Ctrl-C needs no handling:
-// no signal handler is installed yet, so SIGINT ends the launcher before any Docker work.
+// showsColour reports whether the terminal of an interactive launch shows colour: NO_COLOR unset
+// (https://no-color.org) and TERM neither empty nor dumb.
+func showsColour(lookupEnv func(string) (string, bool)) bool {
+	if _, noColour := lookupEnv("NO_COLOR"); noColour {
+		return false
+	}
+	term, _ := lookupEnv("TERM")
+	return term != "" && term != "dumb"
+}
+
+// waitForEnter reads standard input up to a newline or a carriage return, which a terminal left in non-canonical
+// mode sends for Enter, and reports whether one arrived before end of input or a read error. It reads one byte at a
+// time so input typed after the Enter stays for the agent. Ctrl-C needs no handling: no signal handler is installed
+// yet, so SIGINT ends the launcher before any Docker work.
 func waitForEnter(stdin io.Reader) bool {
 	var buffer [1]byte
 	for {
 		read, err := stdin.Read(buffer[:])
-		if read == 1 && buffer[0] == '\n' {
+		if read == 1 && (buffer[0] == '\n' || buffer[0] == '\r') {
 			return true
 		}
 		if err != nil {
