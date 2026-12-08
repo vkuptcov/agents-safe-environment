@@ -51,6 +51,9 @@ type ResolvedConfig struct {
 	// "the host never had that state". The state-role warning appends it.
 	AbsentRoleCauses map[projectenv.MountRole]string
 	HostHome         string
+	// UpdateCommand is the displayed `agents-safe init --update` command for this worktree, quoted for the
+	// message, so a product warning can name it.
+	UpdateCommand string
 }
 
 // Config describes one launcher binary's identity and command policy.
@@ -144,6 +147,7 @@ func Run(ctx context.Context, cfg Config, args []string, stdout, stderr io.Write
 		// Run from another directory, the bare command would update that directory's worktree instead.
 		updateCommand += " --project " + shellWord(project.WorktreeRoot)
 	}
+	resolved.UpdateCommand = displayedCommand(updateCommand)
 	printDegradationWarnings(cfg, resolved, updateCommand, stderr)
 	command := invocation
 	if cfg.BuildCommand != nil {

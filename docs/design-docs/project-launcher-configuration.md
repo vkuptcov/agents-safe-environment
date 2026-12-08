@@ -761,8 +761,9 @@ Where the developer learns about it:
   digits, and `_./+-:@%,=`; otherwise it is single-quoted, with each `'` written as `'\''`
   (`--project '/work/my repo'`). A root that holds `"` is printed without the outer double quotes.
 
-  A launch never reads OMP configuration, so it does not report host ports. It runs no extra check either, so it can
-  name a role that `--update` then drops.
+  The role line runs no extra check, so it can name a role that `--update` then drops. Host ports are reported only by
+  `omp-safe`, whose OMP warning names loopback ports in OMP configuration that the worktree does not forward; see
+  [Safe OMP Integration](omp-safe.md#boundaries-and-non-goals).
 - `agents-safe init` on a worktree whose `config.toml` exists prints the available updates and the command, and does
   not change the file:
 

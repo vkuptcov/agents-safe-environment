@@ -491,9 +491,17 @@ path.
 - Ollama itself, its models, and its bind address are host-owned. Forwarding a host loopback port is owned by
   [Host Port Forwarding](host-port-forwarding.md); this design only proposes entries for it at init time. Codex,
   Claude, and Cline model settings are not read.
-- A launch never reads OMP's model configuration or its endpoint variables; from OMP's `.env` files it reads only the
-  two XDG keys of section 2. A provider added after init reaches a session only after the developer adds its port, by
-  hand or with `agents-safe init --update`.
+- A launch never forwards a port from OMP configuration. With `omp_state` shared and forwarding on, `omp-safe` reads
+  the same sources as init discovery only to compare their loopback ports with the effective `[host_ports]` set, and
+  warns once about the ones it lacks:
+
+  ```text
+  omp-safe: warning: OMP configuration names host ports this worktree does not forward: strata = 47831 (~/.omp/agent/models.yml); run "agents-safe init --update" to add them
+  ```
+
+  A provider added after init reaches a session only after the developer adds its port, by hand or with
+  `agents-safe init --update`. The warning does not validate the port; `--update` does, and reports why it does not
+  add one.
 - Host OMP plugins, named profiles, the root `~/.omp/.env`, and worktrees under `~/.omp/wt` are not shared.
 - `omp gc` is a host-only operation. Its lock in the agent directory holds a process ID, and a container has its own
   process ID namespace, so a session `omp gc` would break a live host lock. It is not supported through `omp-safe`.
@@ -508,6 +516,8 @@ path.
 
 ## Test Plan
 
+- Launch port warning: with `omp_state` shared, a `models.yml` loopback port missing from `[host_ports]` is named
+  with the update command; a port forwarded under another name and disabled forwarding are silent.
 - Command tests: argv precedence, `[omp].arguments`, update dispatch without Git or Sysbox, exit codes; the
   `auth.encrypt` warning for `false` (none), `true`, a missing key, a missing file, an unparsable file, a string
   value, the flat key `"auth.encrypt"`, `config.yaml` used only when `config.yml` is absent, and `OMP_AUTH_ENCRYPT`
