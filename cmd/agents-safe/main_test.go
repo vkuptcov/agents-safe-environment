@@ -368,6 +368,8 @@ func TestInitReportsSkippedDiscoveryAndWarnings(t *testing.T) {
 
 	skipped := newInitFixture(t)
 	skipped.write(t, filepath.Join(skipped.agentDir, "mcp.json"), "{not json")
+	skipped.write(t, filepath.Join(skipped.agentDir, "models.yml"),
+		"providers:\n  strata:\n    baseUrl: http://127.0.0.1:47831/v1\n")
 	stdout, _ = skipped.init(t)
 	if !strings.Contains(stdout, "OMP host port discovery skipped: ") || !strings.Contains(stdout, "mcp.json") {
 		t.Fatalf("stdout = %q, want a skip naming mcp.json", stdout)
@@ -395,5 +397,33 @@ func TestInitWritesSectionOverCommonAndSaysSo(t *testing.T) {
 	written := map[string]int{"web": 8080, "strata": 47831}
 	if got := fixture.loadHostPorts(t); !reflect.DeepEqual(got, written) {
 		t.Fatalf("written host_ports = %#v, want %#v", got, written)
+	}
+}
+
+// TestInitIsSilentAboutSkippedDiscoveryThatHidNothing: a skip is reported only when OMP names a port the worktree does
+// not forward.
+func TestInitIsSilentAboutSkippedDiscoveryThatHidNothing(t *testing.T) {
+	t.Parallel()
+	noCandidates := newInitFixture(t)
+	noCandidates.write(t, filepath.Join(noCandidates.agentDir, "mcp.json"), "{not json")
+	if stdout, _ := noCandidates.init(t); strings.Contains(stdout, "OMP") {
+		t.Fatalf("no OMP ports: stdout = %q, want no skip line", stdout)
+	}
+
+	forwarded := newInitFixture(t)
+	forwarded.write(t, filepath.Join(forwarded.agentDir, "mcp.json"), "{not json")
+	forwarded.write(t, filepath.Join(forwarded.agentDir, "models.yml"),
+		"providers:\n  ollama:\n    baseUrl: http://localhost:11434/v1\n")
+	if stdout, _ := forwarded.init(t); strings.Contains(stdout, "OMP") {
+		t.Fatalf("forwarded port: stdout = %q, want no skip line", stdout)
+	}
+
+	noOMP := newInitFixture(t)
+	noOMP.deps.initialize = initializer(
+		func() (launcher.HostEnvironment, error) { return launcher.HostEnvironment{HomeDir: noOMP.home}, nil },
+		func(string) (string, bool) { return "", false },
+	)
+	if stdout, _ := noOMP.init(t); strings.Contains(stdout, "OMP") {
+		t.Fatalf("no OMP agent dir: stdout = %q, want no skip line", stdout)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -36,7 +37,8 @@ type OMPPortProposal struct {
 	Added []ompconfig.PortCandidate
 	// Warnings name candidates and sources that were not used.
 	Warnings []string
-	// Skipped is why discovery proposed nothing without looking at candidates; empty when it ran.
+	// Skipped is why discovery proposed nothing without looking at candidates. It is set only when that hid a port
+	// OMP configuration names and the worktree does not forward; every other silent case leaves it empty.
 	Skipped string
 	// FromCommon reports that the effective set comes from the common.toml section, which a config.toml section
 	// replaces.
@@ -45,28 +47,28 @@ type OMPPortProposal struct {
 
 // ProposeOMPHostPorts proposes [host_ports] entries for the loopback ports OMP configuration names, validated the
 // way a launch from the same terminal would validate them, so a written section never fails the next launch. Every
-// reason not to propose is reported in Skipped or Warnings rather than as an error: discovery never fails init.
+// reason not to propose is reported in Skipped or Warnings rather than as an error: discovery never fails init. A
+// reason the developer chose (no OMP state shared, forwarding turned off) is silent; any other is reported only when
+// it hid a port.
 func ProposeOMPHostPorts(in OMPPortInput) (OMPPortProposal, error) {
-	skipped := func(reason string) OMPPortProposal { return SkippedOMPPorts(reason, in.Host.HomeDir) }
+	effectiveNow := EffectivePortSet(in.Config)
 	resolution, err := launchplan.ResolveWithHostHome(in.Project, in.Defaults, in.Config, in.Host.HomeDir)
 	if err != nil {
-		return skipped(launcher.WithOMPStateCause(err, in.Host).Error()), nil
+		reason := launcher.WithOMPStateCause(err, in.Host).Error()
+		return SkippedOMPPorts(reason, in.Host.HomeDir, in.Host.OMPAgentDir, in.Project.WorktreeRoot, effectiveNow), nil
 	}
 	plan := resolution.Plan
 	agentDir, shared := plan.HostPathForRole(projectenv.RoleOMPState, filepath.Join(in.Host.HomeDir, ".omp", "agent"))
 	if !shared {
-		// A session's OMP would not read these files, so none of them is opened.
-		reason := "OMP state is not shared with sessions"
-		if in.Host.OMPStateUnavailable != "" {
-			reason += "; " + in.Host.OMPStateUnavailable
-		}
-		return skipped(reason), nil
+		// A session's OMP would not read these files, so none of them is opened, and the absence is not news.
+		return OMPPortProposal{}, nil
 	}
-	if in.Config.Common.NoHostPorts {
-		return skipped("no_host_ports is set, so no host port is forwarded"), nil
+	if in.Config.Common.NoHostPorts || !plan.HostMCPChannel {
+		// The developer turned forwarding off; a port that is not forwarded is what they asked for.
+		return OMPPortProposal{}, nil
 	}
-	if !plan.HostMCPChannel {
-		return skipped("the configuration omits the host_mcp_channel mount role, so no host port is forwarded"), nil
+	skipped := func(reason string) OMPPortProposal {
+		return SkippedOMPPorts(reason, in.Host.HomeDir, agentDir, plan.ProjectRoot, effectiveNow)
 	}
 	mcp, mcpWarnings, err := hostmcp.DiscoverAll(launcher.HostMCPSources(plan, in.Host.HomeDir))
 	if err != nil {
@@ -134,9 +136,30 @@ func ProposeOMPHostPorts(in OMPPortInput) (OMPPortProposal, error) {
 	return proposal, nil
 }
 
-// SkippedOMPPorts is a proposal that names why discovery proposed nothing. Paths below homeDir are written in the
-// ~/ form: the reason often quotes a file from an error, and init output never carries the developer's home path.
-func SkippedOMPPorts(reason, homeDir string) OMPPortProposal {
+// EffectivePortSet is the set of ports the worktree's [host_ports] section forwards, built-in port included.
+func EffectivePortSet(config projectenv.ProjectConfig) map[int]bool {
+	ports, _ := projectenv.ResolveHostPorts(config)
+	set := make(map[int]bool, len(ports))
+	for _, port := range ports {
+		set[port.Port] = true
+	}
+	return set
+}
+
+// SkippedOMPPorts is a proposal that names why discovery proposed nothing, or an empty one when the skip hid no port.
+// It hid one when OMP configuration under agentDir and worktreeRoot names a loopback port that effective does not
+// hold; a nil effective means the set is unknown and every port counts. Neither directory known means nothing could
+// have been hidden. Candidate warnings are dropped: the reason is the one line the developer needs. Paths below
+// homeDir are written in the ~/ form: the reason often quotes a file from an error, and init output never carries the
+// developer's home path.
+func SkippedOMPPorts(reason, homeDir, agentDir, worktreeRoot string, effective map[int]bool) OMPPortProposal {
+	if agentDir == "" {
+		return OMPPortProposal{}
+	}
+	candidates, _ := ompconfig.ReadPortCandidates(agentDir, worktreeRoot)
+	if !slices.ContainsFunc(candidates, func(candidate ompconfig.PortCandidate) bool { return !effective[candidate.Port] }) {
+		return OMPPortProposal{}
+	}
 	if homeDir != "" && homeDir != string(filepath.Separator) {
 		reason = strings.ReplaceAll(reason, homeDir+string(filepath.Separator), "~"+string(filepath.Separator))
 	}

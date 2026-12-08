@@ -188,9 +188,9 @@ func TestProposeSuffixesTakenNamesOnce(t *testing.T) {
 	}
 }
 
-// TestProposeSkipNamesOMPStateCause: an explicit omp_state entry on a host whose OMP state is unusable names the
-// cause, as a launch does.
-func TestProposeSkipNamesOMPStateCause(t *testing.T) {
+// TestProposeSilentWhenOMPStateIsUnavailable: an explicit omp_state entry on a host whose OMP state is unusable
+// resolves to an error, and a host without OMP state has nothing to hide, so init says nothing.
+func TestProposeSilentWhenOMPStateIsUnavailable(t *testing.T) {
 	t.Parallel()
 	fixture := newOMPPortsFixture(t)
 	const cause = "host OMP keeps its data in the XDG layout (/xdg/omp exists)"
@@ -200,9 +200,8 @@ func TestProposeSkipNamesOMPStateCause(t *testing.T) {
 		t.Fatal(err)
 	}
 	fixture.input.Host, fixture.input.Defaults = host, defaults
-	proposal := fixture.propose(t)
-	if !strings.Contains(proposal.Skipped, "omp_state") || !strings.HasSuffix(proposal.Skipped, ": "+cause) {
-		t.Fatalf("skipped = %q, want the unavailable role and its cause", proposal.Skipped)
+	if proposal := fixture.propose(t); !reflect.DeepEqual(proposal, OMPPortProposal{}) {
+		t.Fatalf("proposal = %#v, want silence", proposal)
 	}
 }
 
@@ -312,38 +311,62 @@ func TestProposeNoOMPState(t *testing.T) {
 	fixture.input.Config.Common.Mounts = slices.DeleteFunc(slices.Clone(fixture.input.Config.Common.Mounts),
 		func(mount projectenv.MountConfig) bool { return mount.Role == projectenv.RoleOMPState })
 	proposal := fixture.propose(t)
-	want := OMPPortProposal{Skipped: "OMP state is not shared with sessions"}
-	if !reflect.DeepEqual(proposal, want) {
-		t.Fatalf("proposal = %#v, want %#v", proposal, want)
+	if !reflect.DeepEqual(proposal, OMPPortProposal{}) {
+		t.Fatalf("proposal = %#v, want silence", proposal)
 	}
 }
 
-func TestProposeSkipsWhenNothingIsForwarded(t *testing.T) {
+// TestProposeSilentWhenForwardingIsOff: the developer turned forwarding off, so a port OMP names is not news.
+func TestProposeSilentWhenForwardingIsOff(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		name   string
-		change func(*testing.T, *ompPortsFixture)
-		reason string
+		change func(*ompPortsFixture)
 	}{
-		{"no host ports", func(_ *testing.T, fixture *ompPortsFixture) {
-			fixture.input.Config.Common.NoHostPorts = true
-		}, "no_host_ports"},
-		{"channel role omitted", func(_ *testing.T, fixture *ompPortsFixture) {
+		{"no host ports", func(fixture *ompPortsFixture) { fixture.input.Config.Common.NoHostPorts = true }},
+		{"channel role omitted", func(fixture *ompPortsFixture) {
 			fixture.input.Config.Common.Mounts = slices.DeleteFunc(slices.Clone(fixture.input.Config.Common.Mounts),
 				func(mount projectenv.MountConfig) bool { return mount.Role == projectenv.RoleHostMCPChannel })
-		}, "host_mcp_channel"},
-		{"no channel in this terminal", func(_ *testing.T, fixture *ompPortsFixture) {
-			fixture.input.LookupEnv = func(string) (string, bool) { return "", false }
-		}, "XDG_RUNTIME_DIR"},
-		{"unreadable MCP source", func(t *testing.T, fixture *ompPortsFixture) {
-			fixture.write(t, filepath.Join(fixture.agentDir, "mcp.json"), "{not json")
-		}, "~/.omp/agent/mcp.json"},
+		}},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			fixture := newOMPPortsFixture(t)
 			fixture.models(t, map[string]string{"strata": "http://localhost:47831/v1"})
+			test.change(fixture)
+			if proposal := fixture.propose(t); !reflect.DeepEqual(proposal, OMPPortProposal{}) {
+				t.Fatalf("proposal = %#v, want silence", proposal)
+			}
+		})
+	}
+}
+
+// TestProposeSkipNamesReasonWhenItHidesAPort: every reason the developer did not choose is reported when OMP names a
+// port the worktree does not forward, without the candidate warnings.
+func TestProposeSkipNamesReasonWhenItHidesAPort(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name   string
+		change func(*testing.T, *ompPortsFixture)
+		reason string
+	}{
+		{"no channel in this terminal", func(_ *testing.T, fixture *ompPortsFixture) {
+			fixture.input.LookupEnv = func(string) (string, bool) { return "", false }
+		}, "XDG_RUNTIME_DIR"},
+		{"unreadable MCP source", func(t *testing.T, fixture *ompPortsFixture) {
+			fixture.write(t, filepath.Join(fixture.agentDir, "mcp.json"), "{not json")
+		}, "~/.omp/agent/mcp.json"},
+		{"colliding explicit entry", func(t *testing.T, fixture *ompPortsFixture) {
+			fixture.mcp(t, "http://127.0.0.1:9001/mcp")
+			fixture.input.Config.HostPorts = map[string]int{"web": 9001}
+		}, "[host_ports]"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			fixture := newOMPPortsFixture(t)
+			fixture.models(t, map[string]string{"strata": "http://localhost:47831/v1", "bad": "http://localhost:99999/v1"})
 			test.change(t, fixture)
 			proposal := fixture.propose(t)
 			if !strings.Contains(proposal.Skipped, test.reason) || proposal.Section != nil ||
@@ -354,6 +377,37 @@ func TestProposeSkipsWhenNothingIsForwarded(t *testing.T) {
 				t.Fatalf("skipped = %q carries the absolute home path", proposal.Skipped)
 			}
 		})
+	}
+}
+
+// TestProposeSkipHidesNothing: a skip is silent when OMP names no port, or only ports the worktree already forwards.
+func TestProposeSkipHidesNothing(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name   string
+		models map[string]string
+	}{
+		{"no OMP candidates", nil},
+		{"candidate already effective", map[string]string{"ollama": "http://localhost:11434/v1"}},
+	}
+	for _, test := range tests {
+		for _, broken := range []string{"unreadable MCP source", "no channel in this terminal"} {
+			t.Run(test.name+"/"+broken, func(t *testing.T) {
+				t.Parallel()
+				fixture := newOMPPortsFixture(t)
+				if test.models != nil {
+					fixture.models(t, test.models)
+				}
+				if broken == "unreadable MCP source" {
+					fixture.write(t, filepath.Join(fixture.agentDir, "mcp.json"), "{not json")
+				} else {
+					fixture.input.LookupEnv = func(string) (string, bool) { return "", false }
+				}
+				if proposal := fixture.propose(t); !reflect.DeepEqual(proposal, OMPPortProposal{}) {
+					t.Fatalf("proposal = %#v, want silence", proposal)
+				}
+			})
+		}
 	}
 }
 

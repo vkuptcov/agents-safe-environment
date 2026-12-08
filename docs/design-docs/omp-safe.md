@@ -400,13 +400,18 @@ A written section makes every port it lists an explicit requirement, `ollama` in
 the host port channel and cannot (no usable `XDG_RUNTIME_DIR`, or a socket path over the limit) then fails, where the
 built-in port alone would only warn. Init therefore runs the launch's no-channel check first.
 
-Init proposes nothing, and says why in one line, when:
+Init proposes nothing, and is silent, when:
 
-- the `omp_state` role does not resolve for this worktree: a session's OMP would not read these files, and a
-  variable such as `OPENAI_BASE_URL` in the worktree `.env` may belong to another tool or to a service that runs in
-  the session itself. Discovery reads no OMP source then;
-- `no_host_ports` resolves to true, or the configuration omits the `host_mcp_channel` mount role: nothing would be
-  forwarded;
+- the `omp_state` role does not resolve for this worktree (a host without OMP, the XDG layout, or a `config.toml` that
+  omits the role): a session's OMP would not read these files, and a variable such as `OPENAI_BASE_URL` in the
+  worktree `.env` may belong to another tool or to a service that runs in the session itself. Discovery reads no OMP
+  source then;
+- the developer turned forwarding off: `no_host_ports` resolves to true, or the configuration omits the
+  `host_mcp_channel` mount role.
+
+Init also proposes nothing for the reasons below. Each is a skip:
+
+- the configuration does not load or resolve, or the host cannot be resolved;
 - the no-channel check fails in this terminal;
 - a trusted MCP source cannot be read or parsed: the collision check would be incomplete. A launch fails on the same
   file;
@@ -415,6 +420,13 @@ Init proposes nothing, and says why in one line, when:
 - an explicit `[host_ports]` entry of the effective set collides with an MCP endpoint: a launch fails on it, and a
   proposal that keeps the entry would keep that failure. A colliding built-in port is not this case; it yields to
   the endpoint, as above.
+
+A skip says why in one line, but only when it hid a port: OMP configuration names at least one loopback port candidate
+that the worktree's effective `[host_ports]` set does not already forward. Init reads the candidates for this check
+(from the `omp_state` directory of the plan, or the host's OMP agent directory when the plan did not resolve; with
+neither, there is nothing to read) and compares them by port with the effective set, or counts every candidate when the
+configuration did not load. Candidate warnings are not printed in a skip. A skip that hid no port is silent, so a host
+that does not use OMP never sees the line.
 
 The line is `OMP host port discovery skipped: <reason>`, printed on standard output. Paths below the home directory
 in the reason are written as `~/`.
