@@ -4,10 +4,11 @@ Use [README.md](README.md) for lifecycle rules, required sections, and the reusa
 
 ## Active
 
-- [Safe OMP Integration](active/2026-12-08-omp-safe-exec-plan.md)
+- No plans are currently active.
 
 ## Review
 
+- [Safe OMP Integration](review/2026-12-08-omp-safe-exec-plan.md)
 - [Growing the Forwarded Set of a Live Session](review/2026-12-06-host-port-growth-exec-plan.md)
 - [Host Access to Session Services](review/2026-09-25-session-service-access-exec-plan.md)
 - [Config-less Launch Cache Parity](review/2026-07-24-config-less-launch-cache-parity-exec-plan.md)

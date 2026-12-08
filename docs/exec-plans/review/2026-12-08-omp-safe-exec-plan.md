@@ -1,6 +1,6 @@
 # Safe OMP Integration Execution Plan
 
-Status: active
+Status: in review
 
 Created: 2026-12-08
 
@@ -18,7 +18,7 @@ Scope:
 - `tests/smoke/`;
 - docs listed in Phase 7.
 
-> For agentic workers: use superpowers:subagent-driven-development. Steps use checkbox (`- [ ]`) syntax.
+> For agentic workers: use superpowers:subagent-driven-development. Steps use checkbox (`- [x]`) syntax.
 
 ## Objective
 
@@ -123,7 +123,7 @@ fourth host-MCP source, and OMP port discovery in `agents-safe init`, exactly as
 
 Purpose: the typed config, role, and host resolution know OMP, so later tasks can read `omp_state` from a plan.
 
-Status: to be done
+Status: done
 
 Done when: a host with `~/.omp/agent` yields an `omp_state` default mount, `[omp].arguments` round-trips, and an XDG
 host gets a warning or a cause-extended error.
@@ -149,7 +149,7 @@ host gets a warning or a cause-extended error.
 - `cli.ResolvedConfig.AbsentRoleCauses map[projectenv.MountRole]string`; `cli.Config.Warnings
   func(ResolvedConfig) []string`.
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
   - `TestResolveHostEnvironmentOMPAgentDir`: `~/.omp/agent` present → canonical path; absent → `""`.
   - `TestResolveHostEnvironmentOMPXDG`: `XDG_DATA_HOME=<tmp>/data` with `<tmp>/data/omp` dir →
     `OMPAgentDir == ""`, cause contains `<tmp>/data/omp`; `XDG_STATE_HOME` the same; variable unset while
@@ -162,20 +162,20 @@ host gets a warning or a cause-extended error.
   - `TestProjectConfigOMPArguments`: `[omp] arguments = ["--model","x"]` loads, validates, encodes in
     `EncodeCommon`, and `Product(ProductOMP)` returns it.
   - `TestRunPrintsAbsentRoleCause` and `TestRunPrintsProductWarnings` in `internal/cli`.
-- [ ] **Step 2: Run** `go test ./internal/launcher/... ./internal/cli/... ./internal/launchcli/...` — FAIL
+- [x] **Step 2: Run** `go test ./internal/launcher/... ./internal/cli/... ./internal/launchcli/...` — FAIL
   (undefined names).
-- [ ] **Step 3: Implement** per Interfaces and Implementation Decisions. `launchcli.ResolveConfig` fills
+- [x] **Step 3: Implement** per Interfaces and Implementation Decisions. `launchcli.ResolveConfig` fills
   `AbsentRoleCauses[RoleOMPState]` from `host.OMPStateUnavailable`. The validation of host paths
   (`validateHostEnvironment`) lists `{"host OMP agent state", host.OMPAgentDir}`.
-- [ ] **Step 4: Run** the same tests and `make test` — PASS.
-- [ ] **Step 5: Commit** `Add omp_state role and [omp] configuration`.
+- [x] **Step 4: Run** the same tests and `make test` — PASS.
+- [x] **Step 5: Commit** `Add omp_state role and [omp] configuration`.
 
 ### Task 2: Session wiring (volume, lease bind, environment, fingerprint)
 
 Purpose: every cold session carries the OMP volume and, with `omp_state`, the lease bind; the cache moves out of the
 shared agent directory.
 
-Status: to be done
+Status: done
 
 Done when: Docker create and exec requests carry the new volume, binds, label, and `XDG_CACHE_HOME`; lease
 directories are materialized safely on cold create and restart; schema is 11.
@@ -195,7 +195,7 @@ directories are materialized safely on cold create and restart; schema is 11.
   `func (plan Plan) HostPathForRole(role projectenv.MountRole, containerPath string) (string, bool)`;
   `ompStateLabel = "agents-safe.omp-state"`; `materializeOMPLeaseDir(dir string) error`.
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
   - `TestResolveOMPLeaseBind`: with `omp_state` the plan has a read-write bind
     `<omp>/run/session-owners` → `<home>/.omp/run/session-owners` and `OMPLeaseDir` set; without the role neither;
     no other `~/.omp` path is mounted.
@@ -209,20 +209,20 @@ directories are materialized safely on cold create and restart; schema is 11.
     `agents-safe.omp-state` equals `mountRoleLabel(plan, RoleOMPState)`.
   - `TestBuildExecRequestSetsXDGCacheHome`: `XDG_CACHE_HOME=<HostHome>/.cache`; no `OMP_DAEMON_TCP`.
   - `TestLaunchFingerprintSchemaVersion`: 11.
-- [ ] **Step 2: Run** `go test ./internal/launcher/...` — FAIL.
-- [ ] **Step 3: Implement.** Add the logical lease mount in `ResolveWithHostHome` beside the launcher-config
+- [x] **Step 2: Run** `go test ./internal/launcher/...` — FAIL.
+- [x] **Step 3: Implement.** Add the logical lease mount in `ResolveWithHostHome` beside the launcher-config
   mount. `materializeOMPLeaseDir` creates `filepath.Dir(dir)` then `dir`, each by `os.Mkdir(path, 0o700)` tolerating
   `fs.ErrExist`, then `Lstat` must be a directory. Call it after `materializeLauncherConfigDir` on both paths when
   `plan.OMPLeaseDir != ""`.
-- [ ] **Step 4: Run** tests and `make test` — PASS.
-- [ ] **Step 5: Commit** `Mount OMP installation and session leases in managed sessions`.
+- [x] **Step 4: Run** tests and `make test` — PASS.
+- [x] **Step 5: Commit** `Mount OMP installation and session leases in managed sessions`.
 
 ### Task 3: Installation, updater, launcher binary, bootstrap
 
 Purpose: `omp-safe` and `omp-safe update` exist, the image ships the updater, and bootstrap owns the OMP and cache
 parents.
 
-Status: to be done
+Status: done
 
 Done when: `make build` produces `bin/omp-safe`; `make docker-build` installs OMP into `agents-safe-omp`; the
 updater probe in ordinary Docker passes; bootstrap tests pass.
@@ -242,7 +242,7 @@ updater probe in ordinary Docker passes; bootstrap tests pass.
   `cmd/omp-safe` sets `Warnings: launchcli.OMPWarnings` (Task 4 defines it; until then leave the field unset and
   Task 4 wires it).
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
   - `TestOMPCommand`: `OMPCommand(["--model","a"], ["-p","hi"])` ==
     `["/opt/agents-safe/omp/bin/omp","--model","a","-p","hi"]`; empty inputs → binary only.
   - `TestUpdateOMPRunsUpdater`: entrypoint `/usr/local/bin/omp-safe-update`, volume `agents-safe-omp` writable at
@@ -252,8 +252,8 @@ updater probe in ordinary Docker passes; bootstrap tests pass.
   - `TestPrepareContainerUserFilesystemOwnsOMPAndCacheParents`: the four paths exist, owned by host UID/GID (use
     the existing test's chown seam or run as current user), mode of pre-existing paths unchanged; a symlink at
     `<home>/.cache` → error; a file `<home>/.cache/omp/x` inside stays untouched (non-recursive).
-- [ ] **Step 2: Run** the package tests — FAIL.
-- [ ] **Step 3: Implement.** The updater follows design §4 steps 1–6 in order, in the style of
+- [x] **Step 2: Run** the package tests — FAIL.
+- [x] **Step 3: Implement.** The updater follows design §4 steps 1–6 in order, in the style of
   `container/cline-safe-update` (`set -euo pipefail`, `umask 022`, temp `HOME`, unique staging name, `trap`):
   - API: `https://api.github.com/repos/can1357/oh-my-pi/releases/latest`; tag `.tag_name`; asset
     `.assets[] | select(.name == "omp-linux-<x64|arm64>")`; digest `.digest` must start with `sha256:`;
@@ -261,17 +261,17 @@ updater probe in ordinary Docker passes; bootstrap tests pass.
   - `manager.json` is written first via a temp file and `mv -f` when its bytes differ.
   - Same-version check: `"$installed" --version` output with the `omp/` prefix removed equals the tag without `v`.
   - Messages: `OMP <version> is already installed`, `Installed OMP <version>`, errors prefixed `omp-safe-update:`.
-- [ ] **Step 4: Run** tests, `make test`, `make build`, `bash -n container/omp-safe-update`; then the probe:
+- [x] **Step 4: Run** tests, `make test`, `make build`, `bash -n container/omp-safe-update`; then the probe:
   `make docker-build` and `docker run --rm --entrypoint /opt/agents-safe/omp/bin/omp -v agents-safe-omp:/opt/agents-safe/omp:ro <image> --version`
   prints `omp/<version>`; a second updater run prints `already installed`; corrupt `manager.json` in a scratch
   volume is repaired without a download. Record the commands and output in the task report.
-- [ ] **Step 5: Commit** `Add omp-safe launcher and managed OMP installation`.
+- [x] **Step 5: Commit** `Add omp-safe launcher and managed OMP installation`.
 
 ### Task 4: `ompconfig` package and the credential warning
 
 Purpose: one parser for OMP's YAML and dotenv files; `omp-safe` warns about keyring-sealed credentials.
 
-Status: to be done
+Status: done
 
 Done when: `auth.encrypt` resolves by OMP's rule and `omp-safe` prints the warning only when it is not `false`.
 
@@ -289,7 +289,7 @@ Done when: `auth.encrypt` resolves by OMP's rule and `omp-safe` prints the warni
 - `launchcli.OMPWarnings(resolved cli.ResolvedConfig) []string` — empty when the plan has no `omp_state`;
   host agent dir from `resolved.Plan.HostPathForRole(RoleOMPState, <HostHome>/.omp/agent)`.
 
-- [ ] **Step 1: Write failing tests** (`TestAuthEncryptDisabled`, table):
+- [x] **Step 1: Write failing tests** (`TestAuthEncryptDisabled`, table):
   `config.yml` `auth: {encrypt: false}` → true; flat `"auth.encrypt": false` → true; `true` → false; key missing →
   false; file missing → false; unparsable → false; `encrypt: "false"` (string) → false; only `config.yaml` with
   `false` → true; both files, `config.yml` without key and `config.yaml` with `false` → false (yml wins when it
@@ -300,17 +300,17 @@ Done when: `auth.encrypt` resolves by OMP's rule and `omp-safe` prints the warni
   empty value falls through to the files. Process environment wins over `~/.omp/agent/.env`.
   `TestReadDotEnv` covers the grammar in Implementation Decisions and Review Focus 3.
   `TestOMPWarnings`: no role → none; role + `false` → none; role + missing → `[CredentialWarning]`.
-- [ ] **Step 2: Run** `go test ./internal/launcher/ompconfig/... ./internal/launchcli/...` — FAIL.
-- [ ] **Step 3: Implement.** Config lookup mirrors OMP's `readDottedValue`: the nested path first; when a
+- [x] **Step 2: Run** `go test ./internal/launcher/ompconfig/... ./internal/launchcli/...` — FAIL.
+- [x] **Step 3: Implement.** Config lookup mirrors OMP's `readDottedValue`: the nested path first; when a
   segment is missing, the flat key `"auth.encrypt"` at the top level. Wire `Warnings: launchcli.OMPWarnings` in `cmd/omp-safe/main.go`.
-- [ ] **Step 4: Run** tests, `make test`, `make lint` — PASS.
-- [ ] **Step 5: Commit** `Warn when OMP credentials are sealed in the host keyring`.
+- [x] **Step 4: Run** tests, `make test`, `make lint` — PASS.
+- [x] **Step 5: Commit** `Warn when OMP credentials are sealed in the host keyring`.
 
 ### Task 5: OMP as a host-MCP source
 
 Purpose: endpoints in OMP's user MCP files reach a session like Codex, Claude, and Cline endpoints.
 
-Status: to be done
+Status: done
 
 Done when: `hostmcp.DiscoverAll` includes `omp:<server>` endpoints under OMP's enable rule and returns warnings.
 
@@ -323,7 +323,7 @@ Done when: `hostmcp.DiscoverAll` includes `omp:<server>` endpoints under OMP's e
 - `hostmcp.Sources.OMPAgentDir string`; `hostmcp.DiscoverAll(sources Sources) (Set, []string, error)`.
 - `launcher.HostMCPSources(plan launchplan.Plan, hostHome string) hostmcp.Sources`.
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
   - both files contribute; a server only in `.mcp.json` is forwarded; `disabledServers`/`enabledServers` in
     `.mcp.json` are ignored;
   - `enabled`: `true`, `false`, `"TRUE"`, `"1"`, `"False"`, `"0"`, `"yes"` (active), `2` (active), `null`
@@ -333,19 +333,19 @@ Done when: `hostmcp.DiscoverAll` includes `omp:<server>` endpoints under OMP's e
   - URL with `${PORT}` → not forwarded, one warning naming the file and server, no error;
   - names `omp:<server>`; deduplication with a Codex endpoint at the same address;
   - unparsable `mcp.json` → error; missing files → empty.
-- [ ] **Step 2: Run** `go test ./internal/launcher/hostmcp/...` — FAIL.
-- [ ] **Step 3: Implement.** Decode `enabled`, `disabledServers`, `enabledServers` as `json.RawMessage` and
+- [x] **Step 2: Run** `go test ./internal/launcher/hostmcp/...` — FAIL.
+- [x] **Step 3: Implement.** Decode `enabled`, `disabledServers`, `enabledServers` as `json.RawMessage` and
   interpret them leniently; reuse `selectRemoteEndpoint`. `HostMCPSources` maps `omp_state` through
   `plan.HostPathForRole(RoleOMPState, containerOMPAgentDir(hostHome))`.
-- [ ] **Step 4: Run** tests, `make test` — PASS.
-- [ ] **Step 5: Commit** `Forward loopback MCP endpoints from OMP configuration`.
+- [x] **Step 4: Run** tests, `make test` — PASS.
+- [x] **Step 5: Commit** `Forward loopback MCP endpoints from OMP configuration`.
 
 ### Task 6: OMP port discovery in `agents-safe init`
 
 Purpose: init proposes `[host_ports]` entries from OMP configuration and never proposes one that fails the next
 launch.
 
-Status: to be done
+Status: done
 
 Done when: design §6 behaviour holds for both the missing and the present `config.toml`.
 
@@ -400,24 +400,24 @@ Output in `cmd/agents-safe` (stdout unless noted):
 - `Skipped`: `OMP host port discovery skipped: <reason>`.
 - warnings on stderr as `agents-safe init: warning: <text>`.
 
-- [ ] **Step 1: Write failing tests** — the design's "Init discovery tests" list, plus:
+- [x] **Step 1: Write failing tests** — the design's "Init discovery tests" list, plus:
   `TestProposeCandidateSpellingsAgainstLocalhostMCP` (`localhost`, `127.0.0.1`, `::1` candidates with an MCP
   endpoint at `localhost:P` → all proposed); `TestProposeCandidateSameLiteralAsMCP` (silent skip);
   `TestProposeCandidateDifferentLiteralFromMCP` (warning); `TestProposeNoOMPState` (no file read: point the agent
   dir at an unreadable path and expect no warning); `TestInitTwiceIsQuiet` (Review Focus 5); a launch-merge check
   that `hostmcp.PlanGrowth` admits each proposed `localhost:P` entry into a live session whose MCP set holds
   `localhost:P`; `TestEncodeLocalHostPorts`.
-- [ ] **Step 2: Run** `go test ./internal/launcher/ompconfig/... ./internal/launchcli/... ./cmd/agents-safe/...`
+- [x] **Step 2: Run** `go test ./internal/launcher/ompconfig/... ./internal/launchcli/... ./cmd/agents-safe/...`
   — FAIL.
-- [ ] **Step 3: Implement** per Interfaces and Algorithm.
-- [ ] **Step 4: Run** tests, `make test`, `make lint` — PASS.
-- [ ] **Step 5: Commit** `Propose host ports from OMP configuration in agents-safe init`.
+- [x] **Step 3: Implement** per Interfaces and Algorithm.
+- [x] **Step 4: Run** tests, `make test`, `make lint` — PASS.
+- [x] **Step 5: Commit** `Propose host ports from OMP configuration in agents-safe init`.
 
 ### Task 7: Smoke tests and documentation
 
 Purpose: Sysbox coverage exists for the owner to run, and docs match the code.
 
-Status: to be done
+Status: done
 
 Done when: smoke tests compile; `make check-docs` passes; every statement listed in design §6 "Statements of other
 documents" is updated.
@@ -430,12 +430,12 @@ documents" is updated.
   `internal/launcher/ompconfig`), `docs/dependencies.md` (`go.yaml.in/yaml/v3`, approved 2026-12-07),
   `docs/makefile-reference.md`, `README.md` (product list), `docs/exec-plans/index.md`
 
-- [ ] **Step 1: Smoke tests** (design Test Plan, Sysbox bullet): state round-trip through `~/.omp/agent`;
+- [x] **Step 1: Smoke tests** (design Test Plan, Sysbox bullet): state round-trip through `~/.omp/agent`;
   installation read-only; `omp update` in a session answers with the manager message; no host `~/.omp/run/daemon`
   path visible in the container; a host lease file locked by `flock` is seen as locked in the container.
-- [ ] **Step 2: Run** `cd tests/smoke && go vet ./...` — compiles.
-- [ ] **Step 3: Docs.** Update each file; run `make check-docs`.
-- [ ] **Step 4: Commit** `Document OMP integration and add Sysbox smoke tests`.
+- [x] **Step 2: Run** `cd tests/smoke && go vet ./...` — compiles.
+- [x] **Step 3: Docs.** Update each file; run `make check-docs`.
+- [x] **Step 4: Commit** `Document OMP integration and add Sysbox smoke tests`.
 
 ## Validation Gates
 
@@ -464,3 +464,11 @@ documents" is updated.
 ## Progress Notes
 
 - 2026-12-08: plan created after design approval.
+- 2026-12-08: Tasks 1–7 implemented and task-reviewed (commits 4c63f13..387dda3); fix rounds on Tasks 2, 3, 6, 7.
+- 2026-12-08: final whole-branch review by Claude Code Fable (APPROVE WITH CHANGES) and Codex Astra (REQUEST CHANGES);
+  one fix wave (5980506..89c1a09) addressed the cross-file MCP override lists, the lease root under a symlinked agent
+  directory, owner-doc drift, the `${` warning scope, empty `.env` values, bootstrap ownership on read-only binds,
+  XDG variables from OMP `.env` files, and a daemon-starting isolation smoke test. Findings and responses:
+  `docs/reviews/feature-review/2026-12-07-omp-safe-design-review.md`.
+- Sysbox smoke tests (`tests/smoke/sysbox_omp_test.go`) compile here; the owner runs them (no `sysbox-runc` on the
+  implementation host).
