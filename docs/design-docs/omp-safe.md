@@ -272,7 +272,9 @@ OMP's global MCP config becomes a fourth trusted source for [Host MCP Access](ho
   no `type` (absent or `null`), an entry with a non-empty `command` is stdio, even when it also has a `url`, and any
   other entry uses its `url`;
 - a `url` that contains `${` is OMP's environment expansion, which the launcher does not perform: the entry is not
-  forwarded, and one warning names it. It never fails preflight, so valid OMP input cannot block any product's launch;
+  forwarded. It never fails preflight, so valid OMP input cannot block any product's launch. One warning names the
+  entry when the URL could be a loopback one. A URL that parses and names a host that contains no `${` and is not a
+  loopback host is skipped silently, because it would never be forwarded anyway;
 - active entries, by OMP's own rule: a server is skipped when it is listed in `disabledServers`; otherwise it is
   active unless `enabled` is false and the server is not listed in `enabledServers`. Both lists are read from
   `mcp.json` only, never from `.mcp.json`, and apply to the servers of both files. `enabled` follows OMP's forms: a
@@ -485,8 +487,9 @@ path.
   OMP's transport inference, including `command` with `url` and no `type`; an empty or blank file and a non-object
   top level contributing nothing without failing preflight; `enabled` as a boolean, as each string form in any case,
   and as another value (server stays active, no preflight failure); with and without `enabledServers`;
-  `disabledServers` winning over `enabledServers`; a `${...}` URL warned about and skipped, never failing preflight;
-  deduplication across all four products; collision and parse failures.
+  `disabledServers` winning over `enabledServers`; a `${...}` URL skipped, never failing preflight, and warned
+  about only when its host is unknown or loopback; deduplication across all four products; collision and parse
+  failures.
 - Init discovery tests: `localhost`, `127.0.0.1`, `::1`, and a `127.0.0.2` warning; non-loopback values; bare
   `OLLAMA_HOST`; provider and model `baseUrl`; `.env` precedence over the two files, and `~/.omp/.env` and `~/.env`
   not read; `!command` and `${VAR}` values ignored; one port named by two sources; name sanitizing and suffixes;

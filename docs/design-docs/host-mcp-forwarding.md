@@ -187,7 +187,8 @@ Discovery rules:
   it. Both lists are read from `mcp.json` only and apply to both files. When both files define one name, the
   `mcp.json` entry owns it, as in OMP. An entry is remote only by OMP's transport inference: `type` `http` or `sse`,
   or no `type` and no `command`. A `url` that contains `${` is OMP's environment expansion, which
-  the launcher does not perform: the entry is not forwarded, one warning names it, and preflight never fails on it.
+  the launcher does not perform: the entry is not forwarded, and preflight never fails on it. One warning names it
+  unless the URL parses and names a host that contains no `${` and is not loopback.
   See [Safe OMP Integration](omp-safe.md#5-omp-mcp-endpoints).
 - Selection: an entry qualifies only when it has a `url` key whose host part is a loopback host and it is not
   explicitly disabled.

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -132,13 +133,26 @@ func claimOMPServers(
 		rawURL, _ := ompString(server.URL)
 		if strings.Contains(rawURL, "${") {
 			// OMP expands environment variables in a url; the launcher does not, so it cannot know the port.
-			warnings = append(warnings, fmt.Sprintf(
-				"OMP MCP server %q in %s uses ${...} in its url; not forwarded", name, path))
+			if ompMayBeLoopback(rawURL) {
+				warnings = append(warnings, fmt.Sprintf(
+					"OMP MCP server %q in %s uses ${...} in its url; not forwarded", name, path))
+			}
 			continue
 		}
 		servers[name] = ompURL{url: rawURL}
 	}
 	return warnings
+}
+
+// ompMayBeLoopback reports whether a url with an unexpanded ${...} could name a loopback host once OMP expands it.
+// A url whose known host is not loopback would never be forwarded, so it needs no warning.
+func ompMayBeLoopback(rawURL string) bool {
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		return true
+	}
+	host := parsed.Hostname()
+	return host == "" || strings.Contains(host, "${") || isLoopbackHost(strings.ToLower(host))
 }
 
 // ompRemoteTransport follows OMP's transport inference: a present type decides, and only "http" and "sse" are

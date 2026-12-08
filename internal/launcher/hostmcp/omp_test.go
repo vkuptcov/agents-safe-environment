@@ -244,3 +244,25 @@ func TestDiscoverOMPEmptyAndNonObjectFiles(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{"127.0.0.1:7001"}, addresses(set))
 }
+
+func TestDiscoverOMPEnvironmentExpansionWarnsOnlyWhenLoopbackIsPossible(t *testing.T) {
+	t.Parallel()
+	tests := map[string]bool{
+		"https://mcp.example.com/${TENANT}/mcp": false,
+		"http://10.0.0.5:8080/${PATH_PART}":     false,
+		"http://127.0.0.1:${PORT}/mcp":          true,
+		"http://localhost:7001/${PATH_PART}":    true,
+		"http://${HOST}:7001/mcp":               true,
+		"${OMP_MCP_URL}":                        true,
+	}
+	for rawURL, warned := range tests {
+		t.Run(rawURL, func(t *testing.T) {
+			t.Parallel()
+			set, warnings := discoverOMP(t, map[string]string{
+				"mcp.json": `{"mcpServers":{"p":{"url":"` + rawURL + `"}}}`,
+			})
+			require.True(t, set.Empty())
+			require.Equal(t, warned, len(warnings) == 1, "warnings = %q", warnings)
+		})
+	}
+}
