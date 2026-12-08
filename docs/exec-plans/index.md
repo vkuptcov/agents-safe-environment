@@ -4,7 +4,7 @@ Use [README.md](README.md) for lifecycle rules, required sections, and the reusa
 
 ## Active
 
-- No plans are currently active.
+- [Safe OMP Integration](active/2026-12-08-omp-safe-exec-plan.md)
 
 ## Review
 
