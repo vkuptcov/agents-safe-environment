@@ -150,6 +150,16 @@ type Degradation struct {
 	Role projectenv.MountRole
 }
 
+// UnavailableRoleError reports a configured role that the host default does not provide. It is a type so a
+// caller can append the host-specific cause without parsing the message.
+type UnavailableRoleError struct {
+	Role projectenv.MountRole
+}
+
+func (err *UnavailableRoleError) Error() string {
+	return fmt.Sprintf("mount role %q is unavailable in this host default", err.Role)
+}
+
 // Resolution is the role-validated physical launch plan and its optional-role degradations.
 type Resolution struct {
 	Plan         Plan
@@ -165,6 +175,7 @@ var degradableRoleOrder = []projectenv.MountRole{
 	projectenv.RoleClaudeHome,
 	projectenv.RoleClaudeConfig,
 	projectenv.RoleClineState,
+	projectenv.RoleOMPState,
 	projectenv.RolePersonalSkills,
 	projectenv.RoleHostMCPChannel,
 }
@@ -183,6 +194,8 @@ func DegradationMessage(role projectenv.MountRole) string {
 		return "mount role \"claude_config\" is omitted; host Claude Code global configuration is unavailable"
 	case projectenv.RoleClineState:
 		return "mount role \"cline_state\" is omitted; host Cline state is unavailable; using ephemeral state"
+	case projectenv.RoleOMPState:
+		return "mount role \"omp_state\" is omitted; host OMP state is unavailable; using ephemeral state"
 	case projectenv.RolePersonalSkills:
 		return "mount role \"personal_skills\" is omitted; personal skills are unavailable"
 	case projectenv.RoleHostMCPChannel:
@@ -246,6 +259,7 @@ var managedRolePolicies = map[projectenv.MountRole]rolePolicy{
 	projectenv.RoleClaudeHome:      {},
 	projectenv.RoleClaudeConfig:    {},
 	projectenv.RoleClineState:      {},
+	projectenv.RoleOMPState:        {},
 	projectenv.RolePersonalSkills:  {},
 	projectenv.RoleHostMCPChannel:  {},
 }
@@ -298,7 +312,7 @@ func ResolveWithHostHome(
 			continue
 		}
 		if !defaultPresent {
-			return Resolution{}, fmt.Errorf("mount role %q is unavailable in this host default", role)
+			return Resolution{}, &UnavailableRoleError{Role: role}
 		}
 		if !sameManagedMount(defaultMount, mount) {
 			return Resolution{}, fmt.Errorf("mount role %q differs from the host-specific default", role)

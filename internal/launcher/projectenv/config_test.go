@@ -566,3 +566,35 @@ func TestEncodeRoundTripsAnExplicitlyEmptyHostPortsSection(t *testing.T) {
 		t.Fatalf("HostPorts = %#v, want a config without the section to keep the inherited ports", kept.HostPorts)
 	}
 }
+
+func TestProjectConfigOMPArguments(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	writeConfig(t, root, "[omp]\narguments = [\"--model\", \"x\"]\n")
+	config, err := loadConfig(root, typedDefaults(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"--model", "x"}
+	if !reflect.DeepEqual(config.Product(ProductOMP).Arguments, want) {
+		t.Fatalf("omp.arguments = %#v, want %#v", config.Product(ProductOMP).Arguments, want)
+	}
+	var encoded bytes.Buffer
+	if err := EncodeCommon(config, &encoded); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(encoded.String(), "[omp]") {
+		t.Fatalf("EncodeCommon() = %q, want [omp]", encoded.String())
+	}
+	other := t.TempDir()
+	writeLayer(t, other, CommonConfigName, encoded.String())
+	reloaded, err := loadConfig(other, typedDefaults(t))
+	if err != nil || !reflect.DeepEqual(reloaded.OMP.Arguments, want) {
+		t.Fatalf("round trip = %#v, %v", reloaded.OMP.Arguments, err)
+	}
+	unsafe := t.TempDir()
+	writeConfig(t, unsafe, "[omp]\narguments = [\"a\\nb\"]\n")
+	if _, err := loadConfig(unsafe, typedDefaults(t)); err == nil || !strings.Contains(err.Error(), "omp.arguments") {
+		t.Fatalf("Load() error = %v, want omp.arguments", err)
+	}
+}

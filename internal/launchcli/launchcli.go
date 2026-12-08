@@ -53,7 +53,7 @@ func ResolveConfig(
 	if err != nil {
 		return cli.ResolvedConfig{}, err
 	}
-	return cli.ResolvedConfig{
+	view := cli.ResolvedConfig{
 		Plan:          resolved.Resolution.Plan,
 		Image:         resolved.Config.Common.Image,
 		Options:       resolved.Options,
@@ -62,7 +62,11 @@ func ResolveConfig(
 		Warnings:      append(warnings, resolved.Warnings...),
 		DefaultRoles:  defaultRoles(resolved.Defaults),
 		HostHome:      host.HomeDir,
-	}, nil
+	}
+	if host.OMPStateUnavailable != "" {
+		view.AbsentRoleCauses = map[projectenv.MountRole]string{projectenv.RoleOMPState: host.OMPStateUnavailable}
+	}
+	return view, nil
 }
 
 // defaultRoles lists the mount roles this host's default configuration provides.

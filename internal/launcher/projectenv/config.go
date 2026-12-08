@@ -28,6 +28,7 @@ const (
 	RoleClaudeHome      MountRole = "claude_home"
 	RoleClaudeConfig    MountRole = "claude_config"
 	RoleClineState      MountRole = "cline_state"
+	RoleOMPState        MountRole = "omp_state"
 	RolePersonalSkills  MountRole = "personal_skills"
 	RoleHostMCPChannel  MountRole = "host_mcp_channel"
 	RoleAdditional      MountRole = "additional"
@@ -43,6 +44,7 @@ type ProjectConfig struct {
 	Codex  ProductConfig `toml:"codex"`
 	Claude ProductConfig `toml:"claude"`
 	Cline  ProductConfig `toml:"cline"`
+	OMP    ProductConfig `toml:"omp"`
 	Agents AgentsConfig  `toml:"agents"`
 	// HostPorts maps a name to a host loopback port. A nil map means no layer had the section, so the built-in
 	// default applies; a non-nil map, empty or not, means a section was present.
@@ -139,6 +141,7 @@ const (
 	ProductCodex  Product = "codex"
 	ProductClaude Product = "claude"
 	ProductCline  Product = "cline"
+	ProductOMP    Product = "omp"
 )
 
 // HostPort is one resolved host loopback port and the name that says what it is for.
@@ -194,6 +197,8 @@ func (config ProjectConfig) Product(product Product) ProductConfig {
 		return config.Claude
 	case ProductCline:
 		return config.Cline
+	case ProductOMP:
+		return config.OMP
 	default:
 		return ProductConfig{}
 	}
@@ -213,6 +218,7 @@ type configOverlay struct {
 	Codex  *productOverlay `toml:"codex"`
 	Claude *productOverlay `toml:"claude"`
 	Cline  *productOverlay `toml:"cline"`
+	OMP    *productOverlay `toml:"omp"`
 	Agents *agentsOverlay  `toml:"agents"`
 	// HostPorts is non-nil when the layer has the section, even an empty one.
 	HostPorts *map[string]int `toml:"host_ports"`
@@ -433,9 +439,10 @@ func EncodeCommon(config ProjectConfig, writer io.Writer) error {
 		Codex  ProductConfig        `toml:"codex"`
 		Claude ProductConfig        `toml:"claude"`
 		Cline  ProductConfig        `toml:"cline"`
+		OMP    ProductConfig        `toml:"omp"`
 		Agents AgentsConfig         `toml:"agents"`
 	}{
-		config.Common.PortableCommonConfig, config.Codex, config.Claude, config.Cline, config.Agents,
+		config.Common.PortableCommonConfig, config.Codex, config.Claude, config.Cline, config.OMP, config.Agents,
 	}, writer)
 }
 
@@ -466,7 +473,7 @@ func Validate(config ProjectConfig) error {
 	if config.Common.Image == "" || strings.TrimSpace(config.Common.Image) != config.Common.Image {
 		return errors.New("common.image must be a non-empty trimmed image reference")
 	}
-	for _, product := range []Product{ProductCodex, ProductClaude, ProductCline} {
+	for _, product := range []Product{ProductCodex, ProductClaude, ProductCline, ProductOMP} {
 		for index, arg := range config.Product(product).Arguments {
 			if arg == "" || strings.TrimSpace(arg) != arg || strings.ContainsAny(arg, "\x00\n\r") {
 				return fmt.Errorf("%s.arguments[%d] is not a safe argv element", product, index)
@@ -542,6 +549,7 @@ func applyOverlay(config *ProjectConfig, overlay configOverlay) {
 	applyProductOverlay(&config.Codex, overlay.Codex)
 	applyProductOverlay(&config.Claude, overlay.Claude)
 	applyProductOverlay(&config.Cline, overlay.Cline)
+	applyProductOverlay(&config.OMP, overlay.OMP)
 }
 
 func applyProductOverlay(config *ProductConfig, overlay *productOverlay) {
@@ -560,6 +568,7 @@ func cloneConfig(config ProjectConfig) ProjectConfig {
 	config.Codex.Arguments = append([]string(nil), config.Codex.Arguments...)
 	config.Claude.Arguments = append([]string(nil), config.Claude.Arguments...)
 	config.Cline.Arguments = append([]string(nil), config.Cline.Arguments...)
+	config.OMP.Arguments = append([]string(nil), config.OMP.Arguments...)
 	if config.HostPorts != nil {
 		config.HostPorts = maps.Clone(config.HostPorts)
 	}
@@ -611,7 +620,7 @@ func validateMount(index int, mount MountConfig) error {
 func supportedRole(role MountRole) bool {
 	switch role {
 	case RoleHostGitConfig, RolePrimaryCheckout, RoleCommonGitDir, RoleWorktree, RoleCodexHome, RoleClaudeHome,
-		RoleClaudeConfig, RoleClineState,
+		RoleClaudeConfig, RoleClineState, RoleOMPState,
 		RolePersonalSkills, RoleHostMCPChannel, RoleAdditional:
 		return true
 	default:

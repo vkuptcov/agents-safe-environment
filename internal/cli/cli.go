@@ -46,7 +46,10 @@ type ResolvedConfig struct {
 	Warnings []string
 	// DefaultRoles are the mount roles present in this host's default configuration.
 	DefaultRoles []projectenv.MountRole
-	HostHome     string
+	// AbsentRoleCauses explains why a default role is absent on this host, when the cause is more specific than
+	// "the host never had that state". The state-role warning appends it.
+	AbsentRoleCauses map[projectenv.MountRole]string
+	HostHome         string
 }
 
 // Config describes one launcher binary's identity and command policy.
@@ -69,6 +72,8 @@ type Config struct {
 	BuildCommand func(configuredArgs, invocationArgs []string) []string
 	// StateRole is the product's host state role; the launcher warns when the host has no default for it.
 	StateRole projectenv.MountRole
+	// Warnings returns product-specific notices printed after the role degradation warnings. Nil means none.
+	Warnings func(ResolvedConfig) []string
 }
 
 // Run parses args, validates config-independent usage, resolves project config, builds the command, and launches it.
@@ -164,10 +169,19 @@ func printDegradationWarnings(cfg Config, resolved ResolvedConfig, stderr io.Wri
 		degradations = launchplan.AppendAbsentDegradation(degradations, cfg.StateRole)
 	}
 	for _, degradation := range degradations {
-		fmt.Fprintf(stderr, "%s: warning: %s\n", cfg.Name, launchplan.DegradationMessage(degradation.Role))
+		message := launchplan.DegradationMessage(degradation.Role)
+		if cause := resolved.AbsentRoleCauses[degradation.Role]; cause != "" {
+			message += "; " + cause
+		}
+		fmt.Fprintf(stderr, "%s: warning: %s\n", cfg.Name, message)
 	}
 	for _, warning := range resolved.Warnings {
 		fmt.Fprintf(stderr, "%s: warning: %s\n", cfg.Name, warning)
+	}
+	if cfg.Warnings != nil {
+		for _, warning := range cfg.Warnings(resolved) {
+			fmt.Fprintf(stderr, "%s: warning: %s\n", cfg.Name, warning)
+		}
 	}
 }
 

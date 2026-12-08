@@ -57,6 +57,12 @@ func resolveHostEnvironment(inputs HostEnvironmentInputs) (HostEnvironment, erro
 		return HostEnvironment{}, err
 	}
 	environment.ClineHome = clineHome
+	ompAgentDir, ompUnavailable, err := resolveOptionalOMPState(environment.HomeDir, inputs.LookupEnv)
+	if err != nil {
+		return HostEnvironment{}, err
+	}
+	environment.OMPAgentDir = ompAgentDir
+	environment.OMPStateUnavailable = ompUnavailable
 	personalSkills, err := resolveOptionalPersonalSkills(environment.HomeDir)
 	if err != nil {
 		return HostEnvironment{}, err
@@ -65,6 +71,25 @@ func resolveHostEnvironment(inputs HostEnvironmentInputs) (HostEnvironment, erro
 		environment.PersonalSkills = personalSkills
 	}
 	return environment, nil
+}
+
+// resolveOptionalOMPState returns the canonical ~/.omp/agent directory, or a cause when the host keeps OMP data in
+// the XDG layout. OMP applies the same test: XDG_DATA_HOME or XDG_STATE_HOME is set and <value>/omp exists. Then its
+// credentials and sessions live outside ~/.omp/agent, so sharing that directory alone would half-share the state.
+// Host PI_* variables and OMP_PROFILE are deliberately not honored; only the default directory is shared.
+func resolveOptionalOMPState(home string, lookupEnv func(string) (string, bool)) (string, string, error) {
+	for _, name := range []string{"XDG_DATA_HOME", "XDG_STATE_HOME"} {
+		value, found := lookupEnv(name)
+		value = strings.TrimSpace(value)
+		if !found || value == "" {
+			continue
+		}
+		if info, err := os.Stat(filepath.Join(value, "omp")); err == nil && info.IsDir() {
+			return "", fmt.Sprintf("host OMP keeps its data in the XDG layout (%s/omp exists)", value), nil
+		}
+	}
+	path, _, err := canonicalOptionalDirectory("OMP agent state", filepath.Join(home, ".omp", "agent"))
+	return path, "", err
 }
 
 // resolveOptionalClaudeState returns either one explicit CLAUDE_CONFIG_DIR or the complete pair of

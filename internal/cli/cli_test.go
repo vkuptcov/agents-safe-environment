@@ -370,3 +370,46 @@ func TestRunProductUpdateHelpPrintsUpdateUsage(t *testing.T) {
 		t.Fatalf("RunProduct(update --help) = %d, stdout = %q; want 0 and the update usage", exit, stdout.String())
 	}
 }
+
+func TestRunPrintsAbsentRoleCause(t *testing.T) {
+	t.Parallel()
+	stderr := new(bytes.Buffer)
+	config := testConfig()
+	config.StateRole = projectenv.RoleOMPState
+	deps := dependenciesFor(&clitest.RecordingLauncher{})
+	deps.ResolveConfig = func(gitproject.Project, string, launchplan.Overrides) (cli.ResolvedConfig, error) {
+		resolved := testResolvedConfig()
+		resolved.DefaultRoles = nil
+		resolved.AbsentRoleCauses = map[projectenv.MountRole]string{projectenv.RoleOMPState: "because of XDG"}
+		return resolved, nil
+	}
+	if exit := cli.Run(context.Background(), config, []string{"cmd"}, new(bytes.Buffer), stderr, deps); exit != 0 {
+		t.Fatalf("Run() = %d", exit)
+	}
+	want := "test-safe: warning: " + launchplan.DegradationMessage(projectenv.RoleOMPState) + "; because of XDG\n"
+	if stderr.String() != want {
+		t.Fatalf("stderr = %q, want %q", stderr.String(), want)
+	}
+}
+
+func TestRunPrintsProductWarnings(t *testing.T) {
+	t.Parallel()
+	stderr := new(bytes.Buffer)
+	config := testConfig()
+	config.Warnings = func(resolved cli.ResolvedConfig) []string {
+		return []string{"first for " + resolved.HostHome, "second"}
+	}
+	deps := dependenciesFor(&clitest.RecordingLauncher{})
+	deps.ResolveConfig = func(gitproject.Project, string, launchplan.Overrides) (cli.ResolvedConfig, error) {
+		resolved := testResolvedConfig()
+		resolved.Warnings = []string{"generic"}
+		return resolved, nil
+	}
+	if exit := cli.Run(context.Background(), config, []string{"cmd"}, new(bytes.Buffer), stderr, deps); exit != 0 {
+		t.Fatalf("Run() = %d", exit)
+	}
+	want := "test-safe: warning: generic\ntest-safe: warning: first for /home/test\ntest-safe: warning: second\n"
+	if stderr.String() != want {
+		t.Fatalf("stderr = %q, want %q", stderr.String(), want)
+	}
+}

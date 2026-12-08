@@ -1,6 +1,7 @@
 package launcher
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
 
@@ -17,7 +18,11 @@ type HostEnvironment struct {
 	ClaudeConfigDir  string
 	ClaudeConfigFile string
 	ClineHome        string
-	PersonalSkills   string
+	// OMPAgentDir is the canonical host ~/.omp/agent; empty when absent or when the host uses the XDG layout.
+	OMPAgentDir string
+	// OMPStateUnavailable names why OMPAgentDir is empty on an XDG host; it is empty otherwise.
+	OMPStateUnavailable string
+	PersonalSkills      string
 }
 
 // ResolvedProjectConfig is the complete configuration and physical mount contract for one invocation.
@@ -89,6 +94,11 @@ func ResolveProjectConfig(
 	hostPorts, hostPortsBuiltin := projectenv.ResolveHostPorts(config)
 	resolution, err := launchplan.ResolveWithHostHome(project, defaults, config, host.HomeDir)
 	if err != nil {
+		var unavailable *launchplan.UnavailableRoleError
+		if errors.As(err, &unavailable) && unavailable.Role == projectenv.RoleOMPState &&
+			host.OMPStateUnavailable != "" {
+			return ResolvedProjectConfig{}, fmt.Errorf("%w: %s", err, host.OMPStateUnavailable)
+		}
 		return ResolvedProjectConfig{}, err
 	}
 	return ResolvedProjectConfig{
@@ -183,6 +193,14 @@ func DefaultProjectConfig(
 			Comment: "Optional: persist host Cline state.",
 		})
 	}
+	if host.OMPAgentDir != "" {
+		mounts = append(mounts, projectenv.MountConfig{
+			Role:    projectenv.RoleOMPState,
+			Source:  host.OMPAgentDir,
+			Target:  containerOMPAgentDir(host.HomeDir),
+			Comment: "Optional: persist host OMP agent state.",
+		})
+	}
 	if host.PersonalSkills != "" {
 		mounts = append(mounts, projectenv.MountConfig{
 			Role:     projectenv.RolePersonalSkills,
@@ -231,6 +249,7 @@ func validateHostEnvironment(host HostEnvironment) error {
 		{"host Claude config directory", host.ClaudeConfigDir},
 		{"host Claude global config", host.ClaudeConfigFile},
 		{"host Cline state", host.ClineHome},
+		{"host OMP agent state", host.OMPAgentDir},
 		{"personal skills", host.PersonalSkills},
 	} {
 		if value.path == "" {
