@@ -174,9 +174,12 @@ Container-local, created empty in every container:
   cache. OMP's `natives` directory, a cache too, moves there as well. `XDG_CACHE_HOME=<home>/.cache` is also the
   default location, so other tools in the session see no change.
 
-Bootstrap gives the host user, without recursion, `<home>/.omp`, `<home>/.omp/run`, `<home>/.cache`, and
-`<home>/.cache/omp`. Docker creates `<home>/.omp` and `<home>/.omp/run` as root-owned parents of the bind targets;
-left as they are, OMP could not create its runtime directories and other tools could not write `~/.cache`.
+Bootstrap creates `<home>/.omp`, `<home>/.omp/run`, `<home>/.cache`, and `<home>/.cache/omp` when missing, and gives
+each one that root owns to the host user, without recursion. Docker creates `<home>/.omp` and `<home>/.omp/run` as
+root-owned parents of the bind targets; left as they are, OMP could not create its runtime directories and other tools
+could not write `~/.cache`. A directory that another user already owns is left as it is: it was set up deliberately,
+for example as an `additional` bind. A read-only file system at one of these paths is skipped on create and on
+ownership change, so a read-only `additional` bind there never stops the cold start of any product.
 
 Credentials need one host setting. OMP keeps the logins made with `/login` (provider API keys, subscription OAuth
 tokens, MCP OAuth tokens, web-search keys) in `agent.db`. On a desktop host with a Secret Service keyring, OMP 19.4
@@ -515,7 +518,9 @@ path.
 - Docker request tests: read-only `agents-safe-omp` volume, `XDG_CACHE_HOME`, the lease bind, and the fingerprint
   schema bump.
 - Bootstrap tests: `<home>/.omp`, `<home>/.omp/run`, `<home>/.cache`, and `<home>/.cache/omp` owned by the host user;
-  the managed user creates a directory under `<home>/.omp/run` and a sibling under `<home>/.cache`.
+  a root-owned directory given to the host user, one owned by another user or by the host user left untouched, and a
+  read-only file system skipped on create and on ownership change; the managed user creates a directory under
+  `<home>/.omp/run` and a sibling under `<home>/.cache`.
 - Updater probe in ordinary Docker: a digest mismatch aborts without replacing the binary; a staged binary that fails
   `--version` is not installed; a current binary with a missing or wrong `manager.json` is repaired without a
   download; the installed binary runs `--version`.

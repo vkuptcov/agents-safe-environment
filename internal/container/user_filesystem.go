@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"syscall"
 )
 
 const (
@@ -33,7 +34,7 @@ func prepareContainerUserFilesystem(
 		return fmt.Errorf("set container-local home mode: %w", err)
 	}
 
-	if err := ensureOwnedDirectories(config,
+	if err := ensureOwnedDirectories(config, osOwnedDirectoryFS{},
 		filepath.Join(config.HostHome, ".omp"), filepath.Join(config.HostHome, ".omp", "run"),
 		filepath.Join(config.HostHome, ".cache"), filepath.Join(config.HostHome, ".cache", "omp"),
 	); err != nil {
@@ -138,21 +139,47 @@ func seedBashRC(config Config, paths containerPaths) error {
 // the parents of bind targets as root, so left alone OMP could not create its runtime directories under
 // ~/.omp and other tools could not write ~/.cache. Paths are listed parent first. A symlink is refused:
 // chown would follow it out of the home.
-func ensureOwnedDirectories(config Config, paths ...string) error {
+//
+// Only a root-owned directory changes owner: a directory another user already owns was set up deliberately, for
+// example an additional bind of a host directory. A read-only file system is skipped, because a read-only additional
+// bind at one of these paths must not stop the cold start of every product.
+func ensureOwnedDirectories(config Config, filesystem ownedDirectoryFS, paths ...string) error {
 	for _, path := range paths {
-		if err := os.Mkdir(path, dirMode); err != nil && !errors.Is(err, fs.ErrExist) {
+		if err := filesystem.Mkdir(path, dirMode); err != nil && !errors.Is(err, fs.ErrExist) {
+			if errors.Is(err, syscall.EROFS) {
+				continue
+			}
 			return fmt.Errorf("create %s: %w", path, err)
 		}
-		info, err := os.Lstat(path)
+		info, err := filesystem.Lstat(path)
 		if err != nil {
 			return fmt.Errorf("inspect %s: %w", path, err)
 		}
 		if !info.IsDir() {
 			return fmt.Errorf("%s must be a directory, not %s", path, info.Mode().Type())
 		}
-		if err := os.Chown(path, config.HostUID, config.HostGID); err != nil {
+		if stat, isStat := info.Sys().(*syscall.Stat_t); !isStat || stat.Uid != 0 {
+			continue
+		}
+		if err := filesystem.Chown(path, config.HostUID, config.HostGID); err != nil && !errors.Is(err, syscall.EROFS) {
 			return fmt.Errorf("set %s owner: %w", path, err)
 		}
 	}
 	return nil
 }
+
+// ownedDirectoryFS is the file-system seam of ensureOwnedDirectories: tests fake root ownership and read-only mounts,
+// which an unprivileged test process cannot create.
+type ownedDirectoryFS interface {
+	Mkdir(path string, mode fs.FileMode) error
+	Lstat(path string) (fs.FileInfo, error)
+	Chown(path string, uid, gid int) error
+}
+
+type osOwnedDirectoryFS struct{}
+
+func (osOwnedDirectoryFS) Mkdir(path string, mode fs.FileMode) error { return os.Mkdir(path, mode) }
+
+func (osOwnedDirectoryFS) Lstat(path string) (fs.FileInfo, error) { return os.Lstat(path) }
+
+func (osOwnedDirectoryFS) Chown(path string, uid, gid int) error { return os.Chown(path, uid, gid) }
