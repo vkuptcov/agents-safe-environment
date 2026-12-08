@@ -262,7 +262,8 @@ func selectRemoteEndpoint(location, displayName, rawURL string, enabled *bool) (
 	}
 	parsed, err := url.Parse(rawURL)
 	if err != nil {
-		return Endpoint{}, false, fmt.Errorf("%s has an unparsable url: %w", location, err)
+		// The parse error quotes the whole URL, credentials included, so only the location is named.
+		return Endpoint{}, false, fmt.Errorf("%s has an unparsable url", location)
 	}
 	host := strings.ToLower(parsed.Hostname())
 	if !isLoopbackHost(host) {
@@ -289,16 +290,22 @@ func endpointPort(parsed *url.URL) (int, error) {
 		default:
 			return 0, fmt.Errorf(
 				"url %q names a loopback host but has no port and scheme %q has no default port",
-				parsed.Redacted(), parsed.Scheme,
+				credentialFreeURL(parsed), parsed.Scheme,
 			)
 		}
 	}
 	// url.Parse already rejects a non-numeric port, so only the range is left to check.
 	port, ok := parsePort(raw)
 	if !ok {
-		return 0, fmt.Errorf("url %q names a loopback host with an invalid port %q", parsed.Redacted(), raw)
+		return 0, fmt.Errorf("url %q names a loopback host with an invalid port %q", credentialFreeURL(parsed), raw)
 	}
 	return port, nil
+}
+
+// credentialFreeURL is the scheme and host:port of a URL. Userinfo, path, query, and fragment can carry credentials
+// and never enter a diagnostic.
+func credentialFreeURL(parsed *url.URL) string {
+	return parsed.Scheme + "://" + parsed.Host
 }
 
 // parsePort accepts a decimal TCP port in the valid range.
