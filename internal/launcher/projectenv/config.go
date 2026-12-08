@@ -295,6 +295,20 @@ var configLayers = []configLayer{
 // layer's value while a present list replaces the full list. It also returns one sorted warning per key whose
 // value in a higher layer differs from the value a lower layer set.
 func LoadLayers(projectRoot string, base ProjectConfig) (ProjectConfig, []string, error) {
+	return loadLayers(projectRoot, base, nil)
+}
+
+// LoadLayersWithLocal is LoadLayers with the config.toml content supplied in memory instead of read from disk, so
+// a proposed edit can be checked before it is written. The other layer is still read from projectRoot.
+func LoadLayersWithLocal(projectRoot string, base ProjectConfig, local []byte) (ProjectConfig, []string, error) {
+	if local == nil {
+		local = []byte{}
+	}
+	return loadLayers(projectRoot, base, local)
+}
+
+// loadLayers implements LoadLayers; a non-nil local replaces the on-disk config.toml content.
+func loadLayers(projectRoot string, base ProjectConfig, local []byte) (ProjectConfig, []string, error) {
 	config := cloneConfig(base)
 	if err := Validate(config); err != nil {
 		return ProjectConfig{}, nil, fmt.Errorf("validate project configuration defaults: %w", err)
@@ -302,7 +316,7 @@ func LoadLayers(projectRoot string, base ProjectConfig) (ProjectConfig, []string
 
 	values := make([]map[string]any, len(configLayers))
 	for index, layer := range configLayers {
-		layerValues, err := decodeLayer(projectRoot, layer, &config)
+		layerValues, err := decodeLayer(projectRoot, layer, &config, local)
 		if err != nil {
 			return ProjectConfig{}, nil, err
 		}
@@ -321,8 +335,12 @@ func LoadLayers(projectRoot string, base ProjectConfig) (ProjectConfig, []string
 }
 
 // decodeLayer overlays one optional config file on config, validates the result, and returns the file's
-// values keyed by dotted TOML key. An absent file returns no values and leaves config unchanged.
-func decodeLayer(projectRoot string, layer configLayer, config *ProjectConfig) (map[string]any, error) {
+// values keyed by dotted TOML key. An absent file returns no values and leaves config unchanged. A non-nil local
+// stands in for the config.toml layer.
+func decodeLayer(projectRoot string, layer configLayer, config *ProjectConfig, local []byte) (map[string]any, error) {
+	if local != nil && layer.name == ConfigName {
+		return decodeLayerData(filepath.Join(projectRoot, Directory, layer.name), local, layer, config)
+	}
 	path, exists, err := locateConfigFile(projectRoot, layer.name)
 	if err != nil || !exists {
 		return nil, err
@@ -331,7 +349,11 @@ func decodeLayer(projectRoot string, layer configLayer, config *ProjectConfig) (
 	if err != nil {
 		return nil, fmt.Errorf("read project launcher config %q: %w", path, err)
 	}
+	return decodeLayerData(path, data, layer, config)
+}
 
+// decodeLayerData overlays the content of one config file, named by path in errors, on config.
+func decodeLayerData(path string, data []byte, layer configLayer, config *ProjectConfig) (map[string]any, error) {
 	var overlay configOverlay
 	metadata, err := toml.Decode(string(data), &overlay)
 	if err != nil {
