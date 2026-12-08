@@ -51,23 +51,25 @@ func TestOMPWarnings(t *testing.T) {
 	}
 }
 
-// TestOMPWarningsNameUnforwardedPorts: with shared OMP state, a loopback port OMP configuration names and the
-// worktree does not forward is reported with the command that adds it; forwarded ports and disabled forwarding are
-// silent.
-func TestOMPWarningsNameUnforwardedPorts(t *testing.T) {
+// TestOMPGapsNameUnforwardedPorts: with shared OMP state, a loopback port OMP configuration names and the worktree
+// does not forward is a gap item, without a command of its own (the gap block carries it) and not a warning;
+// forwarded ports, disabled forwarding, and a host without shared OMP state are no gap.
+func TestOMPGapsNameUnforwardedPorts(t *testing.T) {
 	t.Setenv("OMP_AUTH_ENCRYPT", "false")
 	const models = "providers:\n  strata:\n    baseUrl: http://127.0.0.1:47831/v1\n"
 	const want = `OMP configuration names host ports this worktree does not forward: strata = 47831 ` +
-		`(~/.omp/agent/models.yml); run "agents-safe init --update" to add them`
+		`(~/.omp/agent/models.yml)`
 	tests := []struct {
 		name       string
+		role       bool
 		hostPorts  map[string]int
 		noForwards bool
 		want       []string
 	}{
-		{"built-in set only", nil, false, []string{want}},
-		{"port forwarded under another name", map[string]int{"llm": 47831}, false, nil},
-		{"forwarding disabled", nil, true, nil},
+		{"built-in set only", true, nil, false, []string{want}},
+		{"port forwarded under another name", true, map[string]int{"llm": 47831}, false, nil},
+		{"forwarding disabled", true, nil, true, nil},
+		{"no role", false, nil, false, nil},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -79,16 +81,20 @@ func TestOMPWarningsNameUnforwardedPorts(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(agentDir, "models.yml"), []byte(models), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			resolved := ompResolved(agentDir, true)
+			resolved := ompResolved(agentDir, test.role)
 			resolved.HostHome = home
-			resolved.Plan.Provenance[0].Mount.Target = agentDir
+			if test.role {
+				resolved.Plan.Provenance[0].Mount.Target = agentDir
+			}
 			resolved.Plan.ProjectRoot = t.TempDir()
 			resolved.ProjectConfig.HostPorts = test.hostPorts
 			resolved.Options.NoHostPorts = test.noForwards
 			resolved.Plan.HostMCPChannel = true
-			resolved.UpdateCommand = `"agents-safe init --update"`
-			if got := OMPWarnings(resolved); !reflect.DeepEqual(got, test.want) {
-				t.Fatalf("OMPWarnings = %#v, want %#v", got, test.want)
+			if got := OMPGaps(resolved); !reflect.DeepEqual(got, test.want) {
+				t.Fatalf("OMPGaps = %#v, want %#v", got, test.want)
+			}
+			if got := OMPWarnings(resolved); got != nil {
+				t.Fatalf("OMPWarnings = %#v, want no warning for a port", got)
 			}
 		})
 	}

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"slices"
 	"strings"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/vkuptcov/agents-safe-environment/internal/gitproject"
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher/launchplan"
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher/projectenv"
+	"github.com/vkuptcov/agents-safe-environment/internal/terminal"
 )
 
 // Launcher runs a command in the managed container described by a launch plan.
@@ -32,6 +34,11 @@ type Dependencies struct {
 	// NewLauncher is deliberately lazy: usage validation and project configuration must complete
 	// before host identity or Docker-facing construction can fail.
 	NewLauncher func(hostHome string) (Launcher, error)
+	// Stdin is read for the Enter that confirms a launch with configuration gaps. Nil means os.Stdin.
+	Stdin io.Reader
+	// Interactive reports whether the gap block is coloured and the launch waits for Enter. Nil means standard
+	// input and Run's stderr are both terminals.
+	Interactive func() bool
 }
 
 // ResolvedConfig is the resolver output shared by command assembly and container launch.
@@ -51,9 +58,6 @@ type ResolvedConfig struct {
 	// "the host never had that state". The state-role warning appends it.
 	AbsentRoleCauses map[projectenv.MountRole]string
 	HostHome         string
-	// UpdateCommand is the displayed `agents-safe init --update` command for this worktree, quoted for the
-	// message, so a product warning can name it.
-	UpdateCommand string
 }
 
 // Config describes one launcher binary's identity and command policy.
@@ -76,8 +80,11 @@ type Config struct {
 	BuildCommand func(configuredArgs, invocationArgs []string) []string
 	// StateRole is the product's host state role; the launcher warns when the host has no default for it.
 	StateRole projectenv.MountRole
-	// Warnings returns product-specific notices printed after the role degradation warnings. Nil means none.
+	// Warnings returns product-specific notices printed as warning lines before the gap block. Nil means none.
 	Warnings func(ResolvedConfig) []string
+	// Gaps returns product-specific configuration gaps, things `agents-safe init --update` can add; they follow the
+	// omitted roles in the gap block. Nil means none.
+	Gaps func(ResolvedConfig) []string
 }
 
 // Run parses args, validates config-independent usage, resolves project config, builds the command, and launches it.
@@ -147,11 +154,23 @@ func Run(ctx context.Context, cfg Config, args []string, stdout, stderr io.Write
 		// Run from another directory, the bare command would update that directory's worktree instead.
 		updateCommand += " --project " + shellWord(project.WorktreeRoot)
 	}
-	resolved.UpdateCommand = displayedCommand(updateCommand)
-	printDegradationWarnings(cfg, resolved, updateCommand, stderr)
+	printWarnings(cfg, resolved, stderr)
 	command := invocation
 	if cfg.BuildCommand != nil {
 		command = cfg.BuildCommand(resolved.ProjectConfig.Product(cfg.Product).Arguments, invocation)
+	}
+	gaps := gapBlock{name: cfg.Name, items: gapItems(cfg, resolved), fixCommand: displayedCommand(updateCommand)}
+	if len(gaps.items) != 0 {
+		stdin := dependencies.Stdin
+		if stdin == nil {
+			stdin = os.Stdin
+		}
+		gaps.interactive = isInteractive(dependencies, stdin, stderr)
+		gaps.print(stderr, gaps.interactive)
+		if gaps.interactive && !waitForEnter(stdin) {
+			fmt.Fprintf(stderr, "%s: launch cancelled\n", cfg.Name)
+			return 1
+		}
 	}
 	if dependencies.NewLauncher == nil {
 		fmt.Fprintf(stderr, "%s: launcher dependency is not configured\n", cfg.Name)
@@ -166,23 +185,24 @@ func Run(ctx context.Context, cfg Config, args []string, stdout, stderr io.Write
 		fmt.Fprintf(stderr, "%s: launcher dependency is not configured\n", cfg.Name)
 		return 1
 	}
-	if err := launcher.Launch(ctx, resolved.Plan, resolved.Image, command, resolved.Options); err != nil {
+	err = launcher.Launch(ctx, resolved.Plan, resolved.Image, command, resolved.Options)
+	if err != nil {
 		fmt.Fprintf(stderr, "%s: %v\n", cfg.Name, err)
+	}
+	// Build logs and the agent's full-screen interface have pushed the first block away; repeat it last.
+	gaps.print(stderr, false)
+	if err != nil {
 		return errorExitCode(err)
 	}
 	return 0
 }
 
-// printDegradationWarnings prints the omitted-role warnings and the other launch warnings, then the command that
-// adds the omitted roles the host offers.
-func printDegradationWarnings(cfg Config, resolved ResolvedConfig, updateCommand string, stderr io.Writer) {
-	degradations := resolved.Degradations
+// printWarnings prints the warning lines: the product's own state role when the host never had that state, which
+// is not a gap because the host has nothing to add, then the resolver and product warnings.
+func printWarnings(cfg Config, resolved ResolvedConfig, stderr io.Writer) {
 	if cfg.StateRole != "" && !slices.Contains(resolved.DefaultRoles, cfg.StateRole) {
-		degradations = launchplan.AppendAbsentDegradation(degradations, cfg.StateRole)
-	}
-	for _, degradation := range degradations {
-		message := launchplan.DegradationMessage(degradation.Role)
-		if cause := resolved.AbsentRoleCauses[degradation.Role]; cause != "" {
+		message := launchplan.DegradationMessage(cfg.StateRole)
+		if cause := resolved.AbsentRoleCauses[cfg.StateRole]; cause != "" {
 			message += "; " + cause
 		}
 		fmt.Fprintf(stderr, "%s: warning: %s\n", cfg.Name, message)
@@ -195,14 +215,73 @@ func printDegradationWarnings(cfg Config, resolved ResolvedConfig, updateCommand
 			fmt.Fprintf(stderr, "%s: warning: %s\n", cfg.Name, warning)
 		}
 	}
-	// Only roles the host default offers can be added; the product state role the host never had is not one.
-	if len(resolved.Degradations) != 0 {
-		roles := make([]string, 0, len(resolved.Degradations))
-		for _, degradation := range resolved.Degradations {
-			roles = append(roles, string(degradation.Role))
+}
+
+// gapItems lists what `agents-safe init --update` can add: the omitted roles the host default offers, in canonical
+// order, then the product's own gaps.
+func gapItems(cfg Config, resolved ResolvedConfig) []string {
+	var items []string
+	for _, degradation := range resolved.Degradations {
+		items = append(items, launchplan.DegradationMessage(degradation.Role))
+	}
+	if cfg.Gaps != nil {
+		items = append(items, cfg.Gaps(resolved)...)
+	}
+	return items
+}
+
+// gapBlock is the configuration-gap notice of a launch. It is printed as one block right before Docker work, and
+// again after the launch returns, so it is not lost among build logs and the agent's full-screen interface.
+type gapBlock struct {
+	name        string
+	items       []string
+	fixCommand  string
+	interactive bool
+}
+
+// print writes the block, with a bold yellow header on a terminal, and the Enter prompt when prompt is set. A block
+// without items prints nothing.
+func (block gapBlock) print(stderr io.Writer, prompt bool) {
+	if len(block.items) == 0 {
+		return
+	}
+	header := block.name + ": host configuration is not fully connected:"
+	if block.interactive {
+		header = "\x1b[1;33m" + header + "\x1b[0m"
+	}
+	fmt.Fprintln(stderr, header)
+	for _, item := range block.items {
+		fmt.Fprintf(stderr, "  - %s\n", item)
+	}
+	fmt.Fprintf(stderr, "Fix: run %s on the host, then start a new session.\n", block.fixCommand)
+	if prompt {
+		fmt.Fprintln(stderr, "Press Enter to start anyway, Ctrl-C to cancel.")
+	}
+}
+
+// isInteractive reports whether the launch can wait for the developer: the Interactive seam when set, else whether
+// standard input and stderr are both terminals.
+func isInteractive(dependencies Dependencies, stdin io.Reader, stderr io.Writer) bool {
+	if dependencies.Interactive != nil {
+		return dependencies.Interactive()
+	}
+	stderrFile, isFile := stderr.(*os.File)
+	return isFile && terminal.IsTerminal(stdin) && terminal.IsTerminal(stderrFile)
+}
+
+// waitForEnter reads standard input up to a newline and reports whether one arrived before end of input or a read
+// error. It reads one byte at a time so input typed after the newline stays for the agent. Ctrl-C needs no handling:
+// no signal handler is installed yet, so SIGINT ends the launcher before any Docker work.
+func waitForEnter(stdin io.Reader) bool {
+	var buffer [1]byte
+	for {
+		read, err := stdin.Read(buffer[:])
+		if read == 1 && buffer[0] == '\n' {
+			return true
 		}
-		fmt.Fprintf(stderr, "%s: run %s to add mount roles: %s\n", cfg.Name, displayedCommand(updateCommand),
-			strings.Join(roles, ", "))
+		if err != nil {
+			return false
+		}
 	}
 }
 

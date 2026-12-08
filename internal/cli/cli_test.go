@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"reflect"
 	"strings"
@@ -262,38 +263,6 @@ func TestRunRejectsRemovedNoHostMCPFlag(t *testing.T) {
 	}
 }
 
-func TestRunOrdersSyntheticStateWarningWithDegradations(t *testing.T) {
-	t.Parallel()
-	for role, warning := range map[projectenv.MountRole]string{
-		projectenv.RoleCodexHome:  "host Codex state",
-		projectenv.RoleClaudeHome: "host Claude Code state",
-		projectenv.RoleClineState: "host Cline state",
-	} {
-		t.Run(string(role), func(t *testing.T) {
-			t.Parallel()
-			stderr := new(bytes.Buffer)
-			config := testConfig()
-			config.StateRole = role
-			deps := dependenciesFor(&clitest.RecordingLauncher{})
-			deps.ResolveConfig = func(gitproject.Project, string, launchplan.Overrides) (cli.ResolvedConfig, error) {
-				resolved := testResolvedConfig()
-				resolved.DefaultRoles = nil
-				resolved.Degradations = []launchplan.Degradation{{Role: "personal_skills"}}
-				return resolved, nil
-			}
-			if exit := cli.Run(context.Background(), config, []string{"cmd"}, new(bytes.Buffer), stderr, deps); exit != 0 {
-				t.Fatalf("Run() = %d", exit)
-			}
-			got := stderr.String()
-			state := strings.Index(got, warning)
-			personal := strings.Index(got, "personal skills")
-			if state < 0 || personal < 0 || state > personal {
-				t.Fatalf("warnings = %q, want %q before personal_skills", got, warning)
-			}
-		})
-	}
-}
-
 func productConfig() cli.Config {
 	config := testConfig()
 	config.UpdateUsage = "update usage"
@@ -414,10 +383,191 @@ func TestRunPrintsProductWarnings(t *testing.T) {
 	}
 }
 
-// TestRunSuggestsInitUpdateForTheLaunchedProject: a launch given --project names the worktree root in the hint, so
-// the command updates the worktree that was launched, not the current directory's. The root is one shell word, so
-// the command can be pasted; a root with a double quote drops the outer quotes, which could not hold it.
-func TestRunSuggestsInitUpdateForTheLaunchedProject(t *testing.T) {
+// launchFunc is a Launcher that runs a function, so a test can mark where the launch falls in the output.
+type launchFunc func() error
+
+func (launch launchFunc) Launch(context.Context, launchplan.Plan, string, []string, launchplan.Options) error {
+	return launch()
+}
+
+// unreadStdin fails the test when the launch reads standard input.
+type unreadStdin struct{ t *testing.T }
+
+func (stdin unreadStdin) Read([]byte) (int, error) {
+	stdin.t.Error("standard input was read")
+	return 0, io.EOF
+}
+
+const (
+	gapHeader = "test-safe: host configuration is not fully connected:\n"
+	gapFix    = "Fix: run \"agents-safe init --update\" on the host, then start a new session.\n"
+	gapPrompt = "Press Enter to start anyway, Ctrl-C to cancel.\n"
+)
+
+// gapItems are the block items of gapDependencies: the omitted roles in canonical order, then the product gap.
+var gapItems = "  - " + launchplan.DegradationMessage(projectenv.RoleCodexHome) + "\n" +
+	"  - " + launchplan.DegradationMessage(projectenv.RoleHostMCPChannel) + "\n" +
+	"  - product gap\n"
+
+func colouredGapHeader() string {
+	return "\x1b[1;33m" + strings.TrimSuffix(gapHeader, "\n") + "\x1b[0m\n"
+}
+
+// gapConfig is a product launcher whose own state role the host never had, with one product warning and one product
+// gap.
+func gapConfig() cli.Config {
+	config := testConfig()
+	config.StateRole = projectenv.RoleOMPState
+	config.Warnings = func(cli.ResolvedConfig) []string { return []string{"product"} }
+	config.Gaps = func(cli.ResolvedConfig) []string { return []string{"product gap"} }
+	return config
+}
+
+// gapDependencies resolves two omitted roles the host offers and one generic warning; the launch writes LAUNCH to
+// stderr and returns err.
+func gapDependencies(stderr io.Writer, stdin io.Reader, interactive bool, err error) cli.Dependencies {
+	deps := dependenciesFor(launchFunc(func() error {
+		fmt.Fprintln(stderr, "LAUNCH")
+		return err
+	}))
+	deps.ResolveConfig = func(gitproject.Project, string, launchplan.Overrides) (cli.ResolvedConfig, error) {
+		resolved := testResolvedConfig()
+		resolved.DefaultRoles = nil
+		resolved.Degradations = []launchplan.Degradation{{Role: "codex_home"}, {Role: "host_mcp_channel"}}
+		resolved.Warnings = []string{"generic"}
+		return resolved, nil
+	}
+	deps.Stdin = stdin
+	deps.Interactive = func() bool { return interactive }
+	return deps
+}
+
+// gapWarnings are the warning lines of gapConfig and gapDependencies: the absent product state role, then the generic
+// and the product warning.
+var gapWarnings = "test-safe: warning: " + launchplan.DegradationMessage(projectenv.RoleOMPState) + "\n" +
+	"test-safe: warning: generic\ntest-safe: warning: product\n"
+
+// TestRunPrintsGapBlockWithoutWaitingWhenNotInteractive: the gaps form one block after every warning line and before
+// the launch, without colour or prompt; stdin is not read; the block repeats after the launch returns.
+func TestRunPrintsGapBlockWithoutWaitingWhenNotInteractive(t *testing.T) {
+	t.Parallel()
+	stderr := new(bytes.Buffer)
+	exit := cli.Run(context.Background(), gapConfig(), []string{"cmd"}, new(bytes.Buffer), stderr,
+		gapDependencies(stderr, unreadStdin{t}, false, nil))
+	if exit != 0 {
+		t.Fatalf("Run() = %d", exit)
+	}
+	block := gapHeader + gapItems + gapFix
+	if want := gapWarnings + block + "LAUNCH\n" + block; stderr.String() != want {
+		t.Fatalf("stderr = %q, want %q", stderr.String(), want)
+	}
+	if strings.Contains(stderr.String(), "to add mount roles") {
+		t.Fatalf("stderr = %q, want no separate update hint", stderr.String())
+	}
+}
+
+// TestRunTreatsNonFileStderrAsNotInteractive: with no Interactive seam, a stderr that is not a terminal file never
+// waits for input.
+func TestRunTreatsNonFileStderrAsNotInteractive(t *testing.T) {
+	t.Parallel()
+	stderr := new(bytes.Buffer)
+	deps := gapDependencies(stderr, unreadStdin{t}, false, nil)
+	deps.Interactive = nil
+	if exit := cli.Run(context.Background(), gapConfig(), []string{"cmd"}, new(bytes.Buffer), stderr, deps); exit != 0 {
+		t.Fatalf("Run() = %d", exit)
+	}
+	if strings.Contains(stderr.String(), gapPrompt) || strings.Contains(stderr.String(), "\x1b[") {
+		t.Fatalf("stderr = %q, want no prompt and no colour", stderr.String())
+	}
+}
+
+// TestRunWaitsForEnterWhenInteractive: on a terminal the header is bold yellow, the prompt follows the block, and the
+// launch waits for a newline. The wait reads one byte at a time so input after the newline stays for the agent. The
+// repeat after the launch has no prompt.
+func TestRunWaitsForEnterWhenInteractive(t *testing.T) {
+	t.Parallel()
+	stderr := new(bytes.Buffer)
+	stdin := strings.NewReader("typed\nfor the agent")
+	exit := cli.Run(context.Background(), gapConfig(), []string{"cmd"}, new(bytes.Buffer), stderr,
+		gapDependencies(stderr, stdin, true, nil))
+	if exit != 0 {
+		t.Fatalf("Run() = %d", exit)
+	}
+	block := colouredGapHeader() + gapItems + gapFix
+	if want := gapWarnings + block + gapPrompt + "LAUNCH\n" + block; stderr.String() != want {
+		t.Fatalf("stderr = %q, want %q", stderr.String(), want)
+	}
+	if stdin.Len() != len("for the agent") {
+		t.Fatalf("unread input = %d bytes, want the bytes after the newline left unread", stdin.Len())
+	}
+}
+
+// TestRunCancelsAtEndOfInput: end of input before a newline cancels the launch before any Docker work.
+func TestRunCancelsAtEndOfInput(t *testing.T) {
+	t.Parallel()
+	for name, input := range map[string]string{"empty": "", "no newline": "partial"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			stderr := new(bytes.Buffer)
+			deps := gapDependencies(stderr, strings.NewReader(input), true, nil)
+			deps.NewLauncher = func(string) (cli.Launcher, error) {
+				t.Error("NewLauncher called after a cancelled wait")
+				return nil, errors.New("launcher constructed")
+			}
+			exit := cli.Run(context.Background(), gapConfig(), []string{"cmd"}, new(bytes.Buffer), stderr, deps)
+			if exit != 1 {
+				t.Fatalf("Run() = %d, want 1", exit)
+			}
+			want := gapWarnings + colouredGapHeader() + gapItems + gapFix + gapPrompt + "test-safe: launch cancelled\n"
+			if stderr.String() != want {
+				t.Fatalf("stderr = %q, want %q", stderr.String(), want)
+			}
+		})
+	}
+}
+
+// TestRunRepeatsGapBlockAfterFailedLaunch: a failed launch prints its error, then the block, and keeps its status.
+func TestRunRepeatsGapBlockAfterFailedLaunch(t *testing.T) {
+	t.Parallel()
+	stderr := new(bytes.Buffer)
+	exit := cli.Run(context.Background(), gapConfig(), []string{"cmd"}, new(bytes.Buffer), stderr,
+		gapDependencies(stderr, unreadStdin{t}, false, clitest.ExitError{Code: 23, Message: "boom"}))
+	if exit != 23 {
+		t.Fatalf("Run() = %d, want 23", exit)
+	}
+	block := gapHeader + gapItems + gapFix
+	if want := gapWarnings + block + "LAUNCH\ntest-safe: boom\n" + block; stderr.String() != want {
+		t.Fatalf("stderr = %q, want %q", stderr.String(), want)
+	}
+}
+
+// TestRunPrintsNoGapBlockWithoutGaps: the product's own state role that the host never had keeps its warning line
+// and is not a gap; with no gap there is no block, no wait, and no repeat.
+func TestRunPrintsNoGapBlockWithoutGaps(t *testing.T) {
+	t.Parallel()
+	stderr := new(bytes.Buffer)
+	config := gapConfig()
+	config.Gaps = func(cli.ResolvedConfig) []string { return nil }
+	deps := gapDependencies(stderr, unreadStdin{t}, true, nil)
+	deps.ResolveConfig = func(gitproject.Project, string, launchplan.Overrides) (cli.ResolvedConfig, error) {
+		resolved := testResolvedConfig()
+		resolved.DefaultRoles = nil
+		return resolved, nil
+	}
+	if exit := cli.Run(context.Background(), config, []string{"cmd"}, new(bytes.Buffer), stderr, deps); exit != 0 {
+		t.Fatalf("Run() = %d", exit)
+	}
+	want := "test-safe: warning: " + launchplan.DegradationMessage(projectenv.RoleOMPState) +
+		"\ntest-safe: warning: product\nLAUNCH\n"
+	if stderr.String() != want {
+		t.Fatalf("stderr = %q, want %q", stderr.String(), want)
+	}
+}
+
+// TestRunFixNamesTheLaunchedProject: a launch given --project names the worktree root in the Fix line, so the
+// command updates the worktree that was launched, not the current directory's. The root is one shell word, so the
+// command can be pasted; a root with a double quote drops the outer quotes, which could not hold it.
+func TestRunFixNamesTheLaunchedProject(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct{ root, command string }{
 		"plain":           {"/other/repo", `"agents-safe init --update --project /other/repo"`},
@@ -430,70 +580,19 @@ func TestRunSuggestsInitUpdateForTheLaunchedProject(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			stderr := new(bytes.Buffer)
-			deps := dependenciesFor(&clitest.RecordingLauncher{})
+			deps := gapDependencies(stderr, unreadStdin{t}, false, nil)
 			deps.Discover = func(_ context.Context, path string) (gitproject.Project, error) {
 				return gitproject.Project{RequestedDir: path, WorktreeRoot: test.root}, nil
-			}
-			deps.ResolveConfig = func(gitproject.Project, string, launchplan.Overrides) (cli.ResolvedConfig, error) {
-				resolved := testResolvedConfig()
-				resolved.Degradations = []launchplan.Degradation{{Role: projectenv.RoleCodexHome}}
-				return resolved, nil
 			}
 			args := []string{"--project", test.root + "/sub", "cmd"}
 			if exit := cli.Run(context.Background(), testConfig(), args, new(bytes.Buffer), stderr, deps); exit != 0 {
 				t.Fatalf("Run() = %d", exit)
 			}
-			want := "test-safe: run " + test.command + " to add mount roles: codex_home\n"
+			want := "LAUNCH\n" + gapHeader + "  - " + launchplan.DegradationMessage(projectenv.RoleCodexHome) + "\n" +
+				"  - " + launchplan.DegradationMessage(projectenv.RoleHostMCPChannel) + "\n" +
+				"Fix: run " + test.command + " on the host, then start a new session.\n"
 			if !strings.HasSuffix(stderr.String(), want) {
 				t.Fatalf("stderr = %q, want suffix %q", stderr.String(), want)
-			}
-		})
-	}
-}
-
-func TestRunSuggestsInitUpdateForOmittedRoles(t *testing.T) {
-	t.Parallel()
-	hint := "test-safe: run \"agents-safe init --update\" to add mount roles: codex_home, host_mcp_channel\n"
-	for name, test := range map[string]struct {
-		degradations []launchplan.Degradation
-		stateRole    projectenv.MountRole
-		want         string
-	}{
-		"after every warning": {
-			degradations: []launchplan.Degradation{{Role: "codex_home"}, {Role: "host_mcp_channel"}},
-			want: "test-safe: warning: " + launchplan.DegradationMessage(projectenv.RoleCodexHome) + "\n" +
-				"test-safe: warning: " + launchplan.DegradationMessage(projectenv.RoleHostMCPChannel) + "\n" +
-				"test-safe: warning: generic\ntest-safe: warning: product\n" + hint,
-		},
-		"not for the product's absent state role": {
-			stateRole: projectenv.RoleOMPState,
-			want: "test-safe: warning: " + launchplan.DegradationMessage(projectenv.RoleOMPState) + "\n" +
-				"test-safe: warning: generic\ntest-safe: warning: product\n",
-		},
-		"not without degradations": {
-			want: "test-safe: warning: generic\ntest-safe: warning: product\n",
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			stderr := new(bytes.Buffer)
-			config := testConfig()
-			config.StateRole = test.stateRole
-			config.Warnings = func(cli.ResolvedConfig) []string { return []string{"product"} }
-			deps := dependenciesFor(&clitest.RecordingLauncher{})
-			deps.ResolveConfig = func(gitproject.Project, string, launchplan.Overrides) (cli.ResolvedConfig, error) {
-				resolved := testResolvedConfig()
-				resolved.DefaultRoles = nil
-				resolved.Degradations = test.degradations
-				resolved.Warnings = []string{"generic"}
-				return resolved, nil
-			}
-			exit := cli.Run(context.Background(), config, []string{"cmd"}, new(bytes.Buffer), stderr, deps)
-			if exit != 0 {
-				t.Fatalf("Run() = %d", exit)
-			}
-			if stderr.String() != test.want {
-				t.Fatalf("stderr = %q, want %q", stderr.String(), test.want)
 			}
 		})
 	}

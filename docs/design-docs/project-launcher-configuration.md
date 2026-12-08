@@ -928,7 +928,7 @@ The authoritative ownership map is in [Architecture](../../ARCHITECTURE.md#core-
 - `cmd/agents-safe/`, `cmd/codex-safe/`, and `cmd/claude-safe/`: launcher-specific typed defaults; `agents-safe init
   --update`;
 - `internal/launchcli/`: configuration update detection and application;
-- `internal/cli/`: config and explicit-CLI precedence;
+- `internal/cli/`: config and explicit-CLI precedence; the launch configuration-gap block;
 - `internal/launcher/projectenv/`: initialization, TOML loading, and project-config validation;
 - `internal/launcher/launchplan/`: required mount-role validation;
 - `internal/launcher/`: image, mount, host-MCP, and command application.

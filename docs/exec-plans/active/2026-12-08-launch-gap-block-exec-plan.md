@@ -26,9 +26,9 @@ among build logs and the agent's full-screen interface.
 
 ### Task 1: Gap block
 
-Status: to be done
+Status: done
 
-- [ ] Tests first (see Implementation Decisions), then implement; commit `Show configuration gaps in one block and
+- [x] Tests first (see Implementation Decisions), then implement; commit `Show configuration gaps in one block and
   wait for Enter before launch`.
 
 ## Implementation Decisions
@@ -58,3 +58,7 @@ Codex Astra over the commit.
 ## Progress Notes
 
 - 2026-12-08: plan created; owner chose the block with a pause until Enter.
+- 2026-12-08: Task 1 implemented. Interactivity uses the existing `internal/terminal.IsTerminal` (TCGETS) instead
+  of `fs.ModeCharDevice`, so `/dev/null` and other non-terminal character devices do not wait; the default also
+  requires Run's stderr writer to be an `*os.File`. `launchplan.AppendAbsentDegradation` and
+  `cli.ResolvedConfig.UpdateCommand` lost their only callers and were removed.

@@ -88,6 +88,9 @@ func TestUsageNamesOMP(t *testing.T) {
 	if cfg.Product != projectenv.ProductOMP || cfg.StateRole != projectenv.RoleOMPState {
 		t.Fatalf("config product/role = %q/%q", cfg.Product, cfg.StateRole)
 	}
+	if cfg.Warnings == nil || cfg.Gaps == nil {
+		t.Fatal("config does not wire the OMP warnings and gaps")
+	}
 }
 
 func ompDependencies(productLauncher cli.Launcher) cli.Dependencies {

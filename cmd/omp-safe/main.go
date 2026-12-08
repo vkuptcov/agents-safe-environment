@@ -43,6 +43,7 @@ func config() cli.Config {
 		BuildCommand: launcher.OMPCommand,
 		StateRole:    projectenv.RoleOMPState,
 		Warnings:     launchcli.OMPWarnings,
+		Gaps:         launchcli.OMPGaps,
 	}
 }
 

@@ -209,35 +209,6 @@ func DegradationMessage(role projectenv.MountRole) string {
 	}
 }
 
-// AppendAbsentDegradation inserts a synthetic degradation for role into an already-ordered degradation list at
-// its canonical position. A product launcher reports its own state role this way when the host never had that
-// state, a condition Resolve does not treat as a degradation because no default role was omitted.
-func AppendAbsentDegradation(degradations []Degradation, role projectenv.MountRole) []Degradation {
-	rank := degradableRank(role)
-	result := make([]Degradation, 0, len(degradations)+1)
-	inserted := false
-	for _, degradation := range degradations {
-		if !inserted && degradableRank(degradation.Role) > rank {
-			result = append(result, Degradation{Role: role})
-			inserted = true
-		}
-		result = append(result, degradation)
-	}
-	if !inserted {
-		result = append(result, Degradation{Role: role})
-	}
-	return result
-}
-
-func degradableRank(role projectenv.MountRole) int {
-	for index, candidate := range degradableRoleOrder {
-		if candidate == role {
-			return index
-		}
-	}
-	return len(degradableRoleOrder)
-}
-
 // MountForRole returns the physical bind that satisfies one retained filesystem role.
 func (plan Plan) MountForRole(role projectenv.MountRole) (BindMount, bool) {
 	for _, provenance := range plan.Provenance {

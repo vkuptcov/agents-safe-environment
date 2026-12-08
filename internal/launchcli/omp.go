@@ -11,26 +11,36 @@ import (
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher/projectenv"
 )
 
-// OMPWarnings warns when OMP may have sealed credentials in a keyring the session cannot reach, and when OMP
-// configuration names a loopback port the worktree does not forward, so a model or service OMP is set up to use is
-// unreachable from the session. It reads OMP's files only when omp_state resolves, so a host without shared OMP
-// state is not inspected; the omitted-role warning and the update hint cover that host.
+// OMPWarnings warns when OMP may have sealed credentials in a keyring the session cannot reach. It reads OMP's files
+// only when omp_state resolves, so a host without shared OMP state is not inspected; the omitted-role warning or gap
+// covers that host.
 func OMPWarnings(resolved cli.ResolvedConfig) []string {
-	containerAgentDir := filepath.Join(resolved.HostHome, ".omp", "agent")
-	hostAgentDir, found := resolved.Plan.HostPathForRole(projectenv.RoleOMPState, containerAgentDir)
+	hostAgentDir, found := hostOMPAgentDir(resolved)
+	if !found || ompconfig.AuthEncryptDisabled(hostAgentDir, os.LookupEnv) {
+		return nil
+	}
+	return []string{ompconfig.CredentialWarning}
+}
+
+// OMPGaps reports, as one item of the launch's configuration-gap block, the loopback ports OMP configuration names
+// that the worktree does not forward, so a model or service OMP is set up to use is unreachable from the session.
+// Like OMPWarnings, it reads OMP's files only when omp_state resolves.
+func OMPGaps(resolved cli.ResolvedConfig) []string {
+	hostAgentDir, found := hostOMPAgentDir(resolved)
 	if !found {
 		return nil
 	}
-	var warnings []string
-	if !ompconfig.AuthEncryptDisabled(hostAgentDir, os.LookupEnv) {
-		warnings = append(warnings, ompconfig.CredentialWarning)
+	missing := unforwardedOMPPorts(resolved, hostAgentDir)
+	if len(missing) == 0 {
+		return nil
 	}
-	if missing := unforwardedOMPPorts(resolved, hostAgentDir); len(missing) != 0 {
-		warnings = append(warnings, fmt.Sprintf(
-			"OMP configuration names host ports this worktree does not forward: %s; run %s to add them",
-			strings.Join(missing, ", "), resolved.UpdateCommand))
-	}
-	return warnings
+	return []string{"OMP configuration names host ports this worktree does not forward: " + strings.Join(missing, ", ")}
+}
+
+// hostOMPAgentDir is the host directory the session sees as its OMP agent directory, when omp_state resolves.
+func hostOMPAgentDir(resolved cli.ResolvedConfig) (string, bool) {
+	containerAgentDir := filepath.Join(resolved.HostHome, ".omp", "agent")
+	return resolved.Plan.HostPathForRole(projectenv.RoleOMPState, containerAgentDir)
 }
 
 // unforwardedOMPPorts lists, as `name = port (source)`, the loopback ports OMP configuration names that the
