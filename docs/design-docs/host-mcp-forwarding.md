@@ -4,7 +4,7 @@ Status: Implemented
 
 Scope:
 
-- discovery of Codex, Claude Code, and Cline MCP servers that run on the host and listen on a loopback address;
+- discovery of Codex, Claude Code, Cline, and OMP MCP servers that run on the host and listen on a loopback address;
 - the relay transport for the `[host_ports]` entries, whose policy is owned by
   [Host Port Forwarding](host-port-forwarding.md);
 - the container-local listeners that reproduce those host addresses and ports inside the session container;
@@ -82,7 +82,7 @@ an unintended hole — but it is a real product limit, not a footnote. Closing i
 
 ### Chosen Shape
 
-The launcher forms one canonical union from the trusted Codex, Claude, and Cline sources, keeps remote entries whose
+The launcher forms one canonical union from the trusted Codex, Claude, Cline, and OMP sources, keeps remote entries whose
 `url` names a loopback host, and turns that set into a channel with two forwarders and no host TCP port:
 
 ```mermaid
@@ -172,7 +172,7 @@ authority.
 
 ### 1. Endpoint Discovery
 
-The launcher resolves the forwarded endpoint set from the Codex, Claude, and Cline host state already selected for the
+The launcher resolves the forwarded endpoint set from the Codex, Claude, Cline, and OMP host state already selected for the
 common launch plan. The `[host_ports]` entries join the same set after discovery; see
 [Host Port Forwarding](host-port-forwarding.md). `--no-host-ports` skips discovery and the entries. Discovery runs
 during preflight, before a container is created or reused.

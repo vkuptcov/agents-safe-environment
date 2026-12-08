@@ -311,7 +311,7 @@ func TestDiscoverAllMergesClaudeUserAndLocalEndpoints(t *testing.T) {
 			}},
 		},
 	})
-	set, err := hostmcp.DiscoverAll(hostmcp.Sources{ClaudeConfigFile: claudeConfig, ProjectRoot: projectRoot})
+	set, _, err := hostmcp.DiscoverAll(hostmcp.Sources{ClaudeConfigFile: claudeConfig, ProjectRoot: projectRoot})
 	require.NoError(t, err)
 	require.Equal(t, []string{"127.0.0.1:8080", "localhost:9090"}, addresses(set))
 	require.Equal(t, []string{
@@ -330,7 +330,7 @@ url = "http://127.0.0.1:8080/mcp"
 			"editor": map[string]any{"type": "http", "url": "http://127.0.0.1:8080/other-path"},
 		},
 	})
-	set, err := hostmcp.DiscoverAll(hostmcp.Sources{CodexHome: codex, ClaudeConfigFile: claudeConfig})
+	set, _, err := hostmcp.DiscoverAll(hostmcp.Sources{CodexHome: codex, ClaudeConfigFile: claudeConfig})
 	require.NoError(t, err)
 	require.Equal(t, []string{"127.0.0.1:8080"}, addresses(set))
 	require.Equal(t, []string{"claude:user:editor, codex:idea -> 127.0.0.1:8080"}, set.BannerLines())
@@ -339,7 +339,7 @@ url = "http://127.0.0.1:8080/mcp"
 func TestDiscoverAllFailsOnMalformedClaudeConfig(t *testing.T) {
 	path := filepath.Join(t.TempDir(), ".claude.json")
 	require.NoError(t, os.WriteFile(path, []byte("{"), 0o600))
-	_, err := hostmcp.DiscoverAll(hostmcp.Sources{ClaudeConfigFile: path})
+	_, _, err := hostmcp.DiscoverAll(hostmcp.Sources{ClaudeConfigFile: path})
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "parse Claude configuration")
 }
@@ -354,7 +354,7 @@ url = "http://localhost:8080/mcp"
 			"byAddress": map[string]any{"type": "http", "url": "http://127.0.0.1:8080/mcp"},
 		},
 	})
-	set, err := hostmcp.DiscoverAll(hostmcp.Sources{CodexHome: codex, ClaudeConfigFile: claudeConfig})
+	set, _, err := hostmcp.DiscoverAll(hostmcp.Sources{CodexHome: codex, ClaudeConfigFile: claudeConfig})
 	require.NoError(t, err)
 	require.Len(t, set.Endpoints, 2, "both colliding endpoints are discovered")
 	_, err = hostmcp.Merge(set)

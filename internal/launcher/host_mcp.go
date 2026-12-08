@@ -11,6 +11,7 @@ import (
 
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher/dockercli"
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher/hostmcp"
+	"github.com/vkuptcov/agents-safe-environment/internal/launcher/launchplan"
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher/projectenv"
 	"github.com/vkuptcov/agents-safe-environment/internal/mcpchannel"
 )
@@ -152,7 +153,7 @@ func sidecarName(projectKey string, channel hostmcp.Channel) string {
 
 // planHostMCP resolves the forwarded endpoint sets before the creation fingerprint is computed.
 //
-// The creation set is the discovered Codex, Claude, and Cline MCP endpoints merged with the configured host
+// The creation set is the discovered Codex, Claude, Cline, and OMP MCP endpoints merged with the configured host
 // ports. Disabled forwarding skips both and reads no product file. A collision, including one
 // among the discovered endpoints, is deferred, not returned: a joining launch never merges the two sets and
 // only warns about a new MCP endpoint, so only a cold create fails on it (see decideColdChannel).
@@ -161,9 +162,12 @@ func (attempt *launchAttempt) planHostMCP() error {
 		// Disabled forwarding and an omitted logical channel role perform no product config read.
 		return nil
 	}
-	discovered, err := hostmcp.DiscoverAll(attempt.hostMCPSources())
+	discovered, warnings, err := hostmcp.DiscoverAll(HostMCPSources(attempt.plan, attempt.docker.HostHome))
 	if err != nil {
 		return err
+	}
+	for _, warning := range warnings {
+		fmt.Fprintf(attempt.docker.Stderr, "warning: %s\n", warning)
 	}
 	growable := hostmcp.Set{Endpoints: make([]hostmcp.Endpoint, 0, len(attempt.hostPorts))}
 	for _, port := range attempt.hostPorts {
@@ -243,28 +247,23 @@ func (attempt *launchAttempt) warnBuiltinHostPort(cause error) {
 		projectenv.BuiltinHostPortName, endpoint.Address(), cause)
 }
 
-// hostMCPSources locates the trusted product configurations through the binds this launch resolved.
-func (attempt *launchAttempt) hostMCPSources() hostmcp.Sources {
-	hostHome := attempt.docker.HostHome
-	sources := hostmcp.Sources{ProjectRoot: attempt.plan.ProjectRoot}
-	sources.CodexHome, _ = attempt.hostPathForRole(projectenv.RoleCodexHome, containerCodexHome(hostHome))
-	if path, found := attempt.hostPathForRole(projectenv.RoleClaudeConfig, filepath.Join(hostHome, ".claude.json")); found {
+// HostMCPSources locates the trusted product configurations through the binds a launch plan resolved.
+func HostMCPSources(plan launchplan.Plan, hostHome string) hostmcp.Sources {
+	sources := hostmcp.Sources{ProjectRoot: plan.ProjectRoot}
+	sources.CodexHome, _ = plan.HostPathForRole(projectenv.RoleCodexHome, containerCodexHome(hostHome))
+	if path, found := plan.HostPathForRole(projectenv.RoleClaudeConfig, filepath.Join(hostHome, ".claude.json")); found {
 		sources.ClaudeConfigFile = path
-	} else if path, found := attempt.hostPathForRole(
+	} else if path, found := plan.HostPathForRole(
 		projectenv.RoleClaudeHome, filepath.Join(containerClaudeConfigDir(hostHome), ".claude.json"),
 	); found {
 		sources.ClaudeConfigFile = path
 	}
-	sources.ClineMCPSettings, _ = attempt.hostPathForRole(
+	sources.ClineMCPSettings, _ = plan.HostPathForRole(
 		projectenv.RoleClineState,
 		filepath.Join(containerClineHome(hostHome), "data", "settings", "cline_mcp_settings.json"),
 	)
+	sources.OMPAgentDir, _ = plan.HostPathForRole(projectenv.RoleOMPState, containerOMPAgentDir(hostHome))
 	return sources
-}
-
-// hostPathForRole maps a fixed container path to its host path through the bind that carries the role.
-func (attempt *launchAttempt) hostPathForRole(role projectenv.MountRole, containerPath string) (string, bool) {
-	return attempt.plan.HostPathForRole(role, containerPath)
 }
 
 // allocateHostMCPCandidate performs the first host-side mutation for a cold forwarding session.

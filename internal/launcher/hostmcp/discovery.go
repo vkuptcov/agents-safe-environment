@@ -24,7 +24,9 @@ type Sources struct {
 	ClaudeConfigFile string
 	// ClineMCPSettings is the host path of Cline's global cline_mcp_settings.json.
 	ClineMCPSettings string
-	ProjectRoot      string
+	// OMPAgentDir is the host path of OMP's agent directory, which holds its user MCP files.
+	OMPAgentDir string
+	ProjectRoot string
 }
 
 // configFile is a partial decode of the Codex configuration. Only the base mcp_servers table is
@@ -67,25 +69,31 @@ func Discover(codexHome string) (Set, error) {
 	return parse(path, data)
 }
 
-// DiscoverAll returns the canonical union of Codex, Claude, and Cline host loopback endpoints. Product
+// DiscoverAll returns the canonical union of Codex, Claude, Cline, and OMP host loopback endpoints. Product
 // names are qualified before merging so the security banner identifies which configuration granted
 // each capability. It deduplicates but never rejects a listener collision: only a new session needs a
 // collision-free set, so the launcher validates the creation set with Merge and a join only warns.
-func DiscoverAll(sources Sources) (Set, error) {
+//
+// The warnings name valid configuration that is skipped, which must not fail a launch.
+func DiscoverAll(sources Sources) (Set, []string, error) {
 	codex, err := Discover(sources.CodexHome)
 	if err != nil {
-		return Set{}, err
+		return Set{}, nil, err
 	}
 	qualifyNames(&codex, "codex:")
 	claude, err := discoverClaude(sources.ClaudeConfigFile, sources.ProjectRoot)
 	if err != nil {
-		return Set{}, err
+		return Set{}, nil, err
 	}
 	cline, err := discoverCline(sources.ClineMCPSettings)
 	if err != nil {
-		return Set{}, err
+		return Set{}, nil, err
 	}
-	return Union(codex, claude, cline), nil
+	omp, warnings, err := discoverOMP(sources.OMPAgentDir)
+	if err != nil {
+		return Set{}, nil, err
+	}
+	return Union(codex, claude, cline, omp), warnings, nil
 }
 
 type clineSettingsFile struct {

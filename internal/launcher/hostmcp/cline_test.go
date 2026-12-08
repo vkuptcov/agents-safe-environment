@@ -23,7 +23,7 @@ func TestDiscoverAllIncludesCline(t *testing.T) {
 		"docs":{"url":"https://developers.example.com/mcp"}
 	}}`)
 	codex := codexHome(t, "[mcp_servers.idea]\nurl = \"http://127.0.0.1:64342/stream\"\n")
-	set, err := hostmcp.DiscoverAll(hostmcp.Sources{CodexHome: codex, ClineMCPSettings: settings})
+	set, _, err := hostmcp.DiscoverAll(hostmcp.Sources{CodexHome: codex, ClineMCPSettings: settings})
 	require.NoError(t, err)
 	require.Equal(t, []string{"127.0.0.1:64342"}, addresses(set))
 	require.Equal(t, []string{"cline:idea", "codex:idea"}, set.Endpoints[0].Names)
@@ -35,18 +35,18 @@ func TestDiscoverClineDisabledAndStdio(t *testing.T) {
 		"off":{"url":"http://127.0.0.1:7001/mcp","disabled":true},
 		"stdio":{"command":"npx","args":["server"]}
 	}}`)
-	set, err := hostmcp.DiscoverAll(hostmcp.Sources{ClineMCPSettings: settings})
+	set, _, err := hostmcp.DiscoverAll(hostmcp.Sources{ClineMCPSettings: settings})
 	require.NoError(t, err)
 	require.True(t, set.Empty(), "disabled and stdio Cline servers need no forwarding")
 }
 
 func TestDiscoverClineMalformed(t *testing.T) {
 	t.Parallel()
-	_, err := hostmcp.DiscoverAll(hostmcp.Sources{ClineMCPSettings: clineSettings(t, "{")})
+	_, _, err := hostmcp.DiscoverAll(hostmcp.Sources{ClineMCPSettings: clineSettings(t, "{")})
 	require.ErrorContains(t, err, "parse Cline MCP settings")
 
 	missing := filepath.Join(t.TempDir(), "absent.json")
-	set, err := hostmcp.DiscoverAll(hostmcp.Sources{ClineMCPSettings: missing})
+	set, _, err := hostmcp.DiscoverAll(hostmcp.Sources{ClineMCPSettings: missing})
 	require.NoError(t, err)
 	require.True(t, set.Empty(), "an absent Cline settings file contributes nothing")
 }

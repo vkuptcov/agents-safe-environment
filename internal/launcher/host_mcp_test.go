@@ -399,7 +399,7 @@ func TestHostMCPSourcesTranslatesRolesThroughCarryingBind(t *testing.T) {
 			docker := testDocker(&fakeCommandRunner{})
 			docker.HostHome = hostHome
 			attempt := &launchAttempt{docker: docker, plan: launchplan.Plan{Provenance: test.provenance}}
-			if got, want := test.check(attempt.hostMCPSources()); got != want {
+			if got, want := test.check(HostMCPSources(attempt.plan, hostHome)); got != want {
 				t.Fatalf("source = %q, want %q", got, want)
 			}
 		})
@@ -429,5 +429,46 @@ func TestBuildCreateRequestIgnoresAdoptedChannelWithoutColdDecision(t *testing.T
 	}
 	if got := sessionHostMCPLabel(forwarding); got != hostmcp.AbsentLabel {
 		t.Fatalf("label = %q, want %q", got, hostmcp.AbsentLabel)
+	}
+}
+
+func TestHostMCPSourcesLocatesOMPAgentDir(t *testing.T) {
+	t.Parallel()
+	plan := launchplan.Plan{Provenance: []launchplan.MountProvenance{{
+		Mount: launchplan.BindMount{Source: "/data/omp/agent", Target: "/home/dev/.omp/agent"},
+		Roles: []projectenv.MountRole{projectenv.RoleOMPState},
+	}}}
+	if got, want := HostMCPSources(plan, "/home/dev").OMPAgentDir, "/data/omp/agent"; got != want {
+		t.Fatalf("OMPAgentDir = %q, want %q", got, want)
+	}
+	if got := HostMCPSources(launchplan.Plan{}, "/home/dev").OMPAgentDir; got != "" {
+		t.Fatalf("OMPAgentDir without the role = %q, want empty", got)
+	}
+}
+
+// An OMP url with ${...} is valid OMP input: it is reported on stderr and never fails the launch.
+func TestPlanHostMCPPrintsOMPWarnings(t *testing.T) {
+	t.Parallel()
+	agentDir := t.TempDir()
+	config := `{"mcpServers":{"p":{"url":"http://127.0.0.1:${PORT}/mcp"}}}`
+	if err := os.WriteFile(filepath.Join(agentDir, "mcp.json"), []byte(config), 0o600); err != nil {
+		t.Fatalf("write mcp.json: %v", err)
+	}
+	plan := testPlan()
+	plan.Provenance = append(plan.Provenance, launchplan.MountProvenance{
+		Mount: launchplan.BindMount{Source: agentDir, Target: "/home/developer/.omp/agent"},
+		Roles: []projectenv.MountRole{projectenv.RoleOMPState},
+	})
+	plan.HostMCPChannel = true
+	attempt := &launchAttempt{docker: hostLauncher(1000, 1000, "/home/developer", ""), plan: plan, projectKey: "key"}
+	stderr := new(strings.Builder)
+	attempt.docker.Stderr = stderr
+	if err := attempt.planHostMCP(); err != nil {
+		t.Fatalf("planHostMCP() error = %v", err)
+	}
+	want := "warning: OMP MCP server \"p\" in " + filepath.Join(agentDir, "mcp.json") +
+		" uses ${...} in its url; not forwarded\n"
+	if stderr.String() != want {
+		t.Fatalf("stderr = %q, want %q", stderr.String(), want)
 	}
 }
