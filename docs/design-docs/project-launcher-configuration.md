@@ -402,9 +402,10 @@ override the file for one invocation. Reusable Python downloads remain a separat
 ### 3. File Layering
 
 The base is the complete default `ProjectConfig`, or the config-less generator output when `config.toml` is absent.
-That output is no longer identical to what `agents-safe init` generates: a launch without `config.toml` forwards no
-port from OMP port discovery and resolves the built-in port only; `omp-safe` runs the discovery only to report its
-ports as a configuration gap (section 7).
+That output is what `agents-safe init` would write, OMP host ports included: a launch without `config.toml` runs OMP
+port discovery ([Safe OMP Integration](omp-safe.md#6-omp-ports-in-agents-safe-init)) and forwards the ports it finds
+with the built-in port, as it forwards product MCP endpoints. A `common.toml` `[host_ports]` section still replaces
+the generated one; a port that leaves out is reported as a configuration gap (section 7).
 Only local `config.toml` presence selects the base: a worktree with just `common.toml` still uses the generator and
 keeps its auto-discovered dependency caches, while an existing `config.toml` suppresses discovery even when it omits
 `dependency_caches`.

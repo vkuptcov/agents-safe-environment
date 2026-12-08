@@ -135,6 +135,28 @@ func ProposeOMPHostPorts(in OMPPortInput) (OMPPortProposal, error) {
 	return proposal, nil
 }
 
+// ProposeGeneratedHostPorts loads the configuration the next launch in this worktree would use over generated, the
+// config.toml init is about to write or a config-less launch builds in memory, and proposes OMP host ports for it.
+// A configuration that does not load proposes nothing and, when that hid a port, says why; that never fails.
+func ProposeGeneratedHostPorts(
+	project gitproject.Project,
+	host launcher.HostEnvironment,
+	generated projectenv.ProjectConfig,
+	lookupEnv func(string) (string, bool),
+) (OMPPortProposal, error) {
+	defaults, err := launcher.DefaultProjectConfig(project, host, launcher.DefaultImage)
+	if err != nil {
+		return SkippedOMPPorts(err.Error(), host.HomeDir, host.OMPAgentDir, project.WorktreeRoot, nil), nil
+	}
+	config, _, err := projectenv.LoadLayers(project.WorktreeRoot, generated)
+	if err != nil {
+		return SkippedOMPPorts(err.Error(), host.HomeDir, host.OMPAgentDir, project.WorktreeRoot, nil), nil
+	}
+	return ProposeOMPHostPorts(OMPPortInput{
+		Project: project, Host: host, Defaults: defaults, Config: config, LookupEnv: lookupEnv,
+	})
+}
+
 // EffectivePortSet is the set of ports the worktree's [host_ports] section forwards, built-in port included.
 func EffectivePortSet(config projectenv.ProjectConfig) map[int]bool {
 	ports, _ := projectenv.ResolveHostPorts(config)

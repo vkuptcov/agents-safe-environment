@@ -461,7 +461,8 @@ one line. This is the risk class of tech-debt item TD-10, recorded there.
 Statements of other documents that change with this design:
 
 - [Host Port Forwarding](host-port-forwarding.md): "No discovery of ports from product configuration" becomes
-  discovery at init time only, which `omp-safe` repeats at launch only to report a gap; "Product and repository
+  discovery at init time and in a config-less launch, which `omp-safe` also repeats with a `config.toml` to report a
+  gap; "Product and repository
   configuration other than the launcher's own two files never selects a host port" becomes: only the launcher's own
   two files select a host port, and `agents-safe init` may propose entries for them from OMP configuration; "Generated
   files: `agents-safe init` writes the section into neither file" becomes: init writes it into `config.toml` only,
@@ -474,8 +475,8 @@ Statements of other documents that change with this design:
   - the `[host_ports]` section: the second copy of "`agents-safe init` writes the section into neither file";
   - `HostCommonConfig` as the single source of the `config.toml` shape init writes, and the test that the generated
     file holds only mounts and caches: the shape gains the optional `[host_ports]` table.
-- The init generator is no longer identical to the config-less launch default: a launch without `config.toml` never
-  runs discovery and resolves the built-in port only.
+- A launch without `config.toml` runs this discovery over the in-memory default and forwards what it finds, so the
+  config-less launch default stays identical to what init writes, as for product MCP endpoints.
 
 Discovery lives in `internal/launchcli/`, next to the init generator, so it can call the launcher's set resolution
 and collision rules without an import cycle. Parsing `models.yml` and the `auth.encrypt` check of section 2 use the

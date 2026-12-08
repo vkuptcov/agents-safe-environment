@@ -151,7 +151,7 @@ func initializer(
 			result.Caches = resolution.Caches
 			result.Diagnostics = resolution.Diagnostics
 			result.Warnings = resolution.Warnings
-			result.Ports, err = proposeHostPorts(project, host, config, lookupEnv)
+			result.Ports, err = launchcli.ProposeGeneratedHostPorts(project, host, config, lookupEnv)
 			if err != nil {
 				return projectenv.ProjectConfig{}, err
 			}
@@ -192,28 +192,6 @@ func initializer(
 		}
 		return result, nil
 	}
-}
-
-// proposeHostPorts loads the configuration the next launch in this worktree would use over generated, the
-// config.toml about to be written, and proposes OMP host ports for it. A configuration that does not load proposes
-// nothing and, when that hid a port, says why; that never fails init.
-func proposeHostPorts(
-	project gitproject.Project,
-	host launcher.HostEnvironment,
-	generated projectenv.ProjectConfig,
-	lookupEnv func(string) (string, bool),
-) (launchcli.OMPPortProposal, error) {
-	defaults, err := launcher.DefaultProjectConfig(project, host, launcher.DefaultImage)
-	if err != nil {
-		return launchcli.SkippedOMPPorts(err.Error(), host.HomeDir, host.OMPAgentDir, project.WorktreeRoot, nil), nil
-	}
-	config, _, err := projectenv.LoadLayers(project.WorktreeRoot, generated)
-	if err != nil {
-		return launchcli.SkippedOMPPorts(err.Error(), host.HomeDir, host.OMPAgentDir, project.WorktreeRoot, nil), nil
-	}
-	return launchcli.ProposeOMPHostPorts(launchcli.OMPPortInput{
-		Project: project, Host: host, Defaults: defaults, Config: config, LookupEnv: lookupEnv,
-	})
 }
 
 func run(

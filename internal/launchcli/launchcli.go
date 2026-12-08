@@ -6,6 +6,7 @@ package launchcli
 
 import (
 	"context"
+	"os"
 
 	"github.com/vkuptcov/agents-safe-environment/internal/cli"
 	"github.com/vkuptcov/agents-safe-environment/internal/gitproject"
@@ -77,6 +78,15 @@ func resolveConfig(
 				return projectenv.ProjectConfig{}, err
 			}
 			warnings = resolution.Warnings
+			// The in-memory config is what agents-safe init would write, OMP host ports included, so a config-less
+			// launch forwards them as it forwards product MCP endpoints.
+			ports, err := ProposeGeneratedHostPorts(project, host, config, os.LookupEnv)
+			if err != nil {
+				return projectenv.ProjectConfig{}, err
+			}
+			if ports.Section != nil {
+				config.HostPorts = ports.Section
+			}
 			return config, nil
 		})
 	if err != nil {

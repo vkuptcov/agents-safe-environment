@@ -253,9 +253,10 @@ An omitted `host_mcp_channel` mount role disables ports together with MCP server
 - No non-loopback destinations. A LAN or public address already works through ordinary container egress.
 - No choice of loopback address per port. A service that must be reached at a specific loopback IP literal is out of
   scope until someone needs it.
-- No discovery of ports at launch. Discovery happens only in `agents-safe init`, and only from host OMP configuration
-  ([Safe OMP Integration](omp-safe.md#6-omp-ports-in-agents-safe-init)); `omp-safe` repeats it at launch only to
-  report a gap, never to forward a port. Cline's, Codex's, and Claude's own model settings are not read.
+- Port discovery reads only host OMP configuration
+  ([Safe OMP Integration](omp-safe.md#6-omp-ports-in-agents-safe-init)). It feeds `agents-safe init` and a launch
+  without `config.toml`, which forwards what init would write; with a `config.toml` only the file selects ports, and
+  `omp-safe` reports the missing ones as a gap. Cline's, Codex's, and Claude's own model settings are not read.
 - The launcher neither starts nor configures the services behind the ports.
 - Internal names keep the `host-mcp` spelling: the `hostmcp` package, the `agents-safe.host-mcp*` labels, the
   `AGENTS_SAFE_HOST_MCP` variable, the `host_mcp_channel` role, and the sidecar name. Renaming them is not part of
