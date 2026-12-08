@@ -737,7 +737,8 @@ func ompResolveInput(t *testing.T, withRole bool) (gitproject.Project, projecten
 	root := filepath.Join(base, "repo")
 	gitDir := filepath.Join(root, ".git")
 	agent := filepath.Join(base, "real", "agent")
-	for _, dir := range []string{gitDir, agent} {
+	// The host ~/.omp exists whenever ~/.omp/agent does; here the agent directory itself lives elsewhere.
+	for _, dir := range []string{gitDir, agent, filepath.Join(base, "home", ".omp")} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -757,12 +758,16 @@ func ompResolveInput(t *testing.T, withRole bool) (gitproject.Project, projecten
 
 func TestResolveOMPLeaseBind(t *testing.T) {
 	t.Parallel()
-	project, config, agent, target := ompResolveInput(t, true)
+	project, config, _, target := ompResolveInput(t, true)
 	resolution, err := Resolve(project, config, config)
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantSource := filepath.Join(filepath.Dir(agent), "run", "session-owners")
+	ompRoot, err := filepath.EvalSymlinks(filepath.Dir(target))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantSource := filepath.Join(ompRoot, "run", "session-owners")
 	wantTarget := filepath.Join(filepath.Dir(target), "run", "session-owners")
 	if resolution.Plan.OMPLeaseDir != wantSource {
 		t.Fatalf("OMPLeaseDir = %q, want %q", resolution.Plan.OMPLeaseDir, wantSource)
@@ -770,9 +775,8 @@ func TestResolveOMPLeaseBind(t *testing.T) {
 	if findMountIndex(resolution.Plan.Mounts, BindMount{Source: wantSource, Target: wantTarget}) < 0 {
 		t.Fatalf("Mounts = %#v, want read-write lease bind %q -> %q", resolution.Plan.Mounts, wantSource, wantTarget)
 	}
-	ompRoot := filepath.Dir(target)
 	for _, mount := range resolution.Plan.Mounts {
-		inside := strings.HasPrefix(mount.Target, ompRoot+string(filepath.Separator))
+		inside := strings.HasPrefix(mount.Target, filepath.Dir(target)+string(filepath.Separator))
 		if inside && mount.Target != target && mount.Target != wantTarget {
 			t.Fatalf("unexpected mount under %q: %#v", ompRoot, mount)
 		}
@@ -781,7 +785,7 @@ func TestResolveOMPLeaseBind(t *testing.T) {
 		t.Fatalf("Resolve materialized the lease directory: %v", err)
 	}
 
-	project, config, agent, _ = ompResolveInput(t, false)
+	project, config, agent, _ := ompResolveInput(t, false)
 	resolution, err = Resolve(project, config, config)
 	if err != nil {
 		t.Fatal(err)
@@ -836,6 +840,51 @@ func TestResolveOMPLeaseBindFollowsCanonicalSource(t *testing.T) {
 	}
 	if findMountIndex(resolution.Plan.Mounts, BindMount{Source: wantSource, Target: wantTarget}) < 0 {
 		t.Fatalf("Mounts = %#v, want %q -> %q", resolution.Plan.Mounts, wantSource, wantTarget)
+	}
+}
+
+// TestResolveOMPLeaseBindIgnoresSymlinkedAgentDir covers ~/.omp as a real directory with only ~/.omp/agent a
+// symlink, as GNU stow leaves it: host OMP keeps its leases under the real ~/.omp, never beside the link target.
+func TestResolveOMPLeaseBindIgnoresSymlinkedAgentDir(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	dotfiles := filepath.Join(base, "dotfiles", "omp", "agent")
+	ompHome := filepath.Join(base, "home", ".omp")
+	for _, dir := range []string{dotfiles, ompHome} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	target := filepath.Join(ompHome, "agent")
+	if err := os.Symlink(dotfiles, target); err != nil {
+		t.Fatal(err)
+	}
+	canonicalAgent, err := filepath.EvalSymlinks(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	canonicalHome, err := filepath.EvalSymlinks(ompHome)
+	if err != nil {
+		t.Fatal(err)
+	}
+	project, config, _, _ := ompResolveInput(t, false)
+	config.Common.Mounts = append(config.Common.Mounts, projectenv.MountConfig{
+		Role: projectenv.RoleOMPState, Source: canonicalAgent, Target: target,
+	})
+	resolution, err := Resolve(project, config, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantSource := filepath.Join(canonicalHome, "run", "session-owners")
+	wantTarget := filepath.Join(ompHome, "run", "session-owners")
+	if resolution.Plan.OMPLeaseDir != wantSource {
+		t.Fatalf("OMPLeaseDir = %q, want %q under the real ~/.omp", resolution.Plan.OMPLeaseDir, wantSource)
+	}
+	if findMountIndex(resolution.Plan.Mounts, BindMount{Source: wantSource, Target: wantTarget}) < 0 {
+		t.Fatalf("Mounts = %#v, want %q -> %q", resolution.Plan.Mounts, wantSource, wantTarget)
+	}
+	if _, err := os.Lstat(filepath.Join(base, "dotfiles", "omp", "run")); !os.IsNotExist(err) {
+		t.Fatalf("Resolve created a run directory beside the symlink target: %v", err)
 	}
 }
 

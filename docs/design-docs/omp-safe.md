@@ -153,6 +153,9 @@ Resolution:
   `omp_state` explicitly fails with the existing "mount role is unavailable" error, extended with the same cause. The
   result depends on the terminal's environment, as OMP's own choice does.
 - Host `PI_CONFIG_DIR`, `PI_CODING_AGENT_DIR`, `PI_CODING_AGENT_SESSION_DIR`, and `OMP_PROFILE` are not honored.
+- The lease directory is derived from `~/.omp` itself, as host OMP derives it: its host source is
+  `<canonical ~/.omp>/run/session-owners`, never a path beside the canonical agent directory. With `~/.omp` a real
+  directory and only `~/.omp/agent` a symlink, as GNU stow leaves it, the leases stay under the real `~/.omp`.
 - The lease directory, and a missing `~/.omp/run` above it, are created on the host with mode `0700` when a cold
   container is created and when a persistent container is restarted, as the worktree registry and the `.agents-safe`
   directory are today. Resolution itself creates nothing.
@@ -481,7 +484,8 @@ path.
 - Resolver tests: `omp_state` present, absent, and omitted from a full mount snapshot; on an XDG host (variable set
   and `<value>/omp` present) treated as absent by the default resolver, and an explicit snapshot entry failing with
   the XDG cause; `~/.local/share/omp` with the variable unset not counted as XDG; one serialized entry; the lease bind
-  derived only with the role; no other `~/.omp` path mounted.
+  derived only with the role, from the canonical `~/.omp` when the whole directory or only `~/.omp/agent` is a
+  symlink; no other `~/.omp` path mounted.
 - Host-MCP tests: both user files; `disabledServers` and `enabledServers` read from `mcp.json` only and applied to
   the servers of both files; one name in both files (the `mcp.json` entry wins, a disabled or stdio one included);
   OMP's transport inference, including `command` with `url` and no `type`; an empty or blank file and a non-object

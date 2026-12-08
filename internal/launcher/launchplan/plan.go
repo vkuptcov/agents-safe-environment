@@ -284,6 +284,18 @@ var managedRolePolicies = map[projectenv.MountRole]rolePolicy{
 	projectenv.RoleHostMCPChannel:  {},
 }
 
+// hostOMPLeaseDir returns the session-lease directory host OMP uses. The role target is the host path
+// <home>/.omp/agent, because the container home is the host home path. Host OMP derives the directory from ~/.omp
+// itself, never from the agent directory, so a symlinked ~/.omp/agent must not move it beside the link target.
+func hostOMPLeaseDir(agentTarget string) (string, error) {
+	root := filepath.Dir(agentTarget)
+	canonical, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", fmt.Errorf("resolve host OMP directory %q: %w", root, err)
+	}
+	return filepath.Join(canonical, "run", "session-owners"), nil
+}
+
 // Resolve validates the typed logical mount snapshot and converts it into an ordered physical plan. Defaults define
 // the host-specific identity of every managed role; comments are documentation and do not affect comparison.
 func Resolve(
@@ -370,11 +382,14 @@ func ResolveWithHostHome(
 	logical = append(logical, logicalMount{mount: BindMount{
 		Source: launcherConfig, Target: launcherConfig, ReadOnly: true,
 	}})
-	// The lease directory sits beside the agent directory, so OMP can write its session leases without any other
-	// part of ~/.omp being mounted.
+	// The lease directory is the one host OMP uses, so OMP can write its session leases without any other part of
+	// ~/.omp being mounted.
 	ompLeaseDir := ""
 	if ompState, present := configRoles[projectenv.RoleOMPState]; present {
-		ompLeaseDir = filepath.Join(filepath.Dir(ompState.Source), "run", "session-owners")
+		ompLeaseDir, err = hostOMPLeaseDir(ompState.Target)
+		if err != nil {
+			return Resolution{}, err
+		}
 		logical = append(logical, logicalMount{mount: BindMount{
 			Source: ompLeaseDir,
 			Target: filepath.Join(filepath.Dir(ompState.Target), "run", "session-owners"),
