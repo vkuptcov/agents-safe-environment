@@ -142,7 +142,7 @@ func Run(ctx context.Context, cfg Config, args []string, stdout, stderr io.Write
 	updateCommand := "agents-safe init --update"
 	if flags.Changed("project") {
 		// Run from another directory, the bare command would update that directory's worktree instead.
-		updateCommand += " --project " + project.WorktreeRoot
+		updateCommand += " --project " + shellWord(project.WorktreeRoot)
 	}
 	printDegradationWarnings(cfg, resolved, updateCommand, stderr)
 	command := invocation
@@ -197,8 +197,31 @@ func printDegradationWarnings(cfg Config, resolved ResolvedConfig, updateCommand
 		for _, degradation := range resolved.Degradations {
 			roles = append(roles, string(degradation.Role))
 		}
-		fmt.Fprintf(stderr, "%s: run %q to add mount roles: %s\n", cfg.Name, updateCommand, strings.Join(roles, ", "))
+		fmt.Fprintf(stderr, "%s: run %s to add mount roles: %s\n", cfg.Name, displayedCommand(updateCommand),
+			strings.Join(roles, ", "))
 	}
+}
+
+// shellLiteral holds the characters a POSIX shell takes literally in an argument word.
+const shellLiteral = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_./+-:@%,="
+
+// shellWord writes value as one POSIX shell word: bare when every character is in shellLiteral, else in single
+// quotes, which keep every character but a single quote; that one closes the quotes, is escaped, and reopens them.
+func shellWord(value string) string {
+	special := func(char rune) bool { return !strings.ContainsRune(shellLiteral, char) }
+	if value != "" && !strings.ContainsFunc(value, special) {
+		return value
+	}
+	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
+}
+
+// displayedCommand sets a command off in double quotes, the hint's form, unless it holds a double quote of its own,
+// which would make the quoted form ambiguous to read.
+func displayedCommand(command string) string {
+	if strings.Contains(command, `"`) {
+		return command
+	}
+	return `"` + command + `"`
 }
 
 // errorExitCode returns the launch error's own exit code when it carries one, so a failed command's

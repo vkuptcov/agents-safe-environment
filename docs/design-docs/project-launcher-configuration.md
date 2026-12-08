@@ -757,6 +757,10 @@ Where the developer learns about it:
   <binary>: run "agents-safe init --update --project /work/project" to add mount roles: cline_state
   ```
 
+  The worktree root is one POSIX shell word, so the command can be pasted: it stays bare when it holds only letters,
+  digits, and `_./+-:@%,=`; otherwise it is single-quoted, with each `'` written as `'\''`
+  (`--project '/work/my repo'`). A root that holds `"` is printed without the outer double quotes.
+
   A launch never reads OMP configuration, so it does not report host ports. It runs no extra check either, so it can
   name a role that `--update` then drops.
 - `agents-safe init` on a worktree whose `config.toml` exists prints the available updates and the command, and does
@@ -782,8 +786,12 @@ Where the developer learns about it:
 
 The checks a launch applies, used for the roles offered and for the result of `--update`: the configuration resolves
 to a launch plan, and it passes the read-only part of a new session's host-forwarding preflight. That part reads the
-MCP sources the plan enables, as a launch does, and validates the creation set they form with `[host_ports]`. The
-channel check is not part of it: it depends on the terminal that launches, not on the configuration.
+MCP sources the plan enables, as a launch does, and validates the creation set they form with `[host_ports]`. When
+that set needs the host MCP channel, as a cold launch decides it (discovered MCP endpoints, or `[host_ports]` entries
+other than the built-in port alone), the channel must be available to the terminal that runs init; otherwise the
+check fails with the launch's own error, for example `XDG_RUNTIME_DIR is not set ...`. A role whose addition makes
+the channel required is then dropped with that cause, and `--update` on a configuration that already needs it fails.
+An empty set or the built-in port alone does not need the channel: a cold launch only warns, and the check passes.
 
 `agents-safe init --update`:
 
@@ -871,13 +879,14 @@ code.
   symlink-aware configured-source checks, and cache/tmpfs overlap rejection.
 - An invalid or stale mount snapshot fails before Docker creation.
 - Configuration updates: a launch prints the update line only for omitted roles the host default offers, with
-  `--project` when the launch had it; init on an existing `config.toml` lists available roles and ports, prints a
-  line for each role whose addition fails resolution or the MCP preflight, and leaves the file unchanged;
+  `--project` when the launch had it, shell-quoted when the root needs it; init on an existing `config.toml` lists
+  available roles and ports, prints a line for each role whose addition fails resolution, the MCP preflight, or a
+  required channel this terminal cannot make (not for the built-in port alone), and leaves the file unchanged;
   `--update` appends roles in canonical order, appends or extends `[host_ports]` (bare and quoted headers,
   indentation, CRLF), preserves existing text byte for byte, refuses inline values with hand-add blocks (also over a
   `common.toml` section), refuses symlinks and a result a launch rejects without blocks, fails on a current
   configuration a launch rejects, does not say "up to date" after a hiding skip, keeps the file mode, is idempotent,
-  and names the host only for `EROFS`.
+  and names the host only for `EROFS` from either writer.
 - Creation-time fingerprints are stable, exclude comments and command argv, and cover every immutable config field.
 - Schema version 4 fingerprints include canonical cache entries and both implicit product volumes; since schema 10
   the host-MCP endpoint set is not hashed. Product argv and executable versions remain excluded.

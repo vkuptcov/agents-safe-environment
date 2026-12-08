@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/vkuptcov/agents-safe-environment/internal/cli"
@@ -483,7 +485,7 @@ func TestInitUpdateRefusesInlineValueAndPrintsBlocks(t *testing.T) {
 
 // TestInitUpdateInUnwritableDirectoryReportsThePermission: an unwritable .agents-safe on the host is a permission
 // problem, not a session, so the error is the plain cause without the host hint. The hint for a read-only file
-// system is covered by projectenv.TestReadOnlyUpdateErrorNamesTheFileAndTheHost.
+// system is covered by TestInitUpdateNamesTheHostOnReadOnlyFileSystem.
 func TestInitUpdateInUnwritableDirectoryReportsThePermission(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct {
@@ -512,6 +514,65 @@ func TestInitUpdateInUnwritableDirectoryReportsThePermission(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestInitUpdateNamesTheHostOnReadOnlyFileSystem: inside a session a write of init fails with EROFS. Under --update
+// the error of either writer says to run the update on the host; plain init reports the plain cause. Not parallel: it
+// replaces the package's writers, and the parallel tests run only after it has restored them.
+func TestInitUpdateNamesTheHostOnReadOnlyFileSystem(t *testing.T) {
+	const hint = `; run "agents-safe init --update" on the host`
+	readOnly := func(path string) error { return &fs.PathError{Op: "open", Path: path, Err: syscall.EROFS} }
+	lazyFails := func(root string, _, _ func() (projectenv.ProjectConfig, error)) (projectenv.Initialization, error) {
+		return projectenv.Initialization{}, readOnly(filepath.Join(root, projectenv.Directory, "Dockerfile.sample"))
+	}
+	applyFails := func(project gitproject.Project, _ launcher.HostEnvironment, _ func(string) (string, bool),
+		_ launchcli.ConfigUpdate) error {
+		return readOnly(filepath.Join(project.WorktreeRoot, projectenv.Directory, projectenv.ConfigName))
+	}
+	for name, test := range map[string]struct {
+		replace func(t *testing.T)
+		update  bool
+		want    string
+	}{
+		"creating a file": {
+			replace: func(t *testing.T) { replaceWriter(t, &initializeLazy, lazyFails) },
+			update:  true,
+			want:    "cannot update .agents-safe/Dockerfile.sample: open ",
+		},
+		"creating a file without --update": {
+			replace: func(t *testing.T) { replaceWriter(t, &initializeLazy, lazyFails) },
+			want:    "open ",
+		},
+		"applying the update": {
+			replace: func(t *testing.T) { replaceWriter(t, &applyConfigUpdate, applyFails) },
+			update:  true,
+			want:    "cannot update .agents-safe/config.toml: open ",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fixture := newInitFixture(t)
+			fixture.init(t)
+			test.replace(t)
+			flags := []string{}
+			if test.update {
+				flags = append(flags, "--update")
+			}
+			_, stderr, exit := fixture.run(flags...)
+			if exit != 1 || !strings.HasPrefix(stderr, "agents-safe init: "+test.want) ||
+				!strings.Contains(stderr, "read-only file system") || strings.HasSuffix(stderr, hint+"\n") != test.update {
+				t.Fatalf("exit = %d, stderr = %q; want 1 and %q, with the host hint only under --update", exit,
+					stderr, test.want)
+			}
+		})
+	}
+}
+
+// replaceWriter sets *writer to replacement for the rest of the test.
+func replaceWriter[T any](t *testing.T, writer *T, replacement T) {
+	t.Helper()
+	saved := *writer
+	*writer = replacement
+	t.Cleanup(func() { *writer = saved })
 }
 
 // makeReadOnly removes write permission from dir for the test, and skips the test when that does not stop writes,

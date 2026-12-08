@@ -135,7 +135,7 @@ func TestApplyConfigUpdateAppendsRolesAndSection(t *testing.T) {
 	fixture := newConfigUpdateFixture(t)
 	before := fixture.snapshot(t, "", projectenv.RoleOMPState, projectenv.RoleClineState)
 	fixture.models(t, map[string]string{"strata": "http://127.0.0.1:47831/v1"})
-	if err := ApplyConfigUpdate(fixture.input.Project, fixture.host, fixture.detect(t)); err != nil {
+	if err := fixture.apply(fixture.detect(t)); err != nil {
 		t.Fatalf("ApplyConfigUpdate() error = %v", err)
 	}
 	after, err := os.ReadFile(fixture.configPath())
@@ -173,7 +173,7 @@ func TestApplyConfigUpdateInsertsIntoExistingSection(t *testing.T) {
 	fixture := newConfigUpdateFixture(t)
 	fixture.snapshot(t, "\n[host_ports]\nweb = 8080\n")
 	fixture.models(t, map[string]string{"strata": "http://127.0.0.1:47831/v1"})
-	if err := ApplyConfigUpdate(fixture.input.Project, fixture.host, fixture.detect(t)); err != nil {
+	if err := fixture.apply(fixture.detect(t)); err != nil {
 		t.Fatalf("ApplyConfigUpdate() error = %v", err)
 	}
 	after, err := os.ReadFile(fixture.configPath())
@@ -193,7 +193,7 @@ func TestApplyConfigUpdateRefusesInlineValueAndListsBlocks(t *testing.T) {
 	before = append([]byte(content), before...)
 	fixture.write(t, fixture.configPath(), string(before))
 	fixture.models(t, map[string]string{"strata": "http://127.0.0.1:47831/v1"})
-	err := ApplyConfigUpdate(fixture.input.Project, fixture.host, fixture.detect(t))
+	err := fixture.apply(fixture.detect(t))
 	if err == nil {
 		t.Fatal("ApplyConfigUpdate() error = nil, want a refusal")
 	}
@@ -218,7 +218,7 @@ func TestApplyConfigUpdateFailsOnConfigurationThatDoesNotResolve(t *testing.T) {
 	t.Parallel()
 	fixture := newConfigUpdateFixture(t)
 	fixture.write(t, fixture.configPath(), "[common]\nmounts = []\n")
-	err := ApplyConfigUpdate(fixture.input.Project, fixture.host, ConfigUpdate{})
+	err := fixture.apply(ConfigUpdate{})
 	if err == nil || !strings.Contains(err.Error(), "required mount role") {
 		t.Fatalf("ApplyConfigUpdate() error = %v, want the resolution failure", err)
 	}
@@ -289,7 +289,7 @@ func TestApplyConfigUpdateRefusesRoleALaunchRejects(t *testing.T) {
 	before := fixture.snapshot(t, "", projectenv.RoleClineState)
 	fixture.clineSettings(t, "{not json")
 	update := ConfigUpdate{Roles: []projectenv.MountConfig{fixture.mount(t, projectenv.RoleClineState)}}
-	err := ApplyConfigUpdate(fixture.input.Project, fixture.host, update)
+	err := fixture.apply(update)
 	if err == nil || !strings.HasPrefix(err.Error(), "cannot update .agents-safe/config.toml: ") ||
 		!strings.Contains(err.Error(), "cline_mcp_settings.json") || strings.Contains(err.Error(), "by hand") {
 		t.Fatalf("ApplyConfigUpdate() error = %v, want the preflight cause without blocks", err)
@@ -311,7 +311,7 @@ func TestApplyConfigUpdateFailsWhenDiscoverySkipsOnAConfigurationALaunchRejects(
 	if !update.Empty() || update.Ports.Skipped == "" {
 		t.Fatalf("update = %#v, want only a skip", update)
 	}
-	err := ApplyConfigUpdate(fixture.input.Project, fixture.host, update)
+	err := fixture.apply(update)
 	if err == nil || !strings.Contains(err.Error(), "both need container listener 127.0.0.1:9001") {
 		t.Fatalf("ApplyConfigUpdate() error = %v, want the collision", err)
 	}
@@ -329,7 +329,7 @@ func TestApplyConfigUpdateInsertsIntoCRLFIndentedSection(t *testing.T) {
 	before := strings.ReplaceAll(string(snapshot), "\n", "\r\n")
 	fixture.write(t, fixture.configPath(), before)
 	fixture.models(t, map[string]string{"strata": "http://127.0.0.1:47831/v1"})
-	if err := ApplyConfigUpdate(fixture.input.Project, fixture.host, fixture.detect(t)); err != nil {
+	if err := fixture.apply(fixture.detect(t)); err != nil {
 		t.Fatalf("ApplyConfigUpdate() error = %v", err)
 	}
 	header := "[\"host_ports\"] # forwarded\r\n"
@@ -364,7 +364,7 @@ func TestApplyConfigUpdateHandAddBlocksOverCommonSection(t *testing.T) {
 	if !update.Ports.FromCommon || len(update.Roles) != 1 {
 		t.Fatalf("update = %#v, want omp_state and ports over the common.toml section", update)
 	}
-	err := ApplyConfigUpdate(fixture.input.Project, fixture.host, update)
+	err := fixture.apply(update)
 	if err == nil {
 		t.Fatal("ApplyConfigUpdate() error = nil, want a refusal")
 	}
@@ -376,4 +376,117 @@ func TestApplyConfigUpdateHandAddBlocksOverCommonSection(t *testing.T) {
 	if after := fixture.readConfig(t); string(after) != before {
 		t.Fatalf("config.toml changed:\n%s", after)
 	}
+}
+
+// withoutRuntimeDir makes the fixture's terminal one without XDG_RUNTIME_DIR, where no host MCP channel can be made.
+func (fixture *configUpdateFixture) withoutRuntimeDir() {
+	fixture.input.LookupEnv = func(string) (string, bool) { return "", false }
+}
+
+const clineLoopbackServer = `{"mcpServers": {"idea": {"url": "http://127.0.0.1:64342/stream"}}}`
+
+// noChannelRefusal starts the error --update gives where a cold launch would fail for want of a channel.
+const noChannelRefusal = "cannot update .agents-safe/config.toml: XDG_RUNTIME_DIR is not set"
+
+// TestDetectConfigUpdateDropsRoleThatNeedsAnUnavailableChannel: a role that brings the first MCP endpoint makes the
+// channel required, so without one a cold launch fails and the role is dropped with that launch's error; with a
+// channel the same role is added.
+func TestDetectConfigUpdateDropsRoleThatNeedsAnUnavailableChannel(t *testing.T) {
+	t.Parallel()
+	fixture := newConfigUpdateFixture(t)
+	before := fixture.snapshot(t, "", projectenv.RoleClineState)
+	fixture.clineSettings(t, clineLoopbackServer)
+	fixture.withoutRuntimeDir()
+	update := fixture.detect(t)
+	if update.Roles != nil || len(update.Dropped) != 1 || update.Dropped[0].Role != projectenv.RoleClineState ||
+		!strings.HasPrefix(update.Dropped[0].Cause, "XDG_RUNTIME_DIR is not set") {
+		t.Fatalf("update = %#v, want cline_state dropped with the channel error", update)
+	}
+	err := fixture.apply(update)
+	if err != nil {
+		t.Fatalf("ApplyConfigUpdate() error = %v", err)
+	}
+	if after := fixture.readConfig(t); !bytes.Equal(before, after) {
+		t.Fatalf("config.toml changed:\n%s", after)
+	}
+
+	withChannel := newConfigUpdateFixture(t)
+	withChannel.snapshot(t, "", projectenv.RoleClineState)
+	withChannel.clineSettings(t, clineLoopbackServer)
+	update = withChannel.detect(t)
+	want := []projectenv.MountConfig{withChannel.mount(t, projectenv.RoleClineState)}
+	if !reflect.DeepEqual(update.Roles, want) || update.Dropped != nil {
+		t.Fatalf("update = %#v, want cline_state added", update)
+	}
+	err = withChannel.apply(update)
+	if err != nil {
+		t.Fatalf("ApplyConfigUpdate() error = %v", err)
+	}
+	if !slices.Contains(withChannel.load(t).Common.Mounts, want[0]) {
+		t.Fatal("cline_state was not written")
+	}
+}
+
+// TestApplyConfigUpdateRefusesRoleThatNeedsAnUnavailableChannel: the result of an update must pass the channel
+// check a cold launch from this terminal applies.
+func TestApplyConfigUpdateRefusesRoleThatNeedsAnUnavailableChannel(t *testing.T) {
+	t.Parallel()
+	fixture := newConfigUpdateFixture(t)
+	before := fixture.snapshot(t, "", projectenv.RoleClineState)
+	fixture.clineSettings(t, clineLoopbackServer)
+	fixture.withoutRuntimeDir()
+	update := ConfigUpdate{Roles: []projectenv.MountConfig{fixture.mount(t, projectenv.RoleClineState)}}
+	err := fixture.apply(update)
+	if err == nil || !strings.HasPrefix(err.Error(), noChannelRefusal) {
+		t.Fatalf("ApplyConfigUpdate() error = %v, want the channel error", err)
+	}
+	if after := fixture.readConfig(t); !bytes.Equal(before, after) {
+		t.Fatalf("config.toml changed:\n%s", after)
+	}
+}
+
+// TestApplyConfigUpdateFailsOnConfigurationThatNeedsAnUnavailableChannel: a current configuration a cold launch from
+// this terminal already rejects offers nothing, and --update fails with the launch's cause.
+func TestApplyConfigUpdateFailsOnConfigurationThatNeedsAnUnavailableChannel(t *testing.T) {
+	t.Parallel()
+	fixture := newConfigUpdateFixture(t)
+	before := fixture.snapshot(t, "")
+	fixture.clineSettings(t, clineLoopbackServer)
+	fixture.withoutRuntimeDir()
+	update := fixture.detect(t)
+	if !update.Empty() || update.Dropped != nil {
+		t.Fatalf("update = %#v, want nothing", update)
+	}
+	err := fixture.apply(update)
+	if err == nil || !strings.HasPrefix(err.Error(), noChannelRefusal) {
+		t.Fatalf("ApplyConfigUpdate() error = %v, want the channel error", err)
+	}
+	if after := fixture.readConfig(t); !bytes.Equal(before, after) {
+		t.Fatalf("config.toml changed:\n%s", after)
+	}
+}
+
+// TestApplyConfigUpdateWithoutChannelForBuiltinPortOnly: the built-in port alone does not need the channel, so a
+// cold launch only warns and an update is not refused for it.
+func TestApplyConfigUpdateWithoutChannelForBuiltinPortOnly(t *testing.T) {
+	t.Parallel()
+	fixture := newConfigUpdateFixture(t)
+	fixture.snapshot(t, "", projectenv.RoleClineState)
+	fixture.withoutRuntimeDir()
+	update := fixture.detect(t)
+	want := []projectenv.MountConfig{fixture.mount(t, projectenv.RoleClineState)}
+	if !reflect.DeepEqual(update.Roles, want) || update.Dropped != nil {
+		t.Fatalf("update = %#v, want cline_state added", update)
+	}
+	if err := fixture.apply(update); err != nil {
+		t.Fatalf("ApplyConfigUpdate() error = %v", err)
+	}
+	if !slices.Contains(fixture.load(t).Common.Mounts, want[0]) {
+		t.Fatal("cline_state was not written")
+	}
+}
+
+// apply runs ApplyConfigUpdate from the fixture's terminal.
+func (fixture *configUpdateFixture) apply(update ConfigUpdate) error {
+	return ApplyConfigUpdate(fixture.input.Project, fixture.host, fixture.input.LookupEnv, update)
 }

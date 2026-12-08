@@ -415,26 +415,39 @@ func TestRunPrintsProductWarnings(t *testing.T) {
 }
 
 // TestRunSuggestsInitUpdateForTheLaunchedProject: a launch given --project names the worktree root in the hint, so
-// the command updates the worktree that was launched, not the current directory's.
+// the command updates the worktree that was launched, not the current directory's. The root is one shell word, so
+// the command can be pasted; a root with a double quote drops the outer quotes, which could not hold it.
 func TestRunSuggestsInitUpdateForTheLaunchedProject(t *testing.T) {
 	t.Parallel()
-	stderr := new(bytes.Buffer)
-	deps := dependenciesFor(&clitest.RecordingLauncher{})
-	deps.Discover = func(_ context.Context, path string) (gitproject.Project, error) {
-		return gitproject.Project{RequestedDir: path, WorktreeRoot: "/other/repo"}, nil
-	}
-	deps.ResolveConfig = func(gitproject.Project, string, launchplan.Overrides) (cli.ResolvedConfig, error) {
-		resolved := testResolvedConfig()
-		resolved.Degradations = []launchplan.Degradation{{Role: projectenv.RoleCodexHome}}
-		return resolved, nil
-	}
-	args := []string{"--project", "/other/repo/sub", "cmd"}
-	if exit := cli.Run(context.Background(), testConfig(), args, new(bytes.Buffer), stderr, deps); exit != 0 {
-		t.Fatalf("Run() = %d", exit)
-	}
-	want := "test-safe: run \"agents-safe init --update --project /other/repo\" to add mount roles: codex_home\n"
-	if !strings.HasSuffix(stderr.String(), want) {
-		t.Fatalf("stderr = %q, want suffix %q", stderr.String(), want)
+	for name, test := range map[string]struct{ root, command string }{
+		"plain":           {"/other/repo", `"agents-safe init --update --project /other/repo"`},
+		"safe characters": {"/w/a+b-c:d@e%f,g=h_i.j", `"agents-safe init --update --project /w/a+b-c:d@e%f,g=h_i.j"`},
+		"space":           {"/work/my repo", `"agents-safe init --update --project '/work/my repo'"`},
+		"apostrophe":      {"/work/it's", `"agents-safe init --update --project '/work/it'\''s'"`},
+		"metacharacters":  {"/work/$x;y\\z", `"agents-safe init --update --project '/work/$x;y\z'"`},
+		"double quote":    {`/work/a"b`, `agents-safe init --update --project '/work/a"b'`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			stderr := new(bytes.Buffer)
+			deps := dependenciesFor(&clitest.RecordingLauncher{})
+			deps.Discover = func(_ context.Context, path string) (gitproject.Project, error) {
+				return gitproject.Project{RequestedDir: path, WorktreeRoot: test.root}, nil
+			}
+			deps.ResolveConfig = func(gitproject.Project, string, launchplan.Overrides) (cli.ResolvedConfig, error) {
+				resolved := testResolvedConfig()
+				resolved.Degradations = []launchplan.Degradation{{Role: projectenv.RoleCodexHome}}
+				return resolved, nil
+			}
+			args := []string{"--project", test.root + "/sub", "cmd"}
+			if exit := cli.Run(context.Background(), testConfig(), args, new(bytes.Buffer), stderr, deps); exit != 0 {
+				t.Fatalf("Run() = %d", exit)
+			}
+			want := "test-safe: run " + test.command + " to add mount roles: codex_home\n"
+			if !strings.HasSuffix(stderr.String(), want) {
+				t.Fatalf("stderr = %q, want suffix %q", stderr.String(), want)
+			}
+		})
 	}
 }
 

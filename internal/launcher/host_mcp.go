@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -180,11 +181,16 @@ func (attempt *launchAttempt) planHostMCP() error {
 }
 
 // CheckHostMCP runs the read-only part of a cold launch's forwarding preflight for a resolved plan and the
-// configuration it came from: it discovers the MCP endpoints of the enabled product sources and validates the
-// creation set they form with the configured host ports. The error is the one a new session would fail on. Disabled
-// forwarding reads no product file and passes. The channel check is left out: it depends on the launching terminal,
-// not on the configuration.
-func CheckHostMCP(plan launchplan.Plan, hostHome string, config projectenv.ProjectConfig) error {
+// configuration it came from: it discovers the MCP endpoints of the enabled product sources, validates the creation
+// set they form with the configured host ports, and, when that set needs the channel, checks that a launch from the
+// terminal lookupEnv reads could make one. The error is the one a new session would fail on. Disabled forwarding
+// reads no product file and passes.
+func CheckHostMCP(
+	plan launchplan.Plan,
+	hostHome string,
+	config projectenv.ProjectConfig,
+	lookupEnv func(string) (string, bool),
+) error {
 	if forwardingDisabled(config.Common.NoHostPorts, plan) {
 		return nil
 	}
@@ -193,8 +199,12 @@ func CheckHostMCP(plan launchplan.Plan, hostHome string, config projectenv.Proje
 		return err
 	}
 	ports, builtin := projectenv.ResolveHostPorts(config)
-	_, _, err = mergeCreationSet(discovered, growableSet(ports), builtin)
-	return err
+	growable := growableSet(ports)
+	set, _, err := mergeCreationSet(discovered, growable, builtin)
+	if err != nil || !channelRequired(discovered, growable, builtin) {
+		return err
+	}
+	return hostmcp.ChannelAvailable(lookupEnv, ProjectKey(os.Getuid(), plan.ProjectRoot), set.Endpoints)
 }
 
 // growableSet is the endpoint set of the [host_ports] entries.
@@ -252,8 +262,7 @@ func (attempt *launchAttempt) chooseColdChannel() (withChannel bool, err error) 
 	if plan.channelErr == nil {
 		return true, nil
 	}
-	explicit := !plan.discovered.Empty() || (!attempt.hostPortsBuiltin && !plan.growable.Empty())
-	if explicit {
+	if channelRequired(plan.discovered, plan.growable, attempt.hostPortsBuiltin) {
 		return false, plan.channelErr
 	}
 	if attempt.hostPortsBuiltin {
@@ -262,6 +271,12 @@ func (attempt *launchAttempt) chooseColdChannel() (withChannel bool, err error) 
 	fmt.Fprintln(attempt.docker.Stderr,
 		"warning: no host port channel is available; this session cannot forward ports added later")
 	return false, nil
+}
+
+// channelRequired reports that a new session cannot do without the channel: it has explicit endpoints to forward,
+// discovered MCP endpoints or configured host ports other than the built-in one.
+func channelRequired(discovered, growable hostmcp.Set, builtin bool) bool {
+	return !discovered.Empty() || (!builtin && !growable.Empty())
 }
 
 // warnBuiltinHostPort reports that the built-in host port is not forwarded and why.

@@ -108,6 +108,12 @@ func productionDependencies() commandDependencies {
 	}
 }
 
+// The two writers of init. They are variables only so a test can make them fail as a read-only file system does.
+var (
+	initializeLazy    = projectenv.InitializeLazy
+	applyConfigUpdate = launchcli.ApplyConfigUpdate
+)
+
 // initializer creates the missing project-environment files. Each provider runs only for its missing file and
 // shares one host snapshot; cache discovery runs solely for a missing config.toml. A new config.toml receives the
 // proposed OMP host ports; for an existing one the available updates are detected and, with --update, applied.
@@ -152,7 +158,7 @@ func initializer(
 			}
 			return config, nil
 		}
-		initialization, err := projectenv.InitializeLazy(project.WorktreeRoot, portable, local)
+		initialization, err := initializeLazy(project.WorktreeRoot, portable, local)
 		if err != nil {
 			if options.Update {
 				err = projectenv.ReadOnlyUpdateError(err)
@@ -175,7 +181,7 @@ func initializer(
 			return initializationResult{}, err
 		}
 		if options.Update {
-			if err := launchcli.ApplyConfigUpdate(project, host, result.Update); err != nil {
+			if err := applyConfigUpdate(project, host, lookupEnv, result.Update); err != nil {
 				return initializationResult{}, projectenv.ReadOnlyUpdateError(err)
 			}
 		}
