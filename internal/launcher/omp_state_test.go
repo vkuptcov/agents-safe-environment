@@ -30,6 +30,21 @@ func TestResolveHostEnvironmentOMPAgentDir(t *testing.T) {
 	if absent.OMPAgentDir != "" || absent.OMPStateUnavailable != "" {
 		t.Fatalf("absent = %q, cause %q", absent.OMPAgentDir, absent.OMPStateUnavailable)
 	}
+	// OMP installed but never run: ~/.omp exists without agent, so the role is absent with no cause.
+	if err := os.Mkdir(filepath.Join(home, ".omp"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	installed, err := resolveHostEnvironment(ompHostInputs(home, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if installed.OMPAgentDir != "" || installed.OMPStateUnavailable != "" {
+		t.Fatalf("installed = %q, cause %q", installed.OMPAgentDir, installed.OMPStateUnavailable)
+	}
+	entries, err := os.ReadDir(filepath.Join(home, ".omp"))
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("~/.omp entries = %v, %v, want untouched", entries, err)
+	}
 	agent := filepath.Join(home, ".omp", "agent")
 	if err := os.MkdirAll(agent, 0o700); err != nil {
 		t.Fatal(err)

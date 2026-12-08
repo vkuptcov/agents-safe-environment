@@ -209,7 +209,9 @@ func (docker *DockerLauncher) buildExecRequest(
 			})
 		}
 	}
-	environment = append(environment, dockercli.KeyValue{Key: "XDG_CACHE_HOME", Value: containerXDGCacheHome(docker.HostHome)})
+	environment = append(environment, dockercli.KeyValue{
+		Key: "XDG_CACHE_HOME", Value: containerXDGCacheHome(docker.HostHome),
+	})
 	environment = append(environment, clineSessionEnvironment(docker.HostHome, ProjectKey(docker.HostUID, plan.ProjectRoot))...)
 	for _, cache := range plan.DependencyCaches {
 		key, err := cache.EnvironmentKey()

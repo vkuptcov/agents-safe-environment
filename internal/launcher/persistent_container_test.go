@@ -335,6 +335,13 @@ func TestRestartMaterializesOMPLeaseDir(t *testing.T) {
 		{output: stoppedInspectionJSON(t, containerID, false, matchingLabels(t, plan, 1000))},
 		{output: []byte("name\n")}, // docker start
 	}}
+	startSawLease := false
+	runner.beforeCombined = func(arguments []string) {
+		if len(arguments) > 0 && arguments[0] == "start" {
+			info, err := os.Lstat(plan.OMPLeaseDir)
+			startSawLease = err == nil && info.IsDir()
+		}
+	}
 	if err := testDocker(runner).Launch(
 		context.Background(), plan, "image", []string{"true"}, launchplan.Options{},
 	); err != nil {
@@ -342,5 +349,8 @@ func TestRestartMaterializesOMPLeaseDir(t *testing.T) {
 	}
 	if info, err := os.Lstat(plan.OMPLeaseDir); err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
 		t.Fatalf("lease directory = %v, %v, want a 0700 directory recreated before the start", info, err)
+	}
+	if !startSawLease {
+		t.Fatal("docker start ran before the lease directory existed")
 	}
 }

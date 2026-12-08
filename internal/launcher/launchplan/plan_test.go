@@ -781,13 +781,16 @@ func TestResolveOMPLeaseBind(t *testing.T) {
 		t.Fatalf("Resolve materialized the lease directory: %v", err)
 	}
 
-	project, config, _, _ = ompResolveInput(t, false)
+	project, config, agent, _ = ompResolveInput(t, false)
 	resolution, err = Resolve(project, config, config)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if resolution.Plan.OMPLeaseDir != "" {
 		t.Fatalf("OMPLeaseDir = %q without omp_state, want empty", resolution.Plan.OMPLeaseDir)
+	}
+	if _, err := os.Lstat(filepath.Join(filepath.Dir(agent), "run")); !os.IsNotExist(err) {
+		t.Fatalf("Resolve created a run directory beside the agent directory: %v", err)
 	}
 	for _, mount := range resolution.Plan.Mounts {
 		if strings.Contains(mount.Target, ".omp") {

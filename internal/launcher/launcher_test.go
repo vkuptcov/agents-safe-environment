@@ -641,6 +641,8 @@ type fakeCommandRunner struct {
 	combinedCalls [][]string
 	runCalls      [][]string
 	runErrors     []error
+	// beforeCombined, when set, observes each combined-output call before it is answered.
+	beforeCombined func(arguments []string)
 }
 
 func (runner *fakeCommandRunner) CombinedOutput(_ context.Context, name string, arguments ...string) ([]byte, error) {
@@ -653,6 +655,9 @@ func (runner *fakeCommandRunner) CombinedOutput(_ context.Context, name string, 
 		return []byte(runner.psOutput), runner.psError
 	}
 	runner.combinedCalls = append(runner.combinedCalls, append([]string{name}, arguments...))
+	if runner.beforeCombined != nil {
+		runner.beforeCombined(arguments)
+	}
 	if len(runner.outputs) == 0 {
 		return nil, errors.New("unexpected CombinedOutput call")
 	}
