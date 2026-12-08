@@ -182,7 +182,7 @@ sources. Repository-level Cline configuration (`.clinerules` and similar) never 
 
 ### 6. Shared Session Contract
 
-Every cold session receives all three executable volumes and all resolved state mounts, so the creating product never
+Every cold session receives every executable volume and all resolved state mounts, so the creating product never
 determines whether another can join.
 
 The new implicit volume and the new `cline_state` role increment the fingerprint `schema_version`. Every container

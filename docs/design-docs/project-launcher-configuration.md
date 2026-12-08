@@ -6,7 +6,7 @@ Scope:
 
 - the generated `.agents-safe/config.toml` schema;
 - the tracked, portable `.agents-safe/common.toml` layer;
-- project-config and CLI precedence for `codex-safe`, `claude-safe`, `cline-safe`, and `agents-safe`;
+- project-config and CLI precedence for `codex-safe`, `claude-safe`, `cline-safe`, `omp-safe`, and `agents-safe`;
 - `.agents-safe/.gitignore` creation.
 
 Image builds remain owned by [Project-Specific Agent Environments](project-environments.md). Mount topology and
@@ -53,6 +53,7 @@ resolution begins.
 | Codex | `arguments = ['--sandbox', 'danger-full-access']` | Use the Sysbox container as the sandbox boundary. |
 | Claude | `arguments = ['--permission-mode', 'auto']` | Delegate permission decisions to Claude Code's automatic mode. |
 | Cline | `arguments = []` | Run Cline as is. |
+| OMP | `arguments = []` | Run OMP as is; its default approval mode is already `yolo`. |
 | Agents | no default argv | Require a command on every `agents-safe` invocation. |
 | Host ports | no section: `ollama = 11434` | Forward host Ollama; see [the design](host-port-forwarding.md). |
 
@@ -118,6 +119,9 @@ arguments = ["--sandbox", "danger-full-access"]
 arguments = ["--permission-mode", "auto"]
 
 [cline]
+arguments = []
+
+[omp]
 arguments = []
 
 [agents]
@@ -225,7 +229,7 @@ but a host-path change requires the user to update the file rather than silently
 ```
 
 `Dockerfile.sample` is an embedded text resource. `common.toml` is the TOML serialization of the portable typed
-defaults: every `[common]` scalar plus the `[codex]`, `[claude]`, `[cline]`, and `[agents]` sections.
+defaults: every `[common]` scalar plus the `[codex]`, `[claude]`, `[cline]`, `[omp]`, and `[agents]` sections.
 It never contains `[host_ports]`. `config.toml` is the TOML serialization of the host-specific lists:
 `common.mounts`, the discovered `common.dependency_caches`, and `common.tmpfs_mounts` when set, plus, when init finds
 loopback ports in host OMP configuration, a `[host_ports]` section; init never writes portable keys into it, so a new
@@ -259,6 +263,7 @@ type ProjectConfig struct {
 	Codex  ProductConfig `toml:"codex"`
 	Claude ProductConfig `toml:"claude"`
 	Cline  ProductConfig `toml:"cline"`
+	OMP    ProductConfig `toml:"omp"`
 	Agents AgentsConfig  `toml:"agents"`
 	// HostPorts maps a name to a host loopback port. A nil map means no layer had the section.
 	HostPorts map[string]int `toml:"host_ports"`
@@ -458,7 +463,7 @@ The creation-time fingerprint is the SHA-256 digest of one versioned canonical s
 
 | Field | Canonical value |
 | --- | --- |
-| `schema_version` | Integer `10`; incremented whenever encoding or implicit creation behavior changes. |
+| `schema_version` | Integer `11`; incremented whenever encoding or implicit creation behavior changes. |
 | `image_reference` | Resolved requested image reference, before resolving or building an immutable image ID. |
 | `image_override` | Explicit `--image` bypasses the project Dockerfile, even when its reference is unchanged. |
 | `mounts` | Ordered physical binds with validated `source`, absolute `target`, and `read_only`. |
@@ -505,6 +510,10 @@ unaffected project's creation contract is unchanged.
 | Field | Canonical value |
 | --- | --- |
 | `tmpfs_mounts` | Ordered target/mode/owned entries from config, proactive root reservation, and `pyvenv.cfg` discovery. |
+
+Schema version 11 adds the implicit read-only `agents-safe-omp` volume, the optional `omp_state` role, and the
+launcher-derived read-write bind of the OMP session-lease directory. Every session created by an earlier launcher
+mismatches once after the upgrade. See [Safe OMP Integration](omp-safe.md#7-shared-session-contract).
 
 Schema version 10 stops hashing the forwarded endpoint set, which a launch can grow after creation, and lets
 `no_host_ports` carry "forwarding disabled": the switch, `common.no_host_ports`, or an omitted `host_mcp_channel` role.
@@ -606,7 +615,7 @@ mounts without weakening their requested access mode. `role` makes validation in
 explains why access exists. Supported roles are:
 
 - `host_git_config`, `primary_checkout`, `common_git_dir`, `worktree`;
-- `codex_home`, `claude_home`, `claude_config`, `personal_skills`, `host_mcp_channel`;
+- `codex_home`, `claude_home`, `claude_config`, `cline_state`, `omp_state`, `personal_skills`, `host_mcp_channel`;
 - `additional` for an explicit user-added mount.
 
 Default roles have one fixed absence policy. `MountConfig.Comment` begins with `Required:` or `Optional:` so the
@@ -622,6 +631,8 @@ logical access modes; normalization may satisfy several logical roles with one p
 | `codex_home` | Host directory exists. | `rw` | Warn and continue. | Otherwise use ephemeral state. |
 | `claude_home` | Complete default state or explicit config directory exists. | `rw` | Warn and continue. | Otherwise use ephemeral Claude state. |
 | `claude_config` | Default `~/.claude.json` exists with `~/.claude`. | `rw` | Warn and continue. | Preserve native global configuration. |
+| `cline_state` | Host `~/.cline` exists. | `rw` | Warn and continue. | Otherwise use ephemeral Cline state. |
+| `omp_state` | Host `~/.omp/agent` exists and host OMP does not use the XDG layout. | `rw` | Warn and continue. | Otherwise use ephemeral OMP state. |
 | `personal_skills` | Skills directory exists. | `ro` | Warn and continue. | Otherwise omit personal skills. |
 | `host_mcp_channel` | Host MCP enabled. | `rw` | Warn and continue. | Project works without forwarded host services. |
 | `additional` | Never generated. | configured `ro` or `rw` | Ignore. | User-requested access only. |
@@ -641,6 +652,11 @@ already exposes the nested writable `.git` directory, so no separate `common_git
 registry guard remains. For a linked worktree, none of the three serialized roles or three derived guards is redundant.
 `docker inspect` therefore shows the normalized physical result, not necessarily one entry per serialized logical
 role; derived guards intentionally have no TOML role.
+
+One more bind is launcher-derived and has no TOML role: when `omp_state` resolves, the host OMP session-lease
+directory `<canonical ~/.omp>/run/session-owners` is bound `rw` at `<home>/.omp/run/session-owners`, so host and
+session OMP share session leases without sharing the rest of `~/.omp`. See
+[Safe OMP Integration](omp-safe.md#2-omp-state).
 
 The launcher stops when any of the three required project/Git roles is missing because the authoritative file no
 longer describes a complete topology that can be validated and normalized safely. It does not reconstruct a deleted
