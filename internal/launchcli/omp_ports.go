@@ -160,10 +160,15 @@ func SkippedOMPPorts(reason, homeDir, agentDir, worktreeRoot string, effective m
 	if !slices.ContainsFunc(candidates, func(candidate ompconfig.PortCandidate) bool { return !effective[candidate.Port] }) {
 		return OMPPortProposal{}
 	}
-	if homeDir != "" && homeDir != string(filepath.Separator) {
-		reason = strings.ReplaceAll(reason, homeDir+string(filepath.Separator), "~"+string(filepath.Separator))
+	return OMPPortProposal{Skipped: homeRelative(reason, homeDir)}
+}
+
+// homeRelative writes the paths below homeDir in text in the ~/ form, for init output.
+func homeRelative(text, homeDir string) string {
+	if homeDir == "" || homeDir == string(filepath.Separator) {
+		return text
 	}
-	return OMPPortProposal{Skipped: reason}
+	return strings.ReplaceAll(text, homeDir+string(filepath.Separator), "~"+string(filepath.Separator))
 }
 
 // uniqueName returns name, or name with the first numeric suffix from _2 on that taken does not hold. It runs once

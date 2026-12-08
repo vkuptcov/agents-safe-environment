@@ -3,9 +3,12 @@ package projectenv
 import (
 	"bytes"
 	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -113,16 +116,19 @@ func TestInsertHostPortsAfterHeader(t *testing.T) {
 func TestInsertHostPortsHeaderOnLastLineWithoutNewline(t *testing.T) {
 	t.Parallel()
 	got, err := InsertHostPorts([]byte("[host_ports]"), []HostPort{{Name: "a", Port: 1}})
-	if err != nil || string(got) != "[host_ports]\na = 1\n" {
+	if err != nil || string(got) != "[host_ports]\n  a = 1\n" {
 		t.Fatalf("got %q, %v", got, err)
 	}
 }
 
 func TestInsertHostPortsNeedsHeaderLine(t *testing.T) {
 	t.Parallel()
-	for _, content := range []string{"", "[common]\n", "host_ports = { a = 1 }\n", "# [host_ports]\n"} {
-		if _, err := InsertHostPorts([]byte(content), []HostPort{{Name: "a", Port: 2}}); err == nil {
-			t.Errorf("no header line in %q, but no error", content)
+	for _, content := range []string{
+		"", "[common]\n", "host_ports = { a = 1 }\n", "host_ports.a = 1\n", "# [host_ports]\n", "[\"host-ports\"]\n",
+	} {
+		_, err := InsertHostPorts([]byte(content), []HostPort{{Name: "a", Port: 2}})
+		if !errors.Is(err, ErrNoHostPortsHeader) {
+			t.Errorf("no header line in %q: error = %v, want ErrNoHostPortsHeader", content, err)
 		}
 	}
 }
@@ -158,7 +164,7 @@ func TestAppendHostPortsSectionSortedAfterBlankLine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "[codex]\narguments = []\n\n[host_ports]\na = 1\nollama = 11434\nzeta = 9\n"
+	want := "[codex]\narguments = []\n\n[host_ports]\n  a = 1\n  ollama = 11434\n  zeta = 9\n"
 	if string(got) != want {
 		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
 	}
@@ -312,13 +318,130 @@ func TestWriteLocalConfigReadOnlyDirectory(t *testing.T) {
 	if !errors.Is(err, os.ErrPermission) {
 		t.Errorf("error %v does not wrap the cause", err)
 	}
-	wants := []string{"cannot update .agents-safe/config.toml", `run "agents-safe init --update" on the host`}
-	for _, want := range wants {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("error %q lacks %q", err, want)
-		}
+	// A permission problem is the host's own; only a read-only file system points at a session.
+	if !strings.Contains(err.Error(), "cannot update .agents-safe/config.toml: ") ||
+		strings.Contains(err.Error(), "on the host") {
+		t.Errorf("error %q, want the plain cause without the host hint", err)
 	}
 	if data, _ := os.ReadFile(filepath.Join(dir, ConfigName)); string(data) != "old\n" {
 		t.Errorf("config changed: %q", data)
+	}
+}
+
+func TestInsertHostPortsRecognisesQuotedHeaders(t *testing.T) {
+	t.Parallel()
+	for _, header := range []string{
+		`["host_ports"]`, `['host_ports']`, `  [ "host_ports" ]  # forwarded`, "[\t'host_ports'\t]",
+	} {
+		original := "[common]\nimage = \"x\"\n\n" + header + "\nweb = 8080\n"
+		got, err := InsertHostPorts([]byte(original), []HostPort{{Name: "strata", Port: 47831}})
+		if err != nil {
+			t.Errorf("%s: %v", header, err)
+			continue
+		}
+		want := "[common]\nimage = \"x\"\n\n" + header + "\nstrata = 47831\nweb = 8080\n"
+		if string(got) != want {
+			t.Errorf("got:\n%s\nwant:\n%s", got, want)
+		}
+		config, _, err := LoadLayersWithLocal(t.TempDir(), typedDefaults(t), got)
+		if err != nil || config.HostPorts["strata"] != 47831 || config.HostPorts["web"] != 8080 {
+			t.Errorf("%s: host ports = %v, %v", header, config.HostPorts, err)
+		}
+	}
+}
+
+func TestInsertHostPortsCopiesKeyIndentation(t *testing.T) {
+	t.Parallel()
+	ports := []HostPort{{Name: "strata", Port: 47831}}
+	for name, test := range map[string]struct{ original, want string }{
+		"init shape": {
+			original: "[host_ports]\n  ollama = 11434\n",
+			want:     "[host_ports]\n  strata = 47831\n  ollama = 11434\n",
+		},
+		"first key after comments and blank lines": {
+			original: "[host_ports]\n# forwarded\n\n\tweb = 8080\n    other = 1\n",
+			want:     "[host_ports]\n\tstrata = 47831\n# forwarded\n\n\tweb = 8080\n    other = 1\n",
+		},
+		"empty table takes init's indentation": {
+			original: "[host_ports]\n\n[codex]\narguments = []\n",
+			want:     "[host_ports]\n  strata = 47831\n\n[codex]\narguments = []\n",
+		},
+		"keys of the next table do not count": {
+			original: "[host_ports]\n[codex]\narguments = []\n",
+			want:     "[host_ports]\n  strata = 47831\n[codex]\narguments = []\n",
+		},
+	} {
+		got, err := InsertHostPorts([]byte(test.original), ports)
+		if err != nil || string(got) != test.want {
+			t.Errorf("%s: got %q, %v; want %q", name, got, err, test.want)
+		}
+	}
+}
+
+func TestUpdateWritesCRLFLinesIntoCRLFFile(t *testing.T) {
+	t.Parallel()
+	original := "[common]\r\nimage = \"x\"\r\n\r\n[host_ports]\r\n  web = 8080\r\n"
+	inserted, err := InsertHostPorts([]byte(original), []HostPort{{Name: "strata", Port: 47831}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "[common]\r\nimage = \"x\"\r\n\r\n[host_ports]\r\n  strata = 47831\r\n  web = 8080\r\n"
+	if string(inserted) != want {
+		t.Errorf("inserted = %q, want %q", inserted, want)
+	}
+	withoutNewline := "[common]\r\nimage = \"x\""
+	section, err := AppendHostPortsSection([]byte(withoutNewline), map[string]int{"ollama": 11434})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := withoutNewline + "\r\n\r\n[host_ports]\r\n  ollama = 11434\r\n"; string(section) != want {
+		t.Errorf("appended section = %q, want %q", section, want)
+	}
+	mounts, err := AppendMounts([]byte(original), updateMounts[:1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	added := strings.TrimPrefix(string(mounts), original)
+	if !strings.HasPrefix(added, "\r\n  [[common.mounts]]\r\n") ||
+		strings.Contains(strings.ReplaceAll(added, "\r\n", ""), "\n") {
+		t.Errorf("appended mounts = %q, want CRLF lines only", added)
+	}
+	if _, _, err := LoadLayersWithLocal(t.TempDir(), typedDefaults(t), mounts); err != nil {
+		t.Errorf("CRLF result does not load: %v", err)
+	}
+}
+
+func TestReadOnlyUpdateErrorNamesTheFileAndTheHost(t *testing.T) {
+	t.Parallel()
+	dir := filepath.Join("/w", Directory)
+	readOnly := func(path string) error { return &fs.PathError{Op: "open", Path: path, Err: syscall.EROFS} }
+	for name, test := range map[string]struct {
+		err  error
+		want string
+	}{
+		"config.toml temp file": {
+			err:  fmt.Errorf("update: %w", readOnly(filepath.Join(dir, ".config.toml.tmp-1"))),
+			want: "cannot update .agents-safe/config.toml: open /w/.agents-safe/.config.toml.tmp-1: ",
+		},
+		"rename over config.toml": {
+			err: &os.LinkError{Op: "rename", Old: filepath.Join(dir, ".config.toml.tmp-1"),
+				New: filepath.Join(dir, ConfigName), Err: syscall.EROFS},
+			want: "cannot update .agents-safe/config.toml: rename ",
+		},
+		"auxiliary file init creates": {
+			err:  fmt.Errorf("create local project-environment file: %w", readOnly(filepath.Join(dir, DockerfileSampleName))),
+			want: "cannot update .agents-safe/Dockerfile.sample: open /w/.agents-safe/Dockerfile.sample: ",
+		},
+	} {
+		err := ReadOnlyUpdateError(test.err)
+		if !errors.Is(err, syscall.EROFS) || !strings.HasPrefix(err.Error(), test.want) ||
+			!strings.HasSuffix(err.Error(), `; run "agents-safe init --update" on the host`) {
+			t.Errorf("%s: error = %q, want prefix %q and the host hint", name, err, test.want)
+		}
+	}
+	permission := &fs.PathError{Op: "open", Path: filepath.Join(dir, ConfigName), Err: syscall.EACCES}
+	if err := ReadOnlyUpdateError(permission); err.Error() != permission.Error() ||
+		strings.Contains(err.Error(), "on the host") {
+		t.Errorf("permission error = %v, want it unchanged", err)
 	}
 }

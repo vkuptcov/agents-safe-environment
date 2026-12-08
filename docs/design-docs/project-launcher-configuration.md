@@ -312,7 +312,8 @@ stratallm = 4000
 - Layering: a section in `config.toml` replaces the section of `common.toml` completely. Entries are not merged by
   name, and a present section replaces the built-in set.
 - Generated files: `agents-safe init` writes the section into a new `config.toml` only, from the ports it finds in
-  host OMP configuration; it never writes `common.toml` and never rewrites an existing `config.toml`.
+  host OMP configuration; it never writes `common.toml`. Plain init never rewrites an existing `config.toml`;
+  `agents-safe init --update` adds entries to it (section 7).
 - Validation: names use lowercase letters, digits, and `_`; ports run from 1 to 65535; two names for one port fail.
 - Fingerprint: the ports are not a fingerprint input. A launch adds a changed list to a live session; see
   [Growing the Forwarded Set](host-port-growth.md).
@@ -676,8 +677,8 @@ inspection, build, or create operation:
 <binary>: run "agents-safe init --update" to add mount roles: codex_home, host_mcp_channel
 ```
 
-The last line lists every omitted role the host default offers and appears once, after the warnings; see
-section 7.
+The last line lists every omitted role the host default offers and appears once, after the warnings. A launch given
+`--project` adds `--project <worktree root>` to the command; see section 7.
 
 Warnings use this role order and print at most once per invocation. If config removes a product-state role present in
 the current default snapshot, all launchers emit its warning because the shared container loses that creation-time
@@ -734,7 +735,10 @@ An update is available for an existing `config.toml` when:
 - **mount roles:** an optional managed role is in this host's default snapshot but not in the resolved
   configuration. These are exactly the roles the launcher reports as omitted in section 6. Required roles are not
   updates: their absence fails the launch. A role whose present entry is stale or invalid is not an update either: it
-  fails closed as before;
+  fails closed as before. A role is offered only when a launch accepts the configuration with it added (see the
+  checks below). All missing roles are tried together first; when that fails, each role is tried in canonical order
+  on top of the roles already kept, and a role that fails is dropped. A configuration a launch already rejects offers
+  no roles;
 - **host ports:** OMP port discovery ([Safe OMP Integration](omp-safe.md#6-omp-ports-in-agents-safe-init)), run over
   the configuration as it would be with those roles added, proposes ports the worktree does not forward. With
   `omp_state` among the added roles, its ports are found in the same run.
@@ -747,7 +751,14 @@ Where the developer learns about it:
   <binary>: run "agents-safe init --update" to add mount roles: cline_state, omp_state
   ```
 
-  A launch never reads OMP configuration, so it does not report host ports.
+  A launch given `--project` names the worktree, so the command updates the worktree that was launched:
+
+  ```text
+  <binary>: run "agents-safe init --update --project /work/project" to add mount roles: cline_state
+  ```
+
+  A launch never reads OMP configuration, so it does not report host ports. It runs no extra check either, so it can
+  name a role that `--update` then drops.
 - `agents-safe init` on a worktree whose `config.toml` exists prints the available updates and the command, and does
   not change the file:
 
@@ -760,6 +771,19 @@ Where the developer learns about it:
 
   When the ports would replace a `common.toml` `[host_ports]` section, the `host_ports` line says so. Nothing is
   printed when nothing is available.
+- `agents-safe init`, with or without `--update`, prints one line on standard output for each dropped role, because
+  it explains why the role is not offered:
+
+  ```text
+  mount role "cline_state" cannot be added: conflicting mounts for target "~/.cline"
+  ```
+
+  Paths below the home directory are written in the `~/` form.
+
+The checks a launch applies, used for the roles offered and for the result of `--update`: the configuration resolves
+to a launch plan, and it passes the read-only part of a new session's host-forwarding preflight. That part reads the
+MCP sources the plan enables, as a launch does, and validates the creation set they form with `[host_ports]`. The
+channel check is not part of it: it depends on the terminal that launches, not on the configuration.
 
 `agents-safe init --update`:
 
@@ -769,15 +793,33 @@ Where the developer learns about it:
   in the canonical role order. Existing entries, other sections, comments, and formatting are not changed;
 - for host ports: when `config.toml` has no `[host_ports]` table, appends the complete proposed section, built-in
   `ollama` included as an explicit entry; when it has one, inserts the new `name = port` lines directly after its
-  header and keeps the existing lines;
-- validates the result before writing: the new content must load with the other layer and resolve to a launch plan
-  that carries the added roles and ports. A file that cannot be extended this way, for example one that writes
-  `mounts` or `host_ports` as an inline value, is not changed; the command fails and prints the blocks to add by hand;
+  header and keeps the existing lines. The header may quote the key (`["host_ports"]`, `['host_ports']`) and carry a
+  comment. Inserted lines copy the indentation of the table's first key line, or init's two spaces when the table
+  has no key; appended blocks and sections use init's encoder shape. New lines end in CRLF when the file's first
+  line does;
+- checks before writing, in two steps. The configuration with the update merged in memory must pass the checks a
+  launch applies. When it does not, nothing is written and the command fails with the cause alone: adding the blocks
+  by hand would fail the same way. The edited text must then load with the other layer to that configuration. A file
+  whose text cannot be extended, for example one that writes `mounts` or `host_ports` as an inline value or dotted
+  keys, is not changed; the command fails and prints the blocks to add by hand. For a `host_ports` value without a
+  header line the port entries are introduced as entries to add to the existing `host_ports` value;
 - writes `config.toml` atomically, keeping its mode. A symlink or non-regular file is refused, as for loading;
-- prints what it added, and, when it added mount roles, that a running session of the worktree keeps its old mounts
-  until a new container is created. With nothing to add it prints that `config.toml` is up to date, but only after
-  the file loads and resolves: a configuration a launch rejects fails the command with the same cause;
-- fails inside a session, where `.agents-safe` is read-only, with an error that says to run it on the host.
+- prints what it added, and, when it added mount roles:
+
+  ```text
+  The added mounts need a new container: a launch fails on the old one while its sessions run, and a kept container must be removed after they end.
+  ```
+
+  Mounts are a creation-fingerprint input, so a launch into a running session of the worktree fails the fingerprint
+  check, and a container kept with `keep_container` must be removed with `docker rm`;
+- with nothing to add, prints that `config.toml` is up to date, but only when the file passes the checks a launch
+  applies: a configuration a launch rejects fails the command with the same cause, also when port discovery was
+  skipped because of it. "Up to date" is not printed after a dropped role, or after a port discovery skip that hid a
+  port for another reason (for example no usable `XDG_RUNTIME_DIR`): the drop line or the skip line is the result;
+- inside a session, where `.agents-safe` is mounted read-only, any write fails with `EROFS`, including creating a
+  missing auxiliary file such as `Dockerfile.sample`. The error is
+  `cannot update .agents-safe/<file>: <cause>; run "agents-safe init --update" on the host`. A permission error
+  (`EACCES`) on the host is reported as the plain cause, without the hint.
 
 `--host-caches` keeps its meaning for a created `config.toml`; dependency caches of an existing file are not updated.
 A role the developer removed on purpose is offered again by every launch and every init; there is no list of declined
@@ -828,11 +870,14 @@ code.
 - Derived guard tests cover an absent registry, invalid linked GitDir topology, nearest-ancestor mode transitions,
   symlink-aware configured-source checks, and cache/tmpfs overlap rejection.
 - An invalid or stale mount snapshot fails before Docker creation.
-- Configuration updates: a launch prints the update line only for omitted roles the host default offers; init on an
-  existing `config.toml` lists available roles and ports and leaves the file unchanged; `--update` appends roles in
-  canonical order, appends or extends `[host_ports]`, preserves existing text byte for byte, refuses inline values,
-  symlinks, and a result that does not resolve, keeps the file mode, is idempotent, and fails on a read-only
-  `.agents-safe` with the host hint.
+- Configuration updates: a launch prints the update line only for omitted roles the host default offers, with
+  `--project` when the launch had it; init on an existing `config.toml` lists available roles and ports, prints a
+  line for each role whose addition fails resolution or the MCP preflight, and leaves the file unchanged;
+  `--update` appends roles in canonical order, appends or extends `[host_ports]` (bare and quoted headers,
+  indentation, CRLF), preserves existing text byte for byte, refuses inline values with hand-add blocks (also over a
+  `common.toml` section), refuses symlinks and a result a launch rejects without blocks, fails on a current
+  configuration a launch rejects, does not say "up to date" after a hiding skip, keeps the file mode, is idempotent,
+  and names the host only for `EROFS`.
 - Creation-time fingerprints are stable, exclude comments and command argv, and cover every immutable config field.
 - Schema version 4 fingerprints include canonical cache entries and both implicit product volumes; since schema 10
   the host-MCP endpoint set is not hashed. Product argv and executable versions remain excluded.

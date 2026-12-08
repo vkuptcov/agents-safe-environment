@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,10 +22,20 @@ const updateDefaultsImage = "agents-safe-mvp:local"
 // ConfigUpdate is what an existing config.toml lacks that this host offers: optional mount roles of the host default
 // and OMP host ports.
 type ConfigUpdate struct {
-	// Roles are the host default entries of the omitted roles, in canonical role order.
+	// Roles are the host default entries of the omitted roles whose addition a launch accepts, in canonical role
+	// order.
 	Roles []projectenv.MountConfig
 	// Ports is the OMP port proposal over the configuration with Roles added.
 	Ports OMPPortProposal
+	// Dropped are the omitted roles that are not offered because a launch would reject the configuration with them.
+	Dropped []DroppedRole
+}
+
+// DroppedRole is an omitted role the update does not offer, and why.
+type DroppedRole struct {
+	Role projectenv.MountRole
+	// Cause is the launch failure the role's addition causes, with paths below the home directory in the ~/ form.
+	Cause string
 }
 
 // Empty reports that there is nothing to add.
@@ -52,8 +63,9 @@ func (update ConfigUpdate) PortEntries() []string {
 
 // DetectConfigUpdate finds what this worktree's configuration lacks: the optional roles a launch reports as omitted,
 // and the OMP host ports proposed over the configuration with those roles added, so omp_state and the ports it
-// reveals arrive together. Like port discovery, detection never fails on the configuration itself: one that does
-// not load or resolve offers no roles, and its ports proposal carries the skip reason.
+// reveals arrive together. A role is offered only when a launch accepts the configuration with it added; the others
+// are listed in Dropped. Like port discovery, detection never fails on the configuration itself: one that a launch
+// rejects offers no roles, and its ports proposal carries the skip reason.
 func DetectConfigUpdate(
 	project gitproject.Project,
 	host launcher.HostEnvironment,
@@ -73,12 +85,17 @@ func DetectConfigUpdate(
 	}
 	input := OMPPortInput{Project: project, Host: host, Defaults: defaults, Config: config, LookupEnv: lookupEnv}
 	resolution, err := launchplan.ResolveWithHostHome(project, defaults, config, host.HomeDir)
+	if err == nil {
+		err = launcher.CheckHostMCP(resolution.Plan, host.HomeDir, config)
+	}
 	if err != nil {
 		// Port discovery reports the same failure, against the ports this configuration forwards.
 		ports, err := ProposeOMPHostPorts(input)
 		return ConfigUpdate{Ports: ports}, err
 	}
-	update := ConfigUpdate{Roles: missingRoles(defaults, resolution.Degradations)}
+	update := ConfigUpdate{}
+	update.Roles, update.Dropped = addableRoles(project, host, defaults, config,
+		missingRoles(defaults, resolution.Degradations))
 	input.Config.Common.Mounts = append(slices.Clone(config.Common.Mounts), update.Roles...)
 	update.Ports, err = ProposeOMPHostPorts(input)
 	if err != nil {
@@ -101,16 +118,81 @@ func missingRoles(defaults projectenv.ProjectConfig, degradations []launchplan.D
 	return roles
 }
 
+// addableRoles keeps the omitted roles whose addition a launch accepts. The usual case, all of them together, costs
+// one check. Otherwise each role is tried in canonical order on top of the ones already kept, so the kept set as a
+// whole is accepted too, and each rejected role is returned with its cause.
+func addableRoles(
+	project gitproject.Project,
+	host launcher.HostEnvironment,
+	defaults projectenv.ProjectConfig,
+	config projectenv.ProjectConfig,
+	missing []projectenv.MountConfig,
+) (roles []projectenv.MountConfig, dropped []DroppedRole) {
+	if len(missing) == 0 || checkLaunch(project, host, defaults, withRoles(config, missing)) == nil {
+		return missing, nil
+	}
+	for _, mount := range missing {
+		err := checkLaunch(project, host, defaults, withRoles(config, append(slices.Clone(roles), mount)))
+		if err != nil {
+			dropped = append(dropped, DroppedRole{Role: mount.Role, Cause: homeRelative(err.Error(), host.HomeDir)})
+			continue
+		}
+		roles = append(roles, mount)
+	}
+	return roles, dropped
+}
+
+// withRoles returns config with roles appended to its mounts, leaving config itself unchanged.
+func withRoles(config projectenv.ProjectConfig, roles []projectenv.MountConfig) projectenv.ProjectConfig {
+	config.Common.Mounts = append(slices.Clone(config.Common.Mounts), roles...)
+	return config
+}
+
+// checkLaunch accepts config when a launch would: it resolves to a launch plan and passes the read-only host
+// forwarding preflight of a new session.
+func checkLaunch(
+	project gitproject.Project,
+	host launcher.HostEnvironment,
+	defaults projectenv.ProjectConfig,
+	config projectenv.ProjectConfig,
+) error {
+	resolution, err := launchplan.ResolveWithHostHome(project, defaults, config, host.HomeDir)
+	if err != nil {
+		return launcher.WithOMPStateCause(err, host)
+	}
+	return launcher.CheckHostMCP(resolution.Plan, host.HomeDir, config)
+}
+
 // ApplyConfigUpdate adds update to config.toml without changing its existing text: role blocks are appended, and
-// ports go into the file's [host_ports] table or, when it has none, a complete section is appended. The result must
-// load and resolve to a plan that carries every added role and port before it is written; otherwise nothing is
-// written and the error lists the blocks to add by hand. An empty update writes nothing but still fails on a
-// configuration that does not load or resolve, so "up to date" is never said of a file a launch rejects.
+// ports go into the file's [host_ports] table or, when it has none, a complete section is appended. Two checks run
+// before anything is written. The configuration with the update merged in memory must pass the checks a launch
+// applies; when it does not, the error is the cause alone, because adding the blocks by hand would fail the same way.
+// The edited text must then load to that configuration; when it does not, the text cannot be extended and the error
+// lists the blocks to add by hand. An empty update writes nothing but still fails on a configuration a launch
+// rejects, so "up to date" is never said of such a file.
 func ApplyConfigUpdate(project gitproject.Project, host launcher.HostEnvironment, update ConfigUpdate) error {
 	root := project.WorktreeRoot
 	content, mode, err := projectenv.ReadLocalConfig(root)
 	if err != nil {
 		return err
+	}
+	defaults, err := launcher.DefaultProjectConfig(project, host, updateDefaultsImage)
+	if err != nil {
+		return cannotUpdate(err)
+	}
+	config, _, err := projectenv.LoadLayersWithLocal(root, defaults, content)
+	if err != nil {
+		return cannotUpdate(err)
+	}
+	merged := withRoles(config, update.Roles)
+	if len(update.Ports.Added) != 0 {
+		merged.HostPorts = maps.Clone(update.Ports.Section)
+	}
+	if err := checkLaunch(project, host, defaults, merged); err != nil {
+		return cannotUpdate(err)
+	}
+	if update.Empty() {
+		return nil
 	}
 	origin := ""
 	if len(update.Ports.Added) != 0 {
@@ -128,13 +210,15 @@ func ApplyConfigUpdate(project gitproject.Project, host launcher.HostEnvironment
 	if updated, err = appendPorts(updated, update.Ports, origin); err != nil {
 		return refuse(err)
 	}
-	if err := validateUpdate(project, host, updated, update); err != nil {
+	if err := validateUpdate(project, host, defaults, updated, update); err != nil {
 		return refuse(err)
 	}
-	if update.Empty() {
-		return nil
-	}
 	return projectenv.WriteLocalConfig(root, updated, mode)
+}
+
+// cannotUpdate names why config.toml was not changed.
+func cannotUpdate(cause error) error {
+	return fmt.Errorf("cannot update %s/%s: %w", projectenv.Directory, projectenv.ConfigName, cause)
 }
 
 // appendPorts adds the proposed ports: into config.toml's own [host_ports] table when it has one, else as the
@@ -153,30 +237,22 @@ func appendPorts(content []byte, ports OMPPortProposal, origin string) ([]byte, 
 	return projectenv.InsertHostPorts(content, added)
 }
 
-// validateUpdate loads the updated content with common.toml over the host defaults and resolves it as a launch
-// would, then checks that every added role and port survived.
+// validateUpdate loads the edited content with common.toml over the host defaults and checks it as a launch would,
+// then that every added port landed in [host_ports]. An appended [[common.mounts]] block cannot land anywhere else,
+// but an inserted port line could, if a multi-line string held a line that looks like the header.
 func validateUpdate(
 	project gitproject.Project,
 	host launcher.HostEnvironment,
+	defaults projectenv.ProjectConfig,
 	content []byte,
 	update ConfigUpdate,
 ) error {
-	defaults, err := launcher.DefaultProjectConfig(project, host, updateDefaultsImage)
-	if err != nil {
-		return err
-	}
 	config, _, err := projectenv.LoadLayersWithLocal(project.WorktreeRoot, defaults, content)
 	if err != nil {
 		return err
 	}
-	resolution, err := launchplan.ResolveWithHostHome(project, defaults, config, host.HomeDir)
-	if err != nil {
-		return launcher.WithOMPStateCause(err, host)
-	}
-	for _, mount := range update.Roles {
-		if slices.Contains(resolution.Degradations, launchplan.Degradation{Role: mount.Role}) {
-			return fmt.Errorf("mount role %q is still omitted after the update", mount.Role)
-		}
+	if err := checkLaunch(project, host, defaults, config); err != nil {
+		return err
 	}
 	for _, port := range update.Ports.Added {
 		if got, found := config.HostPorts[port.Name]; !found || got != port.Port {
@@ -186,12 +262,10 @@ func validateUpdate(
 	return nil
 }
 
-// refusal names why config.toml was not changed and, when the update adds anything, the blocks to add by hand.
+// refusal names why the text of config.toml could not be extended and the blocks to add by hand. Port entries for
+// a host_ports value config.toml defines without a header line must be written in that value's own form.
 func refusal(cause error, update ConfigUpdate, origin string) error {
-	message := fmt.Sprintf("cannot update %s/%s: %v", projectenv.Directory, projectenv.ConfigName, cause)
-	if update.Empty() {
-		return errors.New(message)
-	}
+	message := cannotUpdate(cause).Error()
 	var blocks bytes.Buffer
 	if mounts, err := projectenv.AppendMounts(nil, update.Roles); err == nil {
 		blocks.Write(mounts)
@@ -201,8 +275,11 @@ func refusal(cause error, update ConfigUpdate, origin string) error {
 			blocks.WriteByte('\n')
 		}
 		if origin == projectenv.ConfigName {
-			blocks.WriteString("# entries for the existing [host_ports] table\n" +
-				strings.Join(update.PortEntries(), "\n") + "\n")
+			note := "# entries for the existing [host_ports] table\n"
+			if errors.Is(cause, projectenv.ErrNoHostPortsHeader) {
+				note = "# add these entries to the existing host_ports value\n"
+			}
+			blocks.WriteString(note + strings.Join(update.PortEntries(), "\n") + "\n")
 		} else if err := projectenv.EncodeHostPorts(update.Ports.Section, &blocks); err != nil {
 			return errors.New(message)
 		}

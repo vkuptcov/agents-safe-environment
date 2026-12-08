@@ -414,6 +414,30 @@ func TestRunPrintsProductWarnings(t *testing.T) {
 	}
 }
 
+// TestRunSuggestsInitUpdateForTheLaunchedProject: a launch given --project names the worktree root in the hint, so
+// the command updates the worktree that was launched, not the current directory's.
+func TestRunSuggestsInitUpdateForTheLaunchedProject(t *testing.T) {
+	t.Parallel()
+	stderr := new(bytes.Buffer)
+	deps := dependenciesFor(&clitest.RecordingLauncher{})
+	deps.Discover = func(_ context.Context, path string) (gitproject.Project, error) {
+		return gitproject.Project{RequestedDir: path, WorktreeRoot: "/other/repo"}, nil
+	}
+	deps.ResolveConfig = func(gitproject.Project, string, launchplan.Overrides) (cli.ResolvedConfig, error) {
+		resolved := testResolvedConfig()
+		resolved.Degradations = []launchplan.Degradation{{Role: projectenv.RoleCodexHome}}
+		return resolved, nil
+	}
+	args := []string{"--project", "/other/repo/sub", "cmd"}
+	if exit := cli.Run(context.Background(), testConfig(), args, new(bytes.Buffer), stderr, deps); exit != 0 {
+		t.Fatalf("Run() = %d", exit)
+	}
+	want := "test-safe: run \"agents-safe init --update --project /other/repo\" to add mount roles: codex_home\n"
+	if !strings.HasSuffix(stderr.String(), want) {
+		t.Fatalf("stderr = %q, want suffix %q", stderr.String(), want)
+	}
+}
+
 func TestRunSuggestsInitUpdateForOmittedRoles(t *testing.T) {
 	t.Parallel()
 	hint := "test-safe: run \"agents-safe init --update\" to add mount roles: codex_home, host_mcp_channel\n"

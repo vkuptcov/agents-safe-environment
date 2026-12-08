@@ -478,14 +478,12 @@ func EncodeLocal(config ProjectConfig, writer io.Writer) error {
 	}{config.Common.HostCommonConfig, config.HostPorts}, writer)
 }
 
-// EncodeHostPorts writes a [host_ports] section on its own, unindented and ready to paste into config.toml.
+// EncodeHostPorts writes a [host_ports] section on its own, in the shape init writes into config.toml.
 func EncodeHostPorts(hostPorts map[string]int, writer io.Writer) error {
 	if err := validateHostPorts(hostPorts); err != nil {
 		return err
 	}
-	encoder := toml.NewEncoder(writer)
-	encoder.Indent = ""
-	if err := encoder.Encode(struct {
+	if err := toml.NewEncoder(writer).Encode(struct {
 		HostPorts map[string]int `toml:"host_ports"`
 	}{hostPorts}); err != nil {
 		return fmt.Errorf("encode host_ports section: %w", err)

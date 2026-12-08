@@ -2,6 +2,7 @@ package launchcli
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -197,8 +198,8 @@ func TestApplyConfigUpdateRefusesInlineValueAndListsBlocks(t *testing.T) {
 		t.Fatal("ApplyConfigUpdate() error = nil, want a refusal")
 	}
 	for _, want := range []string{
-		"cannot update .agents-safe/config.toml: ", "[host_ports] header", "[[common.mounts]]",
-		`role = "omp_state"`, "strata = 47831",
+		"cannot update .agents-safe/config.toml: ", "[host_ports] header", "by hand:", "[[common.mounts]]",
+		`role = "omp_state"`, "# add these entries to the existing host_ports value\nstrata = 47831",
 	} {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("error = %q, want %q", err, want)
@@ -220,5 +221,159 @@ func TestApplyConfigUpdateFailsOnConfigurationThatDoesNotResolve(t *testing.T) {
 	err := ApplyConfigUpdate(fixture.input.Project, fixture.host, ConfigUpdate{})
 	if err == nil || !strings.Contains(err.Error(), "required mount role") {
 		t.Fatalf("ApplyConfigUpdate() error = %v, want the resolution failure", err)
+	}
+}
+
+// clineSettings writes the host Cline MCP settings file a launch reads once cline_state is mounted.
+func (fixture *configUpdateFixture) clineSettings(t *testing.T, content string) {
+	t.Helper()
+	fixture.write(t, filepath.Join(fixture.host.ClineHome, "data", "settings", "cline_mcp_settings.json"), content)
+}
+
+func (fixture *configUpdateFixture) readConfig(t *testing.T) []byte {
+	t.Helper()
+	content, err := os.ReadFile(fixture.configPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return content
+}
+
+// TestDetectConfigUpdateDropsRolesALaunchRejects: a role whose addition fails a launch is not offered, and the
+// cause is kept for output; the roles that validate are still offered.
+func TestDetectConfigUpdateDropsRolesALaunchRejects(t *testing.T) {
+	t.Parallel()
+	conflict := newConfigUpdateFixture(t)
+	// A hand-written mount at the Cline target makes the cline_state mount conflict with it.
+	conflict.snapshot(t, fmt.Sprintf("\n[[common.mounts]]\nrole = \"additional\"\nsource = %q\ntarget = %q\n"+
+		"read_only = true\n", conflict.host.ClineHome, conflict.mount(t, projectenv.RoleClineState).Target),
+		projectenv.RoleClineState, projectenv.RoleOMPState)
+	update := conflict.detect(t)
+	want := []projectenv.MountConfig{conflict.mount(t, projectenv.RoleOMPState)}
+	if !reflect.DeepEqual(update.Roles, want) {
+		t.Fatalf("roles = %#v, want only omp_state", update.Roles)
+	}
+	if len(update.Dropped) != 1 || update.Dropped[0].Role != projectenv.RoleClineState ||
+		!strings.HasPrefix(update.Dropped[0].Cause, `conflicting mounts for target "~/.cline"`) {
+		t.Fatalf("dropped = %#v, want cline_state with the conflict in ~/ form", update.Dropped)
+	}
+
+	// A malformed host Cline MCP file fails the launch's preflight once cline_state is mounted.
+	preflight := newConfigUpdateFixture(t)
+	preflight.snapshot(t, "", projectenv.RoleClineState)
+	preflight.clineSettings(t, "{not json")
+	update = preflight.detect(t)
+	if update.Roles != nil || len(update.Dropped) != 1 || update.Dropped[0].Role != projectenv.RoleClineState ||
+		!strings.Contains(update.Dropped[0].Cause, "~/.cline/data/settings/cline_mcp_settings.json") {
+		t.Fatalf("update = %#v, want cline_state dropped with the settings file named", update)
+	}
+}
+
+// TestDetectConfigUpdateOffersNoRoleOverConfigurationALaunchRejects: when the current configuration already fails a
+// launch, no role addition can validate; the update offers none and drops none.
+func TestDetectConfigUpdateOffersNoRoleOverConfigurationALaunchRejects(t *testing.T) {
+	t.Parallel()
+	fixture := newConfigUpdateFixture(t)
+	fixture.snapshot(t, "", projectenv.RoleClineState)
+	fixture.write(t, filepath.Join(fixture.agentDir, "mcp.json"), "{not json")
+	if update := fixture.detect(t); update.Roles != nil || update.Dropped != nil {
+		t.Fatalf("update = %#v, want no roles", update)
+	}
+}
+
+// TestApplyConfigUpdateRefusesRoleALaunchRejects: an update whose result fails the launch's MCP preflight is not
+// written, and no blocks are offered for a hand edit that would fail the same way.
+func TestApplyConfigUpdateRefusesRoleALaunchRejects(t *testing.T) {
+	t.Parallel()
+	fixture := newConfigUpdateFixture(t)
+	before := fixture.snapshot(t, "", projectenv.RoleClineState)
+	fixture.clineSettings(t, "{not json")
+	update := ConfigUpdate{Roles: []projectenv.MountConfig{fixture.mount(t, projectenv.RoleClineState)}}
+	err := ApplyConfigUpdate(fixture.input.Project, fixture.host, update)
+	if err == nil || !strings.HasPrefix(err.Error(), "cannot update .agents-safe/config.toml: ") ||
+		!strings.Contains(err.Error(), "cline_mcp_settings.json") || strings.Contains(err.Error(), "by hand") {
+		t.Fatalf("ApplyConfigUpdate() error = %v, want the preflight cause without blocks", err)
+	}
+	if after := fixture.readConfig(t); !bytes.Equal(before, after) {
+		t.Fatalf("config.toml changed:\n%s", after)
+	}
+}
+
+// TestApplyConfigUpdateFailsWhenDiscoverySkipsOnAConfigurationALaunchRejects: port discovery skipped because the
+// current [host_ports] fails a new session; the update fails with that cause instead of saying "up to date".
+func TestApplyConfigUpdateFailsWhenDiscoverySkipsOnAConfigurationALaunchRejects(t *testing.T) {
+	t.Parallel()
+	fixture := newConfigUpdateFixture(t)
+	before := fixture.snapshot(t, "\n[host_ports]\nweb = 9001\n")
+	fixture.mcp(t, "http://127.0.0.1:9001/mcp")
+	fixture.models(t, map[string]string{"strata": "http://127.0.0.1:47831/v1"})
+	update := fixture.detect(t)
+	if !update.Empty() || update.Ports.Skipped == "" {
+		t.Fatalf("update = %#v, want only a skip", update)
+	}
+	err := ApplyConfigUpdate(fixture.input.Project, fixture.host, update)
+	if err == nil || !strings.Contains(err.Error(), "both need container listener 127.0.0.1:9001") {
+		t.Fatalf("ApplyConfigUpdate() error = %v, want the collision", err)
+	}
+	if after := fixture.readConfig(t); !bytes.Equal(before, after) {
+		t.Fatalf("config.toml changed:\n%s", after)
+	}
+}
+
+// TestApplyConfigUpdateInsertsIntoCRLFIndentedSection: inserted lines take the table's indentation and the file's
+// CRLF line ends, and every existing byte stays.
+func TestApplyConfigUpdateInsertsIntoCRLFIndentedSection(t *testing.T) {
+	t.Parallel()
+	fixture := newConfigUpdateFixture(t)
+	snapshot := fixture.snapshot(t, "\n[\"host_ports\"] # forwarded\n  web = 8080\n")
+	before := strings.ReplaceAll(string(snapshot), "\n", "\r\n")
+	fixture.write(t, fixture.configPath(), before)
+	fixture.models(t, map[string]string{"strata": "http://127.0.0.1:47831/v1"})
+	if err := ApplyConfigUpdate(fixture.input.Project, fixture.host, fixture.detect(t)); err != nil {
+		t.Fatalf("ApplyConfigUpdate() error = %v", err)
+	}
+	header := "[\"host_ports\"] # forwarded\r\n"
+	want := strings.Replace(before, header, header+"  strata = 47831\r\n", 1)
+	if after := fixture.readConfig(t); string(after) != want {
+		t.Fatalf("config.toml = %q, want %q", after, want)
+	}
+	if update := fixture.detect(t); !update.Empty() {
+		t.Fatalf("second detection = %#v, want empty", update)
+	}
+}
+
+// TestApplyConfigUpdateHandAddBlocksOverCommonSection: when the text cannot be extended, the blocks to add by hand
+// carry the complete section, which replaces the common.toml one.
+func TestApplyConfigUpdateHandAddBlocksOverCommonSection(t *testing.T) {
+	t.Parallel()
+	fixture := newConfigUpdateFixture(t)
+	fixture.write(t, filepath.Join(fixture.root, projectenv.Directory, projectenv.CommonConfigName),
+		"[host_ports]\nweb = 8080\n")
+	// Inline mounts load, but a [[common.mounts]] block cannot be appended to them.
+	var mounts []string
+	for _, mount := range fixture.defaults.Common.Mounts {
+		if mount.Role != projectenv.RoleOMPState {
+			mounts = append(mounts, fmt.Sprintf("{ role = %q, source = %q, target = %q, read_only = %t }",
+				mount.Role, mount.Source, mount.Target, mount.ReadOnly))
+		}
+	}
+	before := "[common]\nmounts = [\n  " + strings.Join(mounts, ",\n  ") + ",\n]\n"
+	fixture.write(t, fixture.configPath(), before)
+	fixture.models(t, map[string]string{"strata": "http://127.0.0.1:47831/v1"})
+	update := fixture.detect(t)
+	if !update.Ports.FromCommon || len(update.Roles) != 1 {
+		t.Fatalf("update = %#v, want omp_state and ports over the common.toml section", update)
+	}
+	err := ApplyConfigUpdate(fixture.input.Project, fixture.host, update)
+	if err == nil {
+		t.Fatal("ApplyConfigUpdate() error = nil, want a refusal")
+	}
+	want := "Add these blocks to .agents-safe/config.toml by hand:\n\n  [[common.mounts]]\n    role = \"omp_state\""
+	section := "\n\n[host_ports]\n  strata = 47831\n  web = 8080"
+	if !strings.Contains(err.Error(), want) || !strings.HasSuffix(err.Error(), section) {
+		t.Fatalf("error = %q, want the role block and the complete section", err)
+	}
+	if after := fixture.readConfig(t); string(after) != before {
+		t.Fatalf("config.toml changed:\n%s", after)
 	}
 }

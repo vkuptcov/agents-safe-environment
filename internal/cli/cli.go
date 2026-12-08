@@ -139,7 +139,12 @@ func Run(ctx context.Context, cfg Config, args []string, stdout, stderr io.Write
 	// force-exec is invocation-only adoption policy. It is deliberately applied after project
 	// resolution so it cannot become persistent config or participate in the creation fingerprint.
 	resolved.Options.ForceExec = *forceExec
-	printDegradationWarnings(cfg, resolved, stderr)
+	updateCommand := "agents-safe init --update"
+	if flags.Changed("project") {
+		// Run from another directory, the bare command would update that directory's worktree instead.
+		updateCommand += " --project " + project.WorktreeRoot
+	}
+	printDegradationWarnings(cfg, resolved, updateCommand, stderr)
 	command := invocation
 	if cfg.BuildCommand != nil {
 		command = cfg.BuildCommand(resolved.ProjectConfig.Product(cfg.Product).Arguments, invocation)
@@ -164,7 +169,9 @@ func Run(ctx context.Context, cfg Config, args []string, stdout, stderr io.Write
 	return 0
 }
 
-func printDegradationWarnings(cfg Config, resolved ResolvedConfig, stderr io.Writer) {
+// printDegradationWarnings prints the omitted-role warnings and the other launch warnings, then the command that
+// adds the omitted roles the host offers.
+func printDegradationWarnings(cfg Config, resolved ResolvedConfig, updateCommand string, stderr io.Writer) {
 	degradations := resolved.Degradations
 	if cfg.StateRole != "" && !slices.Contains(resolved.DefaultRoles, cfg.StateRole) {
 		degradations = launchplan.AppendAbsentDegradation(degradations, cfg.StateRole)
@@ -190,8 +197,7 @@ func printDegradationWarnings(cfg Config, resolved ResolvedConfig, stderr io.Wri
 		for _, degradation := range resolved.Degradations {
 			roles = append(roles, string(degradation.Role))
 		}
-		fmt.Fprintf(stderr, "%s: run \"agents-safe init --update\" to add mount roles: %s\n",
-			cfg.Name, strings.Join(roles, ", "))
+		fmt.Fprintf(stderr, "%s: run %q to add mount roles: %s\n", cfg.Name, updateCommand, strings.Join(roles, ", "))
 	}
 }
 

@@ -111,6 +111,7 @@ func productionDependencies() commandDependencies {
 // initializer creates the missing project-environment files. Each provider runs only for its missing file and
 // shares one host snapshot; cache discovery runs solely for a missing config.toml. A new config.toml receives the
 // proposed OMP host ports; for an existing one the available updates are detected and, with --update, applied.
+// Under --update a write that fails on a read-only file system, as inside a session, says to run it on the host.
 func initializer(
 	resolveHostEnvironment func() (launcher.HostEnvironment, error),
 	lookupEnv func(string) (string, bool),
@@ -153,6 +154,9 @@ func initializer(
 		}
 		initialization, err := projectenv.InitializeLazy(project.WorktreeRoot, portable, local)
 		if err != nil {
+			if options.Update {
+				err = projectenv.ReadOnlyUpdateError(err)
+			}
 			return initializationResult{}, err
 		}
 		result.Initialization = initialization
@@ -172,7 +176,7 @@ func initializer(
 		}
 		if options.Update {
 			if err := launchcli.ApplyConfigUpdate(project, host, result.Update); err != nil {
-				return initializationResult{}, err
+				return initializationResult{}, projectenv.ReadOnlyUpdateError(err)
 			}
 		}
 		return result, nil
@@ -279,6 +283,9 @@ func runInit(
 		if !*update {
 			fmt.Fprintln(stdout, "Existing config.toml preserved; host cache snapshot unchanged.")
 		}
+		for _, dropped := range result.Update.Dropped {
+			fmt.Fprintf(stdout, "mount role %q cannot be added: %s\n", dropped.Role, dropped.Cause)
+		}
 		printOMPPortNotes(stdout, stderr, result.Update.Ports)
 		if *update {
 			printAppliedUpdate(stdout, result.Update)
@@ -328,18 +335,21 @@ func printAvailableUpdate(stdout io.Writer, update launchcli.ConfigUpdate) {
 	fmt.Fprintln(stdout, `Run "agents-safe init --update" to apply them.`)
 }
 
-// printAppliedUpdate reports what --update wrote. Added roles change the creation-time mount plan, so a running
-// session keeps its container until it ends.
+// printAppliedUpdate reports what --update wrote. A dropped role or a skip that hid a port, printed before, is the
+// result when nothing was written, so the file is not called up to date then. Added roles change the creation-time
+// mount plan, which a running or kept container does not match.
 func printAppliedUpdate(stdout io.Writer, update launchcli.ConfigUpdate) {
 	if update.Empty() {
-		fmt.Fprintln(stdout, ".agents-safe/config.toml is up to date.")
+		if len(update.Dropped) == 0 && update.Ports.Skipped == "" {
+			fmt.Fprintln(stdout, ".agents-safe/config.toml is up to date.")
+		}
 		return
 	}
 	fmt.Fprintln(stdout, "Updated .agents-safe/config.toml:")
 	printUpdateLines(stdout, update)
 	if len(update.Roles) != 0 {
-		fmt.Fprintln(stdout, "Running sessions of this worktree keep their old mounts; the next launch after they end "+
-			"creates a new container.")
+		fmt.Fprintln(stdout, "The added mounts need a new container: a launch fails on the old one while its sessions "+
+			"run, and a kept container must be removed after they end.")
 	}
 }
 

@@ -420,13 +420,13 @@ func TestInitUpdateAppliesRolesAndPorts(t *testing.T) {
 	stdout, stderr := fixture.init(t, "--update")
 	want := "Existing common.toml preserved.\n" +
 		"Updated .agents-safe/config.toml:\n  mount roles: omp_state\n  host_ports: strata = 47831\n" +
-		"Running sessions of this worktree keep their old mounts; the next launch after they end creates a new " +
-		"container.\n"
+		"The added mounts need a new container: a launch fails on the old one while its sessions run, and a kept " +
+		"container must be removed after they end.\n"
 	if !strings.HasSuffix(stdout, want) || stderr != "" {
 		t.Fatalf("stdout = %q, stderr = %q; want suffix %q", stdout, stderr, want)
 	}
 	after := fixture.readConfig(t)
-	section := "[host_ports]\nollama = 11434\nstrata = 47831\n"
+	section := "[host_ports]\n  ollama = 11434\n  strata = 47831\n"
 	if !bytes.HasPrefix(after, before) || !strings.HasSuffix(string(after), section) {
 		t.Fatalf("config.toml = %s, want the old bytes followed by the role and the section", after)
 	}
@@ -481,21 +481,116 @@ func TestInitUpdateRefusesInlineValueAndPrintsBlocks(t *testing.T) {
 	}
 }
 
-func TestInitUpdateInReadOnlyDirectoryNamesTheHost(t *testing.T) {
+// TestInitUpdateInUnwritableDirectoryReportsThePermission: an unwritable .agents-safe on the host is a permission
+// problem, not a session, so the error is the plain cause without the host hint. The hint for a read-only file
+// system is covered by projectenv.TestReadOnlyUpdateErrorNamesTheFileAndTheHost.
+func TestInitUpdateInUnwritableDirectoryReportsThePermission(t *testing.T) {
 	t.Parallel()
-	fixture := newInitFixture(t)
-	fixture.init(t)
-	fixture.snapshot(t, "", projectenv.RoleOMPState)
-	dir := filepath.Join(fixture.root, projectenv.Directory)
+	for name, test := range map[string]struct {
+		missing string
+		want    string
+	}{
+		"config.toml":                  {want: "cannot update .agents-safe/config.toml: "},
+		"missing auxiliary file first": {missing: projectenv.DockerfileSampleName, want: "Dockerfile.sample"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			fixture := newInitFixture(t)
+			fixture.init(t)
+			fixture.snapshot(t, "", projectenv.RoleOMPState)
+			dir := filepath.Join(fixture.root, projectenv.Directory)
+			if test.missing != "" {
+				if err := os.Remove(filepath.Join(dir, test.missing)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			makeReadOnly(t, dir)
+			_, stderr, exit := fixture.run("--update")
+			if exit != 1 || !strings.Contains(stderr, test.want) || !strings.Contains(stderr, "permission denied") ||
+				strings.Contains(stderr, "on the host") {
+				t.Fatalf("exit = %d, stderr = %q; want 1 and the plain cause naming %q", exit, stderr, test.want)
+			}
+		})
+	}
+}
+
+// makeReadOnly removes write permission from dir for the test, and skips the test when that does not stop writes,
+// as for root.
+func makeReadOnly(t *testing.T, dir string) {
+	t.Helper()
 	if err := os.Chmod(dir, 0o555); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
-	_, stderr, exit := fixture.run("--update")
-	want := `run "agents-safe init --update" on the host`
-	if exit != 1 || !strings.Contains(stderr, "cannot update .agents-safe/config.toml: ") ||
-		!strings.Contains(stderr, want) {
-		t.Fatalf("exit = %d, stderr = %q; want 1 and %q", exit, stderr, want)
+	if probe, err := os.CreateTemp(dir, "probe"); err == nil {
+		_ = probe.Close()
+		_ = os.Remove(probe.Name())
+		t.Skip("directory stays writable (running as root)")
+	}
+}
+
+// TestInitReportsRoleThatCannotBeAdded: a role whose addition a launch rejects is not offered; plain init and
+// --update both say why, and --update does not call the file up to date.
+func TestInitReportsRoleThatCannotBeAdded(t *testing.T) {
+	t.Parallel()
+	fixture := newInitFixture(t)
+	fixture.init(t)
+	before := fixture.snapshot(t, "", projectenv.RoleOMPState)
+	fixture.write(t, filepath.Join(fixture.agentDir, "mcp.json"), "{not json")
+	dropped := `mount role "omp_state" cannot be added: parse OMP MCP configuration "~/.omp/agent/mcp.json": `
+	stdout, _ := fixture.init(t)
+	if !strings.Contains(stdout, dropped) || strings.Contains(stdout, "Updates available") {
+		t.Fatalf("plain init stdout = %q, want %q and no updates", stdout, dropped)
+	}
+	stdout, _ = fixture.init(t, "--update")
+	if !strings.Contains(stdout, dropped) || strings.Contains(stdout, "up to date") ||
+		strings.Contains(stdout, "Updated") {
+		t.Fatalf("--update stdout = %q, want %q and nothing else", stdout, dropped)
+	}
+	if after := fixture.readConfig(t); !bytes.Equal(before, after) {
+		t.Fatalf("config.toml changed:\n%s", after)
+	}
+}
+
+// TestInitUpdateFailsWhenTheCurrentConfigurationFailsALaunch: port discovery skipped because the current
+// [host_ports] fails a new session is a configuration a launch rejects, so --update fails with the cause.
+func TestInitUpdateFailsWhenTheCurrentConfigurationFailsALaunch(t *testing.T) {
+	t.Parallel()
+	fixture := newInitFixture(t)
+	fixture.init(t)
+	before := fixture.snapshot(t, "\n[host_ports]\nweb = 9001\n")
+	fixture.write(t, filepath.Join(fixture.agentDir, "mcp.json"),
+		`{"mcpServers": {"s0": {"url": "http://127.0.0.1:9001/mcp"}}}`)
+	fixture.write(t, filepath.Join(fixture.agentDir, "models.yml"),
+		"providers:\n  strata:\n    baseUrl: http://127.0.0.1:47831/v1\n")
+	stdout, stderr, exit := fixture.run("--update")
+	want := "agents-safe init: cannot update .agents-safe/config.toml: host endpoints omp:s0 (127.0.0.1:9001) and " +
+		"host_ports:web (localhost:9001) both need container listener 127.0.0.1:9001"
+	if exit != 1 || !strings.HasPrefix(stderr, want) || strings.Contains(stdout, "up to date") {
+		t.Fatalf("exit = %d, stdout = %q, stderr = %q; want 1 and %q", exit, stdout, stderr, want)
+	}
+	if after := fixture.readConfig(t); !bytes.Equal(before, after) {
+		t.Fatalf("config.toml changed:\n%s", after)
+	}
+}
+
+// TestInitUpdateAfterHidingSkipIsNotUpToDate: a skip that hid a port, for a reason other than a configuration a
+// launch rejects, is the result; "up to date" would contradict it.
+func TestInitUpdateAfterHidingSkipIsNotUpToDate(t *testing.T) {
+	t.Parallel()
+	fixture := newInitFixture(t)
+	fixture.init(t)
+	fixture.deps.initialize = initializer(
+		func() (launcher.HostEnvironment, error) { return fixture.host, nil },
+		func(string) (string, bool) { return "", false },
+	)
+	fixture.write(t, filepath.Join(fixture.agentDir, "models.yml"),
+		"providers:\n  strata:\n    baseUrl: http://127.0.0.1:47831/v1\n")
+	stdout, _ := fixture.init(t, "--update")
+	lines := strings.Split(strings.TrimSuffix(stdout, "\n"), "\n")
+	if last := lines[len(lines)-1]; !strings.HasPrefix(last, "OMP host port discovery skipped: XDG_RUNTIME_DIR") ||
+		lines[len(lines)-2] != "Existing common.toml preserved." {
+		t.Fatalf("stdout = %q, want the skip line as the result", stdout)
 	}
 }
 

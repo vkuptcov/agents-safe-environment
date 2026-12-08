@@ -120,7 +120,9 @@ stratallm = 4000
   `common.toml` for that worktree.
 - Generated files: `agents-safe init` writes the section into `config.toml` only, and only when it finds ports in
   host OMP configuration; see [Safe OMP Integration](omp-safe.md#6-omp-ports-in-agents-safe-init). It never writes
-  `common.toml`. For an existing `config.toml` it prints the proposed section and leaves the file alone.
+  `common.toml`. For an existing `config.toml` plain init lists the new ports as an available update and leaves the
+  file alone; `agents-safe init --update` adds them; see
+  [Configuration Updates](project-launcher-configuration.md#7-configuration-updates).
 
 No CLI flag adds a port. The section is the only source.
 

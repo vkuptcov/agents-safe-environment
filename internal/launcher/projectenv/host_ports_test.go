@@ -246,7 +246,7 @@ func TestEncodeHostPorts(t *testing.T) {
 	if err := EncodeHostPorts(map[string]int{"strata": 47831, "ollama": 11434}, &out); err != nil {
 		t.Fatal(err)
 	}
-	if want := "[host_ports]\nollama = 11434\nstrata = 47831\n"; out.String() != want {
+	if want := "[host_ports]\n  ollama = 11434\n  strata = 47831\n"; out.String() != want {
 		t.Fatalf("EncodeHostPorts() = %q, want %q", out.String(), want)
 	}
 	if err := EncodeHostPorts(map[string]int{"Bad-Name": 1}, new(bytes.Buffer)); err == nil {

@@ -169,10 +169,7 @@ func (attempt *launchAttempt) planHostMCP() error {
 	for _, warning := range warnings {
 		fmt.Fprintf(attempt.docker.Stderr, "warning: %s\n", warning)
 	}
-	growable := hostmcp.Set{Endpoints: make([]hostmcp.Endpoint, 0, len(attempt.hostPorts))}
-	for _, port := range attempt.hostPorts {
-		growable.Endpoints = append(growable.Endpoints, hostmcp.PortEndpoint(port.Name, port.Port))
-	}
+	growable := growableSet(attempt.hostPorts)
 	plan := &attempt.hostMCP
 	plan.enabled = true
 	plan.discovered = discovered
@@ -180,6 +177,33 @@ func (attempt *launchAttempt) planHostMCP() error {
 	plan.set, plan.builtinOmitted, plan.creationErr = mergeCreationSet(discovered, growable, attempt.hostPortsBuiltin)
 	plan.channelErr = hostmcp.ChannelAvailable(attempt.docker.lookupEnv(), attempt.projectKey, plan.set.Endpoints)
 	return nil
+}
+
+// CheckHostMCP runs the read-only part of a cold launch's forwarding preflight for a resolved plan and the
+// configuration it came from: it discovers the MCP endpoints of the enabled product sources and validates the
+// creation set they form with the configured host ports. The error is the one a new session would fail on. Disabled
+// forwarding reads no product file and passes. The channel check is left out: it depends on the launching terminal,
+// not on the configuration.
+func CheckHostMCP(plan launchplan.Plan, hostHome string, config projectenv.ProjectConfig) error {
+	if forwardingDisabled(config.Common.NoHostPorts, plan) {
+		return nil
+	}
+	discovered, _, err := hostmcp.DiscoverAll(HostMCPSources(plan, hostHome))
+	if err != nil {
+		return err
+	}
+	ports, builtin := projectenv.ResolveHostPorts(config)
+	_, _, err = mergeCreationSet(discovered, growableSet(ports), builtin)
+	return err
+}
+
+// growableSet is the endpoint set of the [host_ports] entries.
+func growableSet(ports []projectenv.HostPort) hostmcp.Set {
+	growable := hostmcp.Set{Endpoints: make([]hostmcp.Endpoint, 0, len(ports))}
+	for _, port := range ports {
+		growable.Endpoints = append(growable.Endpoints, hostmcp.PortEndpoint(port.Name, port.Port))
+	}
+	return growable
 }
 
 // mergeCreationSet validates and merges the creation set. Discovery only deduplicates, so a collision among

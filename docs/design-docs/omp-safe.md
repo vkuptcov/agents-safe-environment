@@ -402,12 +402,18 @@ built-in port alone would only warn. Init therefore runs the launch's no-channel
 
 Init proposes nothing, and is silent, when:
 
-- the `omp_state` role does not resolve for this worktree (a host without OMP, the XDG layout, or a `config.toml` that
-  omits the role): a session's OMP would not read these files, and a variable such as `OPENAI_BASE_URL` in the
-  worktree `.env` may belong to another tool or to a service that runs in the session itself. Discovery reads no OMP
-  source then;
-- the developer turned forwarding off: `no_host_ports` resolves to true, or the configuration omits the
-  `host_mcp_channel` mount role.
+- the `omp_state` role does not resolve for this worktree: a host without OMP or the XDG layout, where the host
+  default does not offer the role, or, for a `config.toml` that init is writing or that a launch loads, a
+  configuration without the role. A session's OMP would not read these files, and a variable such as
+  `OPENAI_BASE_URL` in the worktree `.env` may belong to another tool or to a service that runs in the session
+  itself. Discovery reads no OMP source then;
+- the developer turned forwarding off: `no_host_ports` resolves to true, or, on the same paths, the configuration
+  omits the `host_mcp_channel` mount role.
+
+For an existing `config.toml`, an omitted role the host default offers is an available update (see below), so
+discovery runs over the configuration with that role added: an omitted `omp_state` makes init read the OMP sources,
+and an omitted `host_mcp_channel` does not silence discovery. The ports found are offered together with the role. A
+role whose addition a launch would reject is dropped, and discovery runs without it.
 
 Init also proposes nothing for the reasons below. Each is a skip:
 
@@ -487,7 +493,7 @@ path.
   Claude, and Cline model settings are not read.
 - A launch never reads OMP's model configuration or its endpoint variables; from OMP's `.env` files it reads only the
   two XDG keys of section 2. A provider added after init reaches a session only after the developer adds its port, by
-  hand or from the block a new `agents-safe init` prints.
+  hand or with `agents-safe init --update`.
 - Host OMP plugins, named profiles, the root `~/.omp/.env`, and worktrees under `~/.omp/wt` are not shared.
 - `omp gc` is a host-only operation. Its lock in the agent directory holds a process ID, and a container has its own
   process ID namespace, so a session `omp gc` would break a live host lock. It is not supported through `omp-safe`.
@@ -526,10 +532,12 @@ path.
   sources; name sanitizing and suffixes; ports already in the effective set; candidates at `localhost`, `127.0.0.1`, and
   `::1` against an MCP endpoint at `localhost:P` (all proposed, merged on a cold launch, grown into a live session); a
   candidate against an MCP endpoint at the same literal address (skipped silently) and at a different literal (warned,
-  skipped); a built-in port shadowed by an MCP endpoint left out of the proposal; no `omp_state`, no channel,
-  `no_host_ports`, an omitted channel role, and an unreadable MCP source (no proposal, no OMP source read without
-  `omp_state`); the `common.toml` override note; a missing `config.toml` (written) and a present one (loaded, printed,
-  untouched); an unparsable `models.yml` (warning); and no secret from any source in the output.
+  skipped); a built-in port shadowed by an MCP endpoint left out of the proposal; for the proposal itself, no
+  `omp_state`, no channel, `no_host_ports`, an omitted channel role, and an unreadable MCP source (no proposal, no
+  OMP source read without `omp_state`); an existing `config.toml` without `omp_state` or `host_mcp_channel` (the
+  role offered with the ports discovery finds once it is added); the `common.toml` override note; a missing
+  `config.toml` (written) and a present one (loaded, printed, untouched); an unparsable `models.yml` (warning); and
+  no secret from any source in the output.
 - Docker request tests: read-only `agents-safe-omp` volume, `XDG_CACHE_HOME`, the lease bind, and the fingerprint
   schema bump.
 - Bootstrap tests: `<home>/.omp`, `<home>/.omp/run`, `<home>/.cache`, and `<home>/.cache/omp` owned by the host user;
