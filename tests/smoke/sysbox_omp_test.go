@@ -79,7 +79,7 @@ func holdHostLock(t *testing.T, path string) {
 // TestSysboxOMPStateInstallationAndIsolation proves the OMP product boundary on a real Sysbox host: host
 // ~/.omp/agent round-trips through the session, the managed installation is read-only and answers `omp update`
 // with the manager message, no host OMP runtime endpoint is visible, a lease a host process holds is seen as held,
-// and the session writes nothing but its own state under host ~/.omp.
+// a container OMP daemon starts container-locally, and the session writes nothing but its own state under host ~/.omp.
 func TestSysboxOMPStateInstallationAndIsolation(t *testing.T) {
 	if os.Getenv(goSmokeEnv) != "1" {
 		t.Skipf("set %s=1 to run the real Sysbox OMP test", goSmokeEnv)
@@ -143,11 +143,26 @@ func TestSysboxOMPStateInstallationAndIsolation(t *testing.T) {
 	require.Contains(t, update.stdout.String()+update.stderr.String(), "kept up to date by omp-safe update",
 		"omp update in a session must answer with the manager message\n%s", update.diagnostics())
 
+	// `omp ps info` connects to the per-user daemon and starts one when none runs. It needs no credentials and no
+	// model: the client writes the daemon token before it spawns the daemon, and the unknown unit then fails the
+	// command, whose exit status is OMP's business.
+	daemon := fixture.launcher.startBinary(fixture.launcher.ompBinary, fixture.project.worktree, true, nil,
+		"ps", "info", "agents-safe-smoke-probe")
+	daemon.waitDone(t, "omp ps info")
+	inside := fixture.launcher.start(fixture.project.worktree, "bash", "-c",
+		`if [[ -f "$HOME/.omp/run/daemon/token" ]]; then echo daemon_token=container; else echo daemon_token=missing; fi`)
+	inside.requireExit(t, "container daemon probe")
+	require.Contains(t, inside.stdout.String(), "daemon_token=container",
+		"omp ps must start a container-local daemon\n%s\n%s", daemon.diagnostics(), inside.diagnostics())
+
 	// Nothing a container OMP process publishes may land in the host's runtime directories.
 	requireDirEntries(t, filepath.Join(ompHome, "run", "daemon"), "host.token")
 	requireDirEntries(t, filepath.Join(ompHome, "ssh-control"), "host.sock")
 	requireDirEntries(t, filepath.Join(ompHome, "run"), "daemon", "session-owners")
 	requireDirEntries(t, ompHome, "agent", "run", "ssh-control")
+	// No credential-free OMP command stages a cache file in v19.4.9: touch-hook files are staged only for tool runs
+	// in an agent session. This check therefore guards only against a cache write at startup; it does not prove that
+	// container OMP resolves its cache under <home>/.cache/omp.
 	_, err := os.Stat(filepath.Join(agentDir, "cache"))
 	require.True(t, os.IsNotExist(err), "container OMP must not create its cache in host ~/.omp/agent: %v", err)
 

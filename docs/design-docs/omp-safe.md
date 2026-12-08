@@ -167,12 +167,13 @@ Resolution:
 Container-local, created empty in every container:
 
 - the rest of `<home>/.omp`: `run/daemon`, `run/tiny`, `run/collab-hosts`, `run/daemons`, `ssh-control`, `update`,
-  `plugins`, `profiles`, `cache`, `wt`, `logs`, the root `.env`, and the install id;
+  `plugins`, `profiles`, `cache`, `natives`, `wt`, `logs`, the root `.env`, and the install id. The native addon that
+  the release binary extracts at startup lands in `<home>/.omp/natives`: OMP's addon loader takes that directory from
+  `PI_NATIVES_DIR` or `XDG_DATA_HOME`, never from the cache category;
 - OMP's cache category. Every managed command sets `XDG_CACHE_HOME=<home>/.cache`, and the container
   `<home>/.cache/omp` exists, so container OMP resolves its cache there and not under `~/.omp/agent/cache`. Files that
   container OMP stages and installs, such as touch-hook scripts and eval runtimes, therefore never land in the host
-  cache. OMP's `natives` directory, a cache too, moves there as well. `XDG_CACHE_HOME=<home>/.cache` is also the
-  default location, so other tools in the session see no change.
+  cache. `XDG_CACHE_HOME=<home>/.cache` is also the default location, so other tools in the session see no change.
 
 Bootstrap creates `<home>/.omp`, `<home>/.omp/run`, `<home>/.cache`, and `<home>/.cache/omp` when missing, and gives
 each one that root owns to the host user, without recursion. Docker creates `<home>/.omp` and `<home>/.omp/run` as
@@ -526,9 +527,12 @@ path.
   download; the installed binary runs `--version`.
 - Sysbox smoke tests: OMP state round-trip through `~/.omp/agent`; read-only installation; `omp update` in a session
   refused with the manager message; sockets created on the host under `~/.omp/run/daemon` and `~/.omp/ssh-control`
-  not visible in the container; a container daemon and the container's touch-hook files not appearing in host
-  `~/.omp`; a session lease held on the host visible in the container; and `omp-safe` joining a `codex-safe`
-  container.
+  not visible in the container; a container daemon, started by `omp ps info` without credentials, present under
+  `<home>/.omp/run/daemon` in the container and absent from host `~/.omp`; a session lease held on the host visible in
+  the container; and `omp-safe` joining a `codex-safe` container. No credential-free OMP command stages a cache file
+  in v19.4.9: touch-hook files are staged only for tool runs in an agent session. The smoke test therefore asserts
+  only that host `~/.omp/agent/cache` stays absent; the cache move rests on the Docker request test of
+  `XDG_CACHE_HOME` and the bootstrap test of `<home>/.cache/omp`.
 
 ## Where the Code Lives
 
