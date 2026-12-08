@@ -44,6 +44,8 @@ Create missing .agents-safe/Dockerfile.sample, .agents-safe/common.toml, .agents
 .agents-safe/.gitignore files at the selected Git worktree root. common.toml holds portable settings shared by every
 worktree and is trackable; config.toml holds host-specific mounts and caches and may override any common.toml value.
 --host-caches defaults to auto and snapshots existing host Go and uv caches only for a newly created config.toml.
+Init may also propose [host_ports] entries from loopback addresses in host OMP configuration: it writes them into a
+newly created config.toml and prints them for an existing one, which it never rewrites.
 Initialization does not construct a Docker launcher or modify the root .gitignore.`
 
 type initializationResult struct {

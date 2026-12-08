@@ -226,14 +226,17 @@ but a host-path change requires the user to update the file rather than silently
 
 `Dockerfile.sample` is an embedded text resource. `common.toml` is the TOML serialization of the portable typed
 defaults: every `[common]` scalar plus the `[codex]`, `[claude]`, `[cline]`, and `[agents]` sections.
-It never contains `[host_ports]`. `config.toml` is the TOML
-serialization of only the host-specific lists: `common.mounts`, the discovered `common.dependency_caches`, and
-`common.tmpfs_mounts` when set; init never writes portable keys into it, so a new worktree cannot shadow the shared values by default. Each file is created only when missing; an
+It never contains `[host_ports]`. `config.toml` is the TOML serialization of the host-specific lists:
+`common.mounts`, the discovered `common.dependency_caches`, and `common.tmpfs_mounts` when set, plus, when init finds
+loopback ports in host OMP configuration, a `[host_ports]` section; init never writes portable keys into it, so a new
+worktree cannot shadow the shared values by default. Each file is created only when missing; an
 existing `common.toml` (for example one checked out from Git) is never rewritten. The two files are handled
 independently: a missing `common.toml` in an already initialized worktree is created from the portable defaults
-without cache discovery, and cache discovery runs only when `config.toml` itself is missing. Init reports each
-created file separately. Initialization reads project and host filesystem state but does not contact Docker or start
-a container.
+without cache discovery. Cache discovery runs only when `config.toml` itself is missing, while OMP port discovery
+also runs when it exists: init then loads the layered configuration to compute the effective set, reads the MCP and
+OMP files, and prints a proposed `[host_ports]` section without rewriting the file. See
+[Safe OMP Integration](omp-safe.md#6-omp-ports-in-agents-safe-init). Init reports each created file separately.
+Initialization reads project and host filesystem state but does not contact Docker or start a container.
 
 `.agents-safe/.gitignore` contains:
 
@@ -303,7 +306,8 @@ stratallm = 4000
 - Absent section: with no section in either file, the built-in set is `ollama = 11434`.
 - Layering: a section in `config.toml` replaces the section of `common.toml` completely. Entries are not merged by
   name, and a present section replaces the built-in set.
-- Generated files: `agents-safe init` writes the section into neither file.
+- Generated files: `agents-safe init` writes the section into a new `config.toml` only, from the ports it finds in
+  host OMP configuration; it never writes `common.toml` and never rewrites an existing `config.toml`.
 - Validation: names use lowercase letters, digits, and `_`; ports run from 1 to 65535; two names for one port fail.
 - Fingerprint: the ports are not a fingerprint input. A launch adds a changed list to a live session; see
   [Growing the Forwarded Set](host-port-growth.md).
@@ -404,8 +408,9 @@ Both files must be regular, non-symlink files, reject unknown keys and keys not 
 form (the TOML decoder otherwise matches names case-insensitively, which would let `[[Common.Mounts]]` slip past
 the rule below and hide overrides from the warnings), and are validated after their overlay; errors name the file. `common.toml` accepts every key except the path-bearing `common.mounts`, `common.tmpfs_mounts`, and
 `common.dependency_caches`, which fail with an error pointing to `config.toml`. The embedded `HostCommonConfig` half
-of `CommonConfig` is the single source of that rule and of the `config.toml` shape `init` writes. `config.toml` accepts every key and may
-override any value set by `common.toml`.
+of `CommonConfig` is the single source of that rule and of the host-specific lists of the `config.toml` shape `init`
+writes; the optional `[host_ports]` table is written beside them from the discovered proposal. `config.toml`
+accepts every key and may override any value set by `common.toml`.
 
 When `config.toml` sets a key to a value different from the one `common.toml` sets, the launcher emits one warning per
 key on `stderr`, in the same pre-Docker diagnostic phase as mount-role warnings. The warnings are part of the

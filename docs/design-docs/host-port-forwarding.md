@@ -118,8 +118,9 @@ stratallm = 4000
 - Replacement: a section in either file replaces the built-in default completely. It is not merged with it.
 - Empty section: `[host_ports]` with no entries forwards no port. In `config.toml` it also cancels the ports of
   `common.toml` for that worktree.
-- Generated files: `agents-safe init` writes the section into neither file. A `[host_ports]` section is always
-  something the developer wrote.
+- Generated files: `agents-safe init` writes the section into `config.toml` only, and only when it finds ports in
+  host OMP configuration; see [Safe OMP Integration](omp-safe.md#6-omp-ports-in-agents-safe-init). It never writes
+  `common.toml`. For an existing `config.toml` it prints the proposed section and leaves the file alone.
 
 No CLI flag adds a port. The section is the only source.
 
@@ -229,7 +230,8 @@ An omitted `host_mcp_channel` mount role disables ports together with MCP server
 
 ## Invariants
 
-- Product and repository configuration other than the launcher's own two files never selects a host port.
+- Only the launcher's own two files select a host port. `agents-safe init` may propose entries for them from host OMP
+  configuration; a launch never reads that configuration.
 - Every product launcher resolves the same forwarded set for one worktree and one terminal environment.
 - The forwarded set of a session only grows after the container is created, and only by a launch that prints the
   added entries.
@@ -248,7 +250,9 @@ An omitted `host_mcp_channel` mount role disables ports together with MCP server
 - No non-loopback destinations. A LAN or public address already works through ordinary container egress.
 - No choice of loopback address per port. A service that must be reached at a specific loopback IP literal is out of
   scope until someone needs it.
-- No discovery of ports from product configuration. Cline's, Codex's, and Claude's own model settings are not read.
+- No discovery of ports at launch. Discovery happens only in `agents-safe init`, and only from host OMP configuration
+  ([Safe OMP Integration](omp-safe.md#6-omp-ports-in-agents-safe-init)). Cline's, Codex's, and Claude's own model
+  settings are not read.
 - The launcher neither starts nor configures the services behind the ports.
 - Internal names keep the `host-mcp` spelling: the `hostmcp` package, the `agents-safe.host-mcp*` labels, the
   `AGENTS_SAFE_HOST_MCP` variable, the `host_mcp_channel` role, and the sidecar name. Renaming them is not part of

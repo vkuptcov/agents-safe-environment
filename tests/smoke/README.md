@@ -35,6 +35,10 @@ The test requires:
 - Git and Go 1.26 or newer on the host;
 - registry access to pull uncached Dockerfile inputs and the pinned nested workload image.
 
+The OMP scenarios (`TestSysboxOMP*`) additionally require `bin/omp-safe`, an installed `agents-safe-omp` volume
+(`make docker-build`), and host `flock` from util-linux. They use a synthetic host home, so no OMP credentials or
+real `~/.omp` are involved.
+
 The uv reuse scenarios additionally require host `uv` and `python3`, plus registry access to the approved digest-pinned
 uv/Python image. They skip with that exact missing-tool prerequisite if the host does not provide it; a skipped scenario
 is not real uv reuse evidence.
@@ -69,7 +73,7 @@ observed inside the managed environment.
 
 ```text
 Host Go test
-├── launcherHarness ── starts all three public launchers as real host processes
+├── launcherHarness ── starts every public launcher as real host processes
 ├── dockerHarness ──── inspects the host daemon through the Moby client
 ├── temporary Git primary checkout + linked worktree
 └── host sentinel container

@@ -143,6 +143,8 @@ func (launcher *launcherHarness) binaryNamed(name string) string {
 		return launcher.productBinary
 	case "cline-safe":
 		return launcher.clineBinary
+	case "omp-safe":
+		return launcher.ompBinary
 	default:
 		return launcher.agentsBinary
 	}
@@ -152,7 +154,7 @@ func (launcher *launcherHarness) binaryNamed(name string) string {
 // exits zero, and prints one line.
 func launcherCommand(name string) []string {
 	switch name {
-	case "codex-safe", "cline-safe":
+	case "codex-safe", "cline-safe", "omp-safe":
 		return []string{"--version"}
 	default:
 		return []string{"bash", "-c", "echo joined"}

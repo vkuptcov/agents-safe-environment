@@ -1,6 +1,6 @@
 # Safe OMP Integration
 
-Status: Proposed
+Status: Implemented
 
 Scope:
 
@@ -297,11 +297,12 @@ providers:
     api: openai-completions
 ```
 
-A worktree without `config.toml`:
+A worktree without `config.toml` (output about the other generated files is left out):
 
 ```text
 $ agents-safe init
-Created .agents-safe/config.toml (host_ports: strata = 47831 found in OMP configuration)
+Initialized /work/project/.agents-safe
+Host ports from OMP configuration: strata = 47831 (~/.omp/agent/models.yml)
 ```
 
 ```toml
@@ -314,6 +315,8 @@ A worktree whose `config.toml` already exists:
 
 ```text
 $ agents-safe init
+Initialized /work/project/.agents-safe
+Existing config.toml preserved; host cache snapshot unchanged.
 OMP configuration names host ports that this worktree does not forward.
 Replace the [host_ports] section of .agents-safe/config.toml with:
 
@@ -329,7 +332,8 @@ Sources, all read on the host at init time only, and only those a session's OMP 
 - endpoint variables: `OLLAMA_BASE_URL`, `OLLAMA_HOST`, `LM_STUDIO_BASE_URL`, `LLAMA_CPP_BASE_URL`,
   `LITELLM_BASE_URL`, `BIFROST_BASE_URL`, `HINDSIGHT_API_URL`, `SEARXNG_ENDPOINT`, `ANTHROPIC_BASE_URL`, and
   `OPENAI_BASE_URL`, resolved the way OMP resolves them: the first file that sets a key wins, worktree `.env` first,
-  then `~/.omp/agent/.env`. OMP on the host also reads `~/.omp/.env` and `~/.env`, but a session sees neither, so a
+  then `~/.omp/agent/.env`. As in OMP, `OLLAMA_HOST` is read only when `OLLAMA_BASE_URL` is empty. OMP on the host
+  also reads `~/.omp/.env` and `~/.env`, but a session sees neither, so a
   port named only there would be forwarded and never used.
 
 Candidates:
@@ -383,14 +387,22 @@ Init proposes nothing, and says why in one line, when:
   forwarded;
 - the no-channel check fails in this terminal;
 - a trusted MCP source cannot be read or parsed: the collision check would be incomplete. A launch fails on the same
-  file.
+  file;
+- the MCP endpoints collide with each other: a launch that creates a session would fail on them, so no entry written
+  here could make it work;
+- an explicit `[host_ports]` entry of the effective set collides with an MCP endpoint: a launch fails on it, and a
+  proposal that keeps the entry would keep that failure. A colliding built-in port is not this case; it yields to
+  the endpoint, as above.
+
+The line is `OMP host port discovery skipped: <reason>`, printed on standard output. Paths below the home directory
+in the reason are written as `~/`.
 
 Output:
 
 - `config.toml` missing: init writes the proposed section into it with the other host-specific lists, and reports the
-  ports it added and the file each came from.
+  ports it added and the file each came from, as `Host ports from OMP configuration: <name> = <port> (<file>), ...`.
 - `config.toml` present: init never rewrites it. When there are new ports, it prints the proposed section ready to
-  paste, and says which file to edit.
+  paste, and says which file to edit. The section is complete, so it replaces the existing one.
 - Nothing new: no section is written and nothing is printed.
 - When the effective set comes from `common.toml`, the message also says that the `config.toml` section replaces the
   tracked list: every launch then prints the existing override warning for `host_ports`, and a port added to

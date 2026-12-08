@@ -1,12 +1,13 @@
 # Save Development Environment for Agents
 
-Run Codex, Claude Code, Cline, or ordinary development commands in an isolated Docker environment for the Git project
-you are already in. Install once; normal projects need no configuration.
+Run Codex, Claude Code, Cline, OMP, or ordinary development commands in an isolated Docker environment for the Git
+project you are already in. Install once; normal projects need no configuration.
 
 ```bash
 codex-safe                 # open Codex
 claude-safe                # open Claude Code
 cline-safe                 # open Cline; host Ollama is reachable through the default host port
+omp-safe                   # open OMP
 agents-safe bash           # open a shell
 agents-safe make test      # run a project command
 ```
@@ -203,6 +204,23 @@ same address, so a Cline provider configured with `http://127.0.0.1:11434` works
 Host `~/.cline` is shared, including providers, MCP settings, rules, and session transcripts. Cline databases (session
 index, tasks, schedules, hub state) are kept per project under `~/.cline/data/agents-safe/`, so a container Cline
 never interferes with host Cline. `cline-safe update` refreshes the shared Linux Cline installation.
+
+### OMP
+
+Start OMP:
+
+```bash
+omp-safe
+omp-safe -- --model <name>
+```
+
+Host `~/.omp/agent` is shared, including settings, `models.yml`, `mcp.json`, logins, skills, and session
+transcripts; session leases are shared too, so host and container OMP never write one session at once. Other host OMP
+state, such as the daemon, collaboration, and SSH control sockets, stays outside the container. OMP runs from a
+read-only managed installation, and `omp-safe update` refreshes it. OMP seals logins in the host keyring by
+default, which a session cannot read; set `auth.encrypt: false` in `~/.omp/agent/config.yml` and start host OMP
+once, or `omp-safe` warns about it. `agents-safe init` proposes the loopback ports found in your OMP model
+configuration as `[host_ports]` entries; see below.
 
 ### Host ports
 

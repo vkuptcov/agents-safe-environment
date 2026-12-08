@@ -36,6 +36,12 @@ Ask for explicit owner approval before adding a runtime, build, test, container,
   this code runs once per launch in the launcher's trusted computing base. The smoke module carries
   it as an indirect dependency because it imports the launcher packages that use it.
 
+- `go.yaml.in/yaml/v3` v3.0.6 — approved by the owner on 2026-12-07 for
+  [Safe OMP Integration](design-docs/omp-safe.md). It parses the user-authored OMP files `config.yml` and `models.yml`, where the `auth.encrypt` check and the port
+  discovery of `agents-safe init` need real YAML (nested and flat keys, quoting, anchors) that a hand-rolled scanner
+  would get wrong. It is used only by `internal/launcher/ompconfig`, runs on the host in the launcher and in
+  `agents-safe init`, and has no runtime dependency beyond the standard library.
+
 - `github.com/spf13/pflag` v1.0.10 — approved by the owner on 2026-07-18 for application CLI parsing. Its explicit
   `FlagSet.Changed` state preserves whether `--image` was supplied even when its value equals the default, without a
   manual visit over parsed flags. Both parsers disable interspersed parsing so command arguments retain the previous
@@ -86,6 +92,13 @@ artifacts. Do not add packages merely for local convenience without documenting 
   `dist.integrity` SHA-512, and installs it into the volume. `make docker-build` invokes it after the Claude
   updater, and an explicit `cline-safe update` invokes it later without rebuilding. No update runs automatically at
   session startup. Neither `npm` nor Node is installed.
+
+- GitHub Releases of `can1357/oh-my-pi` own routine OMP updates in the `agents-safe-omp` volume.
+  `container/omp-safe-update` reads the latest release through the unauthenticated GitHub API, downloads the
+  `omp-linux-<arch>` asset, verifies it against the SHA-256 digest GitHub publishes for that asset, and installs it
+  into the volume. `make docker-build` invokes it after the Cline updater, and an explicit `omp-safe update` invokes
+  it later without rebuilding. No update runs automatically at session startup. It needs only `curl`, `jq`, and
+  `sha256sum`, which the image already has.
 
 ### Approved Smoke-Only Images
 

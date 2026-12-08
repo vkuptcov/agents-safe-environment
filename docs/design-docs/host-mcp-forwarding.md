@@ -82,8 +82,8 @@ an unintended hole — but it is a real product limit, not a footnote. Closing i
 
 ### Chosen Shape
 
-The launcher forms one canonical union from the trusted Codex, Claude, Cline, and OMP sources, keeps remote entries whose
-`url` names a loopback host, and turns that set into a channel with two forwarders and no host TCP port:
+The launcher forms one canonical union from the trusted Codex, Claude, Cline, and OMP sources, keeps remote
+entries whose `url` names a loopback host, and turns that set into a channel with two forwarders and no host TCP port:
 
 ```mermaid
 flowchart LR
@@ -172,8 +172,8 @@ authority.
 
 ### 1. Endpoint Discovery
 
-The launcher resolves the forwarded endpoint set from the Codex, Claude, Cline, and OMP host state already selected for the
-common launch plan. The `[host_ports]` entries join the same set after discovery; see
+The launcher resolves the forwarded endpoint set from the Codex, Claude, Cline, and OMP host state already selected
+for the common launch plan. The `[host_ports]` entries join the same set after discovery; see
 [Host Port Forwarding](host-port-forwarding.md). `--no-host-ports` skips discovery and the entries. Discovery runs
 during preflight, before a container is created or reused.
 
@@ -182,6 +182,11 @@ Discovery rules:
 - Codex source: `config.toml` directly below the resolved Codex home, and only its `mcp_servers` table.
 - Claude sources: top-level `mcpServers` and the exact canonical project's `mcpServers` below `projects` in the
   resolved global `.claude.json`.
+- OMP sources: `mcpServers` in `~/.omp/agent/mcp.json` and `~/.omp/agent/.mcp.json`. A server listed in
+  `disabledServers` is skipped; otherwise it is active unless `enabled` is false and `enabledServers` does not list
+  it. Both lists are read from `mcp.json` only. A `url` that contains `${` is OMP's environment expansion, which
+  the launcher does not perform: the entry is not forwarded, one warning names it, and preflight never fails on it.
+  See [Safe OMP Integration](omp-safe.md#5-omp-mcp-endpoints).
 - Selection: an entry qualifies only when it has a `url` key whose host part is a loopback host and it is not
   explicitly disabled.
 - Loopback test: an IP literal in `127.0.0.0/8`, the IP literal `::1`, or the name `localhost`. Any other host is left
@@ -201,6 +206,8 @@ Discovery rules:
   sockets, not as text: `0:0:0:0:0:0:0:1` and `::1` contest one listener, and so do `::ffff:127.0.0.1` and
   `127.0.0.1`. Two spellings of one address stay two endpoints, so they collide on the same port; write them the
   same way to share one endpoint.
+- Credentials: a discovery error names the server and the scheme and host:port of its URL. It never quotes the
+  URL's userinfo, path, query, or fragment, which can carry credentials.
 
 `localhost`, `127.0.0.1`, and `::1` are three distinct endpoints, never folded together. They can resolve to different
 services on the host, and rewriting `localhost` to `127.0.0.1` would make an IPv6-only server unreachable. The
