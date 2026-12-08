@@ -4,7 +4,7 @@ Use [README.md](README.md) for lifecycle rules, required sections, and the reusa
 
 ## Active
 
-- No plans are currently active.
+- [Launch Configuration-Gap Block](active/2026-12-08-launch-gap-block-exec-plan.md)
 
 ## Review
 

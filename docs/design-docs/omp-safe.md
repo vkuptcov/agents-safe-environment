@@ -493,10 +493,11 @@ path.
   Claude, and Cline model settings are not read.
 - A launch never forwards a port from OMP configuration. With `omp_state` shared and forwarding on, `omp-safe` reads
   the same sources as init discovery only to compare their loopback ports with the effective `[host_ports]` set, and
-  warns once about the ones it lacks:
+  reports the ones it lacks as one item of the configuration-gap block
+  ([Configuration Updates](project-launcher-configuration.md#7-configuration-updates)):
 
   ```text
-  omp-safe: warning: OMP configuration names host ports this worktree does not forward: strata = 47831 (~/.omp/agent/models.yml); run "agents-safe init --update" to add them
+    - OMP configuration names host ports this worktree does not forward: strata = 47831 (~/.omp/agent/models.yml)
   ```
 
   A provider added after init reaches a session only after the developer adds its port, by hand or with
@@ -516,8 +517,8 @@ path.
 
 ## Test Plan
 
-- Launch port warning: with `omp_state` shared, a `models.yml` loopback port missing from `[host_ports]` is named
-  with the update command; a port forwarded under another name and disabled forwarding are silent.
+- Launch port gap: with `omp_state` shared, a `models.yml` loopback port missing from `[host_ports]` is an item of
+  the gap block; a port forwarded under another name and disabled forwarding are not.
 - Command tests: argv precedence, `[omp].arguments`, update dispatch without Git or Sysbox, exit codes; the
   `auth.encrypt` warning for `false` (none), `true`, a missing key, a missing file, an unparsable file, a string
   value, the flat key `"auth.encrypt"`, `config.yaml` used only when `config.yml` is absent, and `OMP_AUTH_ENCRYPT`

@@ -674,13 +674,12 @@ inspection, build, or create operation:
 <binary>: warning: mount role "claude_config" is omitted; host Claude Code global configuration is unavailable
 <binary>: warning: mount role "personal_skills" is omitted; personal skills are unavailable
 <binary>: warning: mount role "host_mcp_channel" is omitted; host MCP forwarding is disabled
-<binary>: run "agents-safe init --update" to add mount roles: codex_home, host_mcp_channel
 ```
 
-The last line lists every omitted role the host default offers and appears once, after the warnings. A launch given
-`--project` adds `--project <worktree root>` to the command; see section 7.
+An omitted role the host default offers is reported as an item of the configuration-gap block of section 7, with
+the text above, instead of a warning line.
 
-Warnings use this role order and print at most once per invocation. If config removes a product-state role present in
+Warnings and gap items use this role order and print at most once per invocation. If config removes a product-state role present in
 the current default snapshot, all launchers emit its warning because the shared container loses that creation-time
 mount. If the host product state never existed and the default snapshot therefore omitted the role, only its product
 launcher emits the product-specific ephemeral-state warning. Other optional host state absent from the default
@@ -745,25 +744,41 @@ An update is available for an existing `config.toml` when:
 
 Where the developer learns about it:
 
-- A product launch prints, after the omitted-role warnings, one line when mount roles are available:
+- A product launch reports configuration gaps in one block, printed on standard error after every other pre-launch
+  warning and immediately before the launcher contacts Docker. A gap is something `agents-safe init --update` can
+  add: an omitted role the host default offers (the `Degradations` of section 6) and, for `omp-safe`, a loopback
+  port OMP configuration names that the worktree does not forward (see
+  [Safe OMP Integration](omp-safe.md#boundaries-and-non-goals)). These items are not also printed as separate warning
+  lines. The product's own state role that the host never had is not a gap: it keeps its ordinary warning line.
 
   ```text
-  <binary>: run "agents-safe init --update" to add mount roles: cline_state, omp_state
+  omp-safe: host configuration is not fully connected:
+    - mount role "omp_state" is omitted; host OMP state is unavailable; using ephemeral state
+    - OMP configuration names host ports this worktree does not forward: strata = 47831 (~/.omp/agent/models.yml)
+  Fix: run "agents-safe init --update" on the host, then start a new session.
+  Press Enter to start anyway, Ctrl-C to cancel.
   ```
+
+  - When standard input and standard error are both terminals, the header line is bold yellow and the launch waits
+    for Enter. Ctrl-C at the prompt ends the launcher before any Docker work, with exit status 130. End of input also
+    cancels, with exit status 1 and the line `<binary>: launch cancelled`.
+  - Otherwise the block is printed without the last line and without colour, and the launch does not wait.
+  - When the launch returns, after the session ends or fails, the block is printed again without the last line, so it
+    is the last thing on the screen.
+  - With no gap there is no block, no wait, and no repeat.
 
   A launch given `--project` names the worktree, so the command updates the worktree that was launched:
 
   ```text
-  <binary>: run "agents-safe init --update --project /work/project" to add mount roles: cline_state
+  Fix: run "agents-safe init --update --project /work/project" on the host, then start a new session.
   ```
 
   The worktree root is one POSIX shell word, so the command can be pasted: it stays bare when it holds only letters,
   digits, and `_./+-:@%,=`; otherwise it is single-quoted, with each `'` written as `'\''`
   (`--project '/work/my repo'`). A root that holds `"` is printed without the outer double quotes.
 
-  The role line runs no extra check, so it can name a role that `--update` then drops. Host ports are reported only by
-  `omp-safe`, whose OMP warning names loopback ports in OMP configuration that the worktree does not forward; see
-  [Safe OMP Integration](omp-safe.md#boundaries-and-non-goals).
+  The block runs no extra check, so it can name a role that `--update` then drops. A role the developer removed on
+  purpose is a gap on every launch and makes an interactive launch wait each time.
 - `agents-safe init` on a worktree whose `config.toml` exists prints the available updates and the command, and does
   not change the file:
 
@@ -879,8 +894,11 @@ code.
 - Derived guard tests cover an absent registry, invalid linked GitDir topology, nearest-ancestor mode transitions,
   symlink-aware configured-source checks, and cache/tmpfs overlap rejection.
 - An invalid or stale mount snapshot fails before Docker creation.
-- Configuration updates: a launch prints the update line only for omitted roles the host default offers, with
-  `--project` when the launch had it, shell-quoted when the root needs it; init on an existing `config.toml` lists
+- Configuration gaps at launch: the block lists only omitted roles the host default offers and product gaps, after
+  every other warning and before Docker; it waits for Enter only with terminal stdin and stderr; Ctrl-C and end of
+  input cancel before Docker; it repeats after the launch returns; no gap prints nothing; the `Fix:` command carries
+  `--project` when the launch had it, shell-quoted when the root needs it.
+- Configuration updates: init on an existing `config.toml` lists
   available roles and ports, prints a line for each role whose addition fails resolution, the MCP preflight, or a
   required channel this terminal cannot make (not for the built-in port alone), and leaves the file unchanged;
   `--update` appends roles in canonical order, appends or extends `[host_ports]` (bare and quoted headers,

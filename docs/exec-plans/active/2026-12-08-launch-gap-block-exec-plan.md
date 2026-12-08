@@ -1,0 +1,60 @@
+# Launch Configuration-Gap Block Execution Plan
+
+Status: active
+
+Created: 2026-12-08
+
+Design: [Project Launcher Configuration, section 7](../../design-docs/project-launcher-configuration.md#7-configuration-updates)
+(the configuration-gap block) and [Safe OMP Integration](../../design-docs/omp-safe.md#boundaries-and-non-goals).
+
+Scope: `internal/cli/`, `internal/launchcli/`, `cmd/omp-safe/`, tests; the design docs are already updated.
+
+## Objective
+
+A launch whose host configuration is not fully connected shows the gaps in one block right before Docker work,
+waits for Enter on an interactive terminal, and repeats the block after the session ends, so the notice is not lost
+among build logs and the agent's full-screen interface.
+
+## Done Criteria
+
+- The block copy, order, colour, wait, cancel exit statuses, and repeat match section 7 exactly.
+- Gap items are no longer printed as separate warning lines; the old `run "agents-safe init --update" to add mount
+  roles` line is gone; the OMP port item has no `; run ...` suffix.
+- Gates pass: `gofmt`, `go vet ./...`, `make test`, `make lint`, `make check-docs`.
+
+## Phases
+
+### Task 1: Gap block
+
+Status: to be done
+
+- [ ] Tests first (see Implementation Decisions), then implement; commit `Show configuration gaps in one block and
+  wait for Enter before launch`.
+
+## Implementation Decisions
+
+- `cli.Config.Warnings` stays for ordinary product warnings (OMP credentials). Add `cli.Config.Gaps
+  func(ResolvedConfig) []string` for product gap items; `launchcli.OMPGaps` returns the port item, and
+  `launchcli.OMPWarnings` returns only the credential warning. `cmd/omp-safe` wires both.
+- Gap items = `DegradationMessage` of each `resolved.Degradations` role (canonical order), then `cfg.Gaps(resolved)`.
+  The product's absent state role (`AppendAbsentDegradation`) keeps its warning line.
+- Order in `cli.Run`: degradation warnings for non-gap roles, `resolved.Warnings`, `cfg.Warnings`, then the block,
+  then the wait, then `NewLauncher`/`Launch`; after `Launch` returns (success or error, error line first) print the
+  block again without the prompt line.
+- Interactivity: stdin and stderr both character devices (`os.File.Stat` and `fs.ModeCharDevice`; no new
+  dependency). Test seam: fields on `cli.Dependencies` (e.g. `Stdin io.Reader`, `Interactive func() bool`), nil
+  meaning the process defaults.
+- Wait: read stdin one byte at a time until `\n` (no buffered over-read that would eat input meant for the agent).
+  `io.EOF` before `\n` → `<binary>: launch cancelled`, exit 1. Ctrl-C: the default SIGINT disposition already ends
+  the process before any Docker work; exit status 130 is the shell's; no handler needed. Verify no signal handler is
+  installed before this point.
+- Colour: header line wrapped in `\x1b[1;33m` ... `\x1b[0m` only when interactive.
+
+## Validation Gates
+
+`gofmt`, `go vet ./...`, `make test`, `make lint` (with the scratch cache env), `make check-docs`. Review: Fable and
+Codex Astra over the commit.
+
+## Progress Notes
+
+- 2026-12-08: plan created; owner chose the block with a pause until Enter.
