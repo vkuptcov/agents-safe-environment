@@ -49,9 +49,9 @@ func TestResolveConfigSurfacesLayerWarningsWithPersistedConfig(t *testing.T) {
 	}
 }
 
-// TestResolveConfigCarriesWhatOMPGapsNeeds: the launch view carries the project and the host defaults, so the OMP
-// port gap runs the update's proposal over the launch configuration, the worktree .env included.
-func TestResolveConfigCarriesWhatOMPGapsNeeds(t *testing.T) {
+// TestResolveConfigFillsOMPGaps: the OMP launch dependencies fill the view's gaps with the OMP port gap, the update's
+// proposal over the launch configuration, the worktree .env included.
+func TestResolveConfigFillsOMPGaps(t *testing.T) {
 	base := t.TempDir()
 	home := filepath.Join(base, "home")
 	projectRoot := filepath.Join(base, "project")
@@ -88,12 +88,12 @@ func TestResolveConfigCarriesWhatOMPGapsNeeds(t *testing.T) {
 		RequestedDir: projectRoot, WorktreeRoot: projectRoot, PrimaryRoot: projectRoot, CommonGitDir: gitDir,
 	}
 
-	resolved, err := ResolveConfig(project, "default:image", launchplan.Overrides{})
+	resolved, err := DependenciesWithGaps(OMPGaps).ResolveConfig(project, "default:image", launchplan.Overrides{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := []string{"OMP configuration names host ports this worktree does not forward: openai = 8000 (.env)"}
-	if got := OMPGaps(resolved); !reflect.DeepEqual(got, want) {
-		t.Fatalf("OMPGaps(ResolveConfig()) = %#v, want %#v", got, want)
+	if !reflect.DeepEqual(resolved.Gaps, want) {
+		t.Fatalf("ResolveConfig() gaps = %#v, want %#v", resolved.Gaps, want)
 	}
 }

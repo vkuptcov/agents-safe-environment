@@ -58,7 +58,7 @@ func ProposeOMPHostPorts(in OMPPortInput) (OMPPortProposal, error) {
 		return SkippedOMPPorts(reason, in.Host.HomeDir, in.Host.OMPAgentDir, in.Project.WorktreeRoot, effectiveNow), nil
 	}
 	plan := resolution.Plan
-	agentDir, shared := plan.HostPathForRole(projectenv.RoleOMPState, filepath.Join(in.Host.HomeDir, ".omp", "agent"))
+	agentDir, shared := hostOMPAgentDir(plan, in.Host.HomeDir)
 	if !shared {
 		// A session's OMP would not read these files, so none of them is opened, and the absence is not news.
 		return OMPPortProposal{}, nil
@@ -89,13 +89,12 @@ func ProposeOMPHostPorts(in OMPPortInput) (OMPPortProposal, error) {
 	section := make(map[string]int, len(effective)+len(candidates))
 	taken := make(map[string]bool, len(effective))
 	effectivePorts := make(map[int]bool, len(effective))
-	effectiveSet := hostmcp.Set{}
 	for _, port := range effective {
 		section[port.Name] = port.Port
 		taken[port.Name] = true
 		effectivePorts[port.Port] = true
-		effectiveSet.Endpoints = append(effectiveSet.Endpoints, hostmcp.PortEndpoint(port.Name, port.Port))
 	}
+	effectiveSet := launcher.HostPortSet(effective)
 	accepted := hostmcp.Set{}
 	for _, candidate := range candidates {
 		if effectivePorts[candidate.Port] {
@@ -153,14 +152,23 @@ func EffectivePortSet(config projectenv.ProjectConfig) map[int]bool {
 // homeDir are written in the ~/ form: the reason often quotes a file from an error, and init output never carries the
 // developer's home path.
 func SkippedOMPPorts(reason, homeDir, agentDir, worktreeRoot string, effective map[int]bool) OMPPortProposal {
-	if agentDir == "" {
-		return OMPPortProposal{}
-	}
-	candidates, _ := ompconfig.ReadPortCandidates(agentDir, worktreeRoot)
-	if !slices.ContainsFunc(candidates, func(candidate ompconfig.PortCandidate) bool { return !effective[candidate.Port] }) {
+	if agentDir == "" || !namesMissingPort(agentDir, worktreeRoot, effective) {
 		return OMPPortProposal{}
 	}
 	return OMPPortProposal{Skipped: homeRelative(reason, homeDir)}
+}
+
+// namesMissingPort reports that OMP configuration under agentDir and worktreeRoot names a loopback port that effective
+// does not hold.
+func namesMissingPort(agentDir, worktreeRoot string, effective map[int]bool) bool {
+	candidates, _ := ompconfig.ReadPortCandidates(agentDir, worktreeRoot)
+	missing := func(candidate ompconfig.PortCandidate) bool { return !effective[candidate.Port] }
+	return slices.ContainsFunc(candidates, missing)
+}
+
+// hostOMPAgentDir is the host directory a session of plan sees as its OMP agent directory, when omp_state resolves.
+func hostOMPAgentDir(plan launchplan.Plan, homeDir string) (string, bool) {
+	return plan.HostPathForRole(projectenv.RoleOMPState, filepath.Join(homeDir, ".omp", "agent"))
 }
 
 // homeRelative writes the paths below homeDir in text in the ~/ form, for init output.
@@ -196,11 +204,7 @@ func effectiveHostPorts(
 		return nil, hostmcp.Set{}, fmt.Errorf("a new session would fail on host MCP endpoints: %w", err)
 	}
 	ports, builtin := projectenv.ResolveHostPorts(config)
-	configured := hostmcp.Set{}
-	for _, port := range ports {
-		configured.Endpoints = append(configured.Endpoints, hostmcp.PortEndpoint(port.Name, port.Port))
-	}
-	current, err = hostmcp.Merge(mcp, configured)
+	current, err = hostmcp.Merge(mcp, launcher.HostPortSet(ports))
 	var collision *hostmcp.CollisionError
 	switch {
 	case errors.As(err, &collision) && builtin:

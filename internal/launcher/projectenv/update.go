@@ -80,11 +80,7 @@ func AppendMounts(content []byte, mounts []MountConfig) ([]byte, error) {
 // none, and end as the file's first line does. It fails with ErrNoHostPortsHeader when no line is such a header, as
 // with an inline or dotted host_ports value.
 func InsertHostPorts(content []byte, ports []HostPort) ([]byte, error) {
-	section := make(map[string]int, len(ports))
-	for _, port := range ports {
-		section[port.Name] = port.Port
-	}
-	if err := validateHostPorts(section); err != nil {
+	if err := validateHostPorts(ports); err != nil {
 		return nil, err
 	}
 	header := hostPortsHeader.FindIndex(content)
@@ -187,11 +183,14 @@ func WriteLocalConfig(projectRoot string, content []byte, mode fs.FileMode) erro
 // left to the write that meets them.
 func CheckNotReadOnly(projectRoot string) error {
 	dir := filepath.Join(projectRoot, Directory)
-	if err := syscall.Access(dir, 2); errors.Is(err, syscall.EROFS) { // 2 is W_OK.
+	if err := syscall.Access(dir, wOK); errors.Is(err, syscall.EROFS) {
 		return &fs.PathError{Op: "access", Path: dir, Err: err}
 	}
 	return nil
 }
+
+// wOK is the W_OK mode of access(2): test for write permission.
+const wOK = 2
 
 // ReadOnlyUpdateError translates a write that failed on a read-only file system, which is how a session sees the
 // worktree's .agents-safe, into an error that names the file and says to run the update on the host. Any other

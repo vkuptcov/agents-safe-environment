@@ -162,18 +162,23 @@ func ResolveHostPorts(config ProjectConfig) (ports []HostPort, builtin bool) {
 	if config.HostPorts == nil {
 		return []HostPort{{Name: BuiltinHostPortName, Port: BuiltinHostPort}}, true
 	}
-	ports = make([]HostPort, 0, len(config.HostPorts))
-	for _, name := range slices.Sorted(maps.Keys(config.HostPorts)) {
-		ports = append(ports, HostPort{Name: name, Port: config.HostPorts[name]})
-	}
-	return ports, false
+	return hostPortEntries(config.HostPorts), false
 }
 
-// validateHostPorts checks names, ports, and port uniqueness of a [host_ports] section.
-func validateHostPorts(hostPorts map[string]int) error {
-	owners := make(map[int]string, len(hostPorts))
+// hostPortEntries lists a [host_ports] section as entries sorted by name.
+func hostPortEntries(hostPorts map[string]int) []HostPort {
+	ports := make([]HostPort, 0, len(hostPorts))
 	for _, name := range slices.Sorted(maps.Keys(hostPorts)) {
-		port := hostPorts[name]
+		ports = append(ports, HostPort{Name: name, Port: hostPorts[name]})
+	}
+	return ports
+}
+
+// validateHostPorts checks names, ports, and port uniqueness of [host_ports] entries, in their order.
+func validateHostPorts(ports []HostPort) error {
+	owners := make(map[int]string, len(ports))
+	for _, entry := range ports {
+		name, port := entry.Name, entry.Port
 		if name == "" || strings.IndexFunc(name, nonCanonicalKeyRune) >= 0 {
 			return fmt.Errorf("host_ports name %q must use lowercase letters, digits, and _", name)
 		}
@@ -186,6 +191,15 @@ func validateHostPorts(hostPorts map[string]int) error {
 		owners[port] = name
 	}
 	return nil
+}
+
+// MountForRole returns the mount entry of role, when config has one.
+func (config ProjectConfig) MountForRole(role MountRole) (MountConfig, bool) {
+	index := slices.IndexFunc(config.Common.Mounts, func(mount MountConfig) bool { return mount.Role == role })
+	if index < 0 {
+		return MountConfig{}, false
+	}
+	return config.Common.Mounts[index], true
 }
 
 // Product returns the launcher section of product. agents-safe has no configured argv.
@@ -301,14 +315,12 @@ func LoadLayers(projectRoot string, base ProjectConfig) (ProjectConfig, []string
 // LoadLayersWithLocal is LoadLayers with the config.toml content supplied in memory instead of read from disk, so
 // a proposed edit can be checked before it is written. The other layer is still read from projectRoot.
 func LoadLayersWithLocal(projectRoot string, base ProjectConfig, local []byte) (ProjectConfig, []string, error) {
-	if local == nil {
-		local = []byte{}
-	}
-	return loadLayers(projectRoot, base, local)
+	return loadLayers(projectRoot, base, map[string][]byte{ConfigName: local})
 }
 
-// loadLayers implements LoadLayers; a non-nil local replaces the on-disk config.toml content.
-func loadLayers(projectRoot string, base ProjectConfig, local []byte) (ProjectConfig, []string, error) {
+// loadLayers implements LoadLayers. overrides holds the content of layers supplied in memory, keyed by layer file
+// name; a layer without a key is read from disk.
+func loadLayers(projectRoot string, base ProjectConfig, overrides map[string][]byte) (ProjectConfig, []string, error) {
 	config := cloneConfig(base)
 	if err := Validate(config); err != nil {
 		return ProjectConfig{}, nil, fmt.Errorf("validate project configuration defaults: %w", err)
@@ -316,7 +328,7 @@ func loadLayers(projectRoot string, base ProjectConfig, local []byte) (ProjectCo
 
 	values := make([]map[string]any, len(configLayers))
 	for index, layer := range configLayers {
-		layerValues, err := decodeLayer(projectRoot, layer, &config, local)
+		layerValues, err := decodeLayer(projectRoot, layer, &config, overrides)
 		if err != nil {
 			return ProjectConfig{}, nil, err
 		}
@@ -335,11 +347,13 @@ func loadLayers(projectRoot string, base ProjectConfig, local []byte) (ProjectCo
 }
 
 // decodeLayer overlays one optional config file on config, validates the result, and returns the file's
-// values keyed by dotted TOML key. An absent file returns no values and leaves config unchanged. A non-nil local
-// stands in for the config.toml layer.
-func decodeLayer(projectRoot string, layer configLayer, config *ProjectConfig, local []byte) (map[string]any, error) {
-	if local != nil && layer.name == ConfigName {
-		return decodeLayerData(filepath.Join(projectRoot, Directory, layer.name), local, layer, config)
+// values keyed by dotted TOML key. An absent file returns no values and leaves config unchanged. Content in
+// overrides stands in for the file.
+func decodeLayer(
+	projectRoot string, layer configLayer, config *ProjectConfig, overrides map[string][]byte,
+) (map[string]any, error) {
+	if data, found := overrides[layer.name]; found {
+		return decodeLayerData(filepath.Join(projectRoot, Directory, layer.name), data, layer, config)
 	}
 	path, exists, err := locateConfigFile(projectRoot, layer.name)
 	if err != nil || !exists {
@@ -480,7 +494,7 @@ func EncodeLocal(config ProjectConfig, writer io.Writer) error {
 
 // EncodeHostPorts writes a [host_ports] section on its own, in the shape init writes into config.toml.
 func EncodeHostPorts(hostPorts map[string]int, writer io.Writer) error {
-	if err := validateHostPorts(hostPorts); err != nil {
+	if err := validateHostPorts(hostPortEntries(hostPorts)); err != nil {
 		return err
 	}
 	if err := toml.NewEncoder(writer).Encode(struct {
@@ -544,7 +558,7 @@ func Validate(config ProjectConfig) error {
 			}
 		}
 	}
-	if err := validateHostPorts(config.HostPorts); err != nil {
+	if err := validateHostPorts(hostPortEntries(config.HostPorts)); err != nil {
 		return err
 	}
 	for index, mount := range config.Common.Mounts {

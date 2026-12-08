@@ -55,8 +55,8 @@ func TestUpdateRunsBeforeProjectDiscovery(t *testing.T) {
 				return nil
 			},
 		})
-	if exit != 0 || updated != defaultImage {
-		t.Fatalf("RunProduct(update) = %d, updated image %q; want 0 and %q", exit, updated, defaultImage)
+	if exit != 0 || updated != launcher.DefaultImage {
+		t.Fatalf("RunProduct(update) = %d, updated image %q; want 0 and %q", exit, updated, launcher.DefaultImage)
 	}
 }
 
@@ -88,8 +88,8 @@ func TestUsageNamesOMP(t *testing.T) {
 	if cfg.Product != projectenv.ProductOMP || cfg.StateRole != projectenv.RoleOMPState {
 		t.Fatalf("config product/role = %q/%q", cfg.Product, cfg.StateRole)
 	}
-	if cfg.Warnings == nil || cfg.Gaps == nil {
-		t.Fatal("config does not wire the OMP warnings and gaps")
+	if cfg.Warnings == nil {
+		t.Fatal("config does not wire the OMP warnings")
 	}
 }
 

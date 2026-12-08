@@ -16,9 +16,28 @@ import (
 
 // Dependencies returns the production operations a launcher binary hands to cli.Run.
 func Dependencies() cli.Dependencies {
+	return DependenciesWithGaps(nil)
+}
+
+// ProductGaps returns a product's own configuration gaps of a resolved launch, things `agents-safe init --update`
+// can add. It receives the full host and the resolved plan, which the view cli.Run consumes does not carry.
+type ProductGaps func(
+	project gitproject.Project,
+	host launcher.HostEnvironment,
+	defaults, config projectenv.ProjectConfig,
+	plan launchplan.Plan,
+) []string
+
+// DependenciesWithGaps is Dependencies for a product whose launch reports its own configuration gaps; nil gaps
+// reports none.
+func DependenciesWithGaps(gaps ProductGaps) cli.Dependencies {
 	return cli.Dependencies{
-		Discover:      gitproject.Discover,
-		ResolveConfig: ResolveConfig,
+		Discover: gitproject.Discover,
+		ResolveConfig: func(
+			project gitproject.Project, defaultImage string, overrides launchplan.Overrides,
+		) (cli.ResolvedConfig, error) {
+			return resolveConfig(project, defaultImage, overrides, gaps)
+		},
 		NewLauncher: func(hostHome string) (cli.Launcher, error) {
 			return launcher.NewDockerLauncher(hostHome)
 		},
@@ -31,6 +50,16 @@ func ResolveConfig(
 	project gitproject.Project,
 	defaultImage string,
 	overrides launchplan.Overrides,
+) (cli.ResolvedConfig, error) {
+	return resolveConfig(project, defaultImage, overrides, nil)
+}
+
+// resolveConfig is ResolveConfig with the product's gaps, when gaps is set, in the view's Gaps.
+func resolveConfig(
+	project gitproject.Project,
+	defaultImage string,
+	overrides launchplan.Overrides,
+	gaps ProductGaps,
 ) (cli.ResolvedConfig, error) {
 	host, err := launcher.ResolveHostEnvironment()
 	if err != nil {
@@ -57,9 +86,7 @@ func ResolveConfig(
 		Plan:          resolved.Resolution.Plan,
 		Image:         resolved.Config.Common.Image,
 		Options:       resolved.Options,
-		Project:       project,
 		ProjectConfig: resolved.Config,
-		HostDefaults:  resolved.Defaults,
 		Degradations:  resolved.Resolution.Degradations,
 		Warnings:      append(warnings, resolved.Warnings...),
 		DefaultRoles:  defaultRoles(resolved.Defaults),
@@ -67,6 +94,9 @@ func ResolveConfig(
 	}
 	if host.OMPStateUnavailable != "" {
 		view.AbsentRoleCauses = map[projectenv.MountRole]string{projectenv.RoleOMPState: host.OMPStateUnavailable}
+	}
+	if gaps != nil {
+		view.Gaps = gaps(project, host, resolved.Defaults, resolved.Config, resolved.Resolution.Plan)
 	}
 	return view, nil
 }

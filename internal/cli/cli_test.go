@@ -415,18 +415,16 @@ func colouredGapHeader() string {
 	return "\x1b[1;33m" + strings.TrimSuffix(gapHeader, "\n") + "\x1b[0m\n"
 }
 
-// gapConfig is a product launcher whose own state role the host never had, with one product warning and one product
-// gap.
+// gapConfig is a product launcher whose own state role the host never had, with one product warning.
 func gapConfig() cli.Config {
 	config := testConfig()
 	config.StateRole = projectenv.RoleOMPState
 	config.Warnings = func(cli.ResolvedConfig) []string { return []string{"product"} }
-	config.Gaps = func(cli.ResolvedConfig) []string { return []string{"product gap"} }
 	return config
 }
 
-// gapDependencies resolves two omitted roles the host offers and one generic warning; the launch writes LAUNCH to
-// stderr and returns err.
+// gapDependencies resolves two omitted roles the host offers, one product gap, and one generic warning; the launch
+// writes LAUNCH to stderr and returns err.
 func gapDependencies(stderr io.Writer, stdin io.Reader, interactive bool, err error) cli.Dependencies {
 	deps := dependenciesFor(launchFunc(func() error {
 		fmt.Fprintln(stderr, "LAUNCH")
@@ -436,12 +434,11 @@ func gapDependencies(stderr io.Writer, stdin io.Reader, interactive bool, err er
 		resolved := testResolvedConfig()
 		resolved.DefaultRoles = nil
 		resolved.Degradations = []launchplan.Degradation{{Role: "codex_home"}, {Role: "host_mcp_channel"}}
+		resolved.Gaps = []string{"product gap"}
 		resolved.Warnings = []string{"generic"}
 		return resolved, nil
 	}
-	deps.Stdin = stdin
-	deps.Interactive = func() bool { return interactive }
-	deps.LookupEnv = colourTerminal
+	deps.Terminal = cli.Terminal{Stdin: stdin, Interactive: func() bool { return interactive }, LookupEnv: colourTerminal}
 	return deps
 }
 
@@ -464,7 +461,7 @@ func TestRunPrintsGapBlockWithoutWaitingWhenNotInteractive(t *testing.T) {
 	t.Parallel()
 	stderr := new(bytes.Buffer)
 	deps := gapDependencies(stderr, unreadStdin{t}, false, nil)
-	deps.DiscardInput = func(io.Reader) { t.Error("pending input discarded without a prompt") }
+	deps.Terminal.DiscardInput = func(io.Reader) { t.Error("pending input discarded without a prompt") }
 	exit := cli.Run(context.Background(), gapConfig(), []string{"cmd"}, new(bytes.Buffer), stderr, deps)
 	if exit != 0 {
 		t.Fatalf("Run() = %d", exit)
@@ -484,7 +481,7 @@ func TestRunTreatsNonFileStderrAsNotInteractive(t *testing.T) {
 	t.Parallel()
 	stderr := new(bytes.Buffer)
 	deps := gapDependencies(stderr, unreadStdin{t}, false, nil)
-	deps.Interactive = nil
+	deps.Terminal.Interactive = nil
 	if exit := cli.Run(context.Background(), gapConfig(), []string{"cmd"}, new(bytes.Buffer), stderr, deps); exit != 0 {
 		t.Fatalf("Run() = %d", exit)
 	}
@@ -559,7 +556,6 @@ func TestRunPrintsNoGapBlockWithoutGaps(t *testing.T) {
 	t.Parallel()
 	stderr := new(bytes.Buffer)
 	config := gapConfig()
-	config.Gaps = func(cli.ResolvedConfig) []string { return nil }
 	deps := gapDependencies(stderr, unreadStdin{t}, true, nil)
 	deps.ResolveConfig = func(gitproject.Project, string, launchplan.Overrides) (cli.ResolvedConfig, error) {
 		resolved := testResolvedConfig()
@@ -600,9 +596,7 @@ func TestRunFixNamesTheLaunchedProject(t *testing.T) {
 			if exit := cli.Run(context.Background(), testConfig(), args, new(bytes.Buffer), stderr, deps); exit != 0 {
 				t.Fatalf("Run() = %d", exit)
 			}
-			want := "LAUNCH\n" + gapHeader + "  - " + launchplan.DegradationMessage(projectenv.RoleCodexHome) + "\n" +
-				"  - " + launchplan.DegradationMessage(projectenv.RoleHostMCPChannel) + "\n" +
-				"Fix: run " + test.command + " on the host, then start a new session.\n"
+			want := "LAUNCH\n" + gapHeader + gapItems + "Fix: run " + test.command + " on the host, then start a new session.\n"
 			if !strings.HasSuffix(stderr.String(), want) {
 				t.Fatalf("stderr = %q, want suffix %q", stderr.String(), want)
 			}
@@ -617,7 +611,7 @@ func TestRunDiscardsPendingInputBeforePrompt(t *testing.T) {
 	stderr := new(bytes.Buffer)
 	stdin := strings.NewReader("\n")
 	deps := gapDependencies(stderr, stdin, true, nil)
-	deps.DiscardInput = func(reader io.Reader) {
+	deps.Terminal.DiscardInput = func(reader io.Reader) {
 		if reader != stdin {
 			t.Errorf("discarded input of %T, want standard input", reader)
 		}
@@ -705,7 +699,7 @@ func TestRunColourFollowsTheTerminal(t *testing.T) {
 			t.Parallel()
 			stderr := new(bytes.Buffer)
 			deps := gapDependencies(stderr, strings.NewReader("\n"), true, nil)
-			deps.LookupEnv = func(name string) (string, bool) {
+			deps.Terminal.LookupEnv = func(name string) (string, bool) {
 				value, found := test.environment[name]
 				return value, found
 			}
@@ -740,7 +734,7 @@ func TestRunNeedsTerminalStdinToWait(t *testing.T) {
 	}
 	launched := false
 	deps := gapDependencies(terminal, stdin, false, nil)
-	deps.Interactive = nil
+	deps.Terminal.Interactive = nil
 	deps.NewLauncher = func(string) (cli.Launcher, error) {
 		return launchFunc(func() error { launched = true; return nil }), nil
 	}

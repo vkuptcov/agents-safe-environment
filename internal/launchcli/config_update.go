@@ -15,10 +15,6 @@ import (
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher/projectenv"
 )
 
-// updateDefaultsImage fills the image the host defaults require. An update reads and writes only mount roles and
-// host ports, so the value never reaches config.toml or a launch.
-const updateDefaultsImage = "agents-safe-mvp:local"
-
 // ConfigUpdate is what an existing config.toml lacks that this host offers: optional mount roles of the host default
 // and OMP host ports.
 type ConfigUpdate struct {
@@ -29,6 +25,12 @@ type ConfigUpdate struct {
 	Ports OMPPortProposal
 	// Dropped are the omitted roles that are not offered because a launch would reject the configuration with them.
 	Dropped []DroppedRole
+
+	// check and config are the launch and the layered configuration the update was detected over, so
+	// ApplyConfigUpdate does not build them again; loadErr is why config did not load.
+	check   launchCheck
+	config  projectenv.ProjectConfig
+	loadErr error
 }
 
 // DroppedRole is an omitted role the update does not offer, and why.
@@ -71,48 +73,38 @@ func DetectConfigUpdate(
 	host launcher.HostEnvironment,
 	lookupEnv func(string) (string, bool),
 ) (ConfigUpdate, error) {
-	skipped := func(err error) (ConfigUpdate, error) {
-		ports := SkippedOMPPorts(err.Error(), host.HomeDir, host.OMPAgentDir, project.WorktreeRoot, nil)
-		return ConfigUpdate{Ports: ports}, nil
-	}
-	defaults, err := launcher.DefaultProjectConfig(project, host, updateDefaultsImage)
-	if err != nil {
-		return skipped(err)
-	}
-	config, _, err := projectenv.LoadLayers(project.WorktreeRoot, defaults)
-	if err != nil {
-		return skipped(err)
-	}
-	input := OMPPortInput{Project: project, Host: host, Defaults: defaults, Config: config, LookupEnv: lookupEnv}
-	resolution, err := launchplan.ResolveWithHostHome(project, defaults, config, host.HomeDir)
+	defaults, err := launcher.DefaultProjectConfig(project, host, launcher.DefaultImage)
+	check := launchCheck{project: project, host: host, defaults: defaults, lookupEnv: lookupEnv}
+	update := ConfigUpdate{check: check, loadErr: err}
 	if err == nil {
-		err = launcher.CheckHostMCP(resolution.Plan, host.HomeDir, config, lookupEnv)
+		update.config, _, update.loadErr = projectenv.LoadLayers(project.WorktreeRoot, defaults)
 	}
+	if update.loadErr != nil {
+		reason := update.loadErr.Error()
+		update.Ports = SkippedOMPPorts(reason, host.HomeDir, host.OMPAgentDir, project.WorktreeRoot, nil)
+		return update, nil
+	}
+	input := OMPPortInput{Project: project, Host: host, Defaults: defaults, Config: update.config, LookupEnv: lookupEnv}
+	resolution, err := check.accepts(update.config)
 	if err != nil {
 		// Port discovery reports the same failure, against the ports this configuration forwards.
-		ports, err := ProposeOMPHostPorts(input)
-		return ConfigUpdate{Ports: ports}, err
+		update.Ports, err = ProposeOMPHostPorts(input)
+		return update, err
 	}
-	update := ConfigUpdate{}
-	check := launchCheck{project: project, host: host, defaults: defaults, lookupEnv: lookupEnv}
-	update.Roles, update.Dropped = addableRoles(check, config, missingRoles(defaults, resolution.Degradations))
-	input.Config.Common.Mounts = append(slices.Clone(config.Common.Mounts), update.Roles...)
-	update.Ports, err = ProposeOMPHostPorts(input)
-	if err != nil {
+	update.Roles, update.Dropped = addableRoles(check, update.config, missingRoles(defaults, resolution))
+	input.Config = withRoles(update.config, update.Roles)
+	if update.Ports, err = ProposeOMPHostPorts(input); err != nil {
 		return ConfigUpdate{}, err
 	}
 	return update, nil
 }
 
-// missingRoles maps the omitted roles to their host default entries, keeping the degradation order.
-func missingRoles(defaults projectenv.ProjectConfig, degradations []launchplan.Degradation) []projectenv.MountConfig {
+// missingRoles maps the roles resolution omits to their host default entries, keeping the degradation order.
+func missingRoles(defaults projectenv.ProjectConfig, resolution launchplan.Resolution) []projectenv.MountConfig {
 	var roles []projectenv.MountConfig
-	for _, degradation := range degradations {
-		index := slices.IndexFunc(defaults.Common.Mounts, func(mount projectenv.MountConfig) bool {
-			return mount.Role == degradation.Role
-		})
-		if index >= 0 {
-			roles = append(roles, defaults.Common.Mounts[index])
+	for _, degradation := range resolution.Degradations {
+		if mount, found := defaults.MountForRole(degradation.Role); found {
+			roles = append(roles, mount)
 		}
 	}
 	return roles
@@ -126,11 +118,14 @@ func addableRoles(
 	config projectenv.ProjectConfig,
 	missing []projectenv.MountConfig,
 ) (roles []projectenv.MountConfig, dropped []DroppedRole) {
-	if len(missing) == 0 || check.accepts(withRoles(config, missing)) == nil {
+	if len(missing) == 0 {
+		return missing, nil
+	}
+	if _, err := check.accepts(withRoles(config, missing)); err == nil {
 		return missing, nil
 	}
 	for _, mount := range missing {
-		if err := check.accepts(withRoles(config, append(slices.Clone(roles), mount))); err != nil {
+		if _, err := check.accepts(withRoles(config, append(slices.Clone(roles), mount))); err != nil {
 			cause := homeRelative(err.Error(), check.host.HomeDir)
 			dropped = append(dropped, DroppedRole{Role: mount.Role, Cause: cause})
 			continue
@@ -155,48 +150,39 @@ type launchCheck struct {
 	lookupEnv func(string) (string, bool)
 }
 
-// accepts returns nil when the launch accepts config: it resolves to a launch plan and passes the read-only host
-// forwarding preflight of a new session.
-func (check launchCheck) accepts(config projectenv.ProjectConfig) error {
+// accepts returns the resolution of config when the launch accepts it: config resolves to a launch plan that passes
+// the read-only host forwarding preflight of a new session.
+func (check launchCheck) accepts(config projectenv.ProjectConfig) (launchplan.Resolution, error) {
 	resolution, err := launchplan.ResolveWithHostHome(check.project, check.defaults, config, check.host.HomeDir)
 	if err != nil {
-		return launcher.WithOMPStateCause(err, check.host)
+		return launchplan.Resolution{}, launcher.WithOMPStateCause(err, check.host)
 	}
-	return launcher.CheckHostMCP(resolution.Plan, check.host.HomeDir, config, check.lookupEnv)
+	return resolution, launcher.CheckHostMCP(resolution.Plan, check.host.HomeDir, config, check.lookupEnv)
 }
 
-// ApplyConfigUpdate adds update to config.toml without changing its existing text: role blocks are appended, and
-// ports go into the file's [host_ports] table or, when it has none, a complete section is appended. Two checks run
-// before anything is written. The configuration with the update merged in memory must pass the checks a launch
-// applies; when it does not, the error is the cause alone, because adding the blocks by hand would fail the same way.
-// The edited text must then load to that configuration; when it does not, the text cannot be extended and the error
-// lists the blocks to add by hand. An empty update writes nothing but still fails on a configuration a launch
-// rejects, so "up to date" is never said of such a file.
-func ApplyConfigUpdate(
-	project gitproject.Project,
-	host launcher.HostEnvironment,
-	lookupEnv func(string) (string, bool),
-	update ConfigUpdate,
-) error {
-	root := project.WorktreeRoot
+// ApplyConfigUpdate adds update, which DetectConfigUpdate returned, to config.toml without changing its existing
+// text: role blocks are appended, and ports go into the file's [host_ports] table or, when it has none, a complete
+// section is appended. Two checks run before anything is written. The configuration the update was detected over,
+// with the update merged in memory, must pass the checks a launch applies; when it does not, the error is the cause
+// alone, because adding the blocks by hand would fail the same way. The edited text must then load to that
+// configuration; when it does not, the text cannot be extended and the error lists the blocks to add by hand. An
+// empty update writes nothing but still fails on a configuration a launch rejects, so "up to date" is never said of
+// such a file.
+func ApplyConfigUpdate(update ConfigUpdate) error {
+	check := update.check
+	root := check.project.WorktreeRoot
 	content, mode, err := projectenv.ReadLocalConfig(root)
 	if err != nil {
 		return err
 	}
-	defaults, err := launcher.DefaultProjectConfig(project, host, updateDefaultsImage)
-	if err != nil {
-		return cannotUpdate(err)
+	if update.loadErr != nil {
+		return cannotUpdate(update.loadErr)
 	}
-	config, _, err := projectenv.LoadLayersWithLocal(root, defaults, content)
-	if err != nil {
-		return cannotUpdate(err)
-	}
-	merged := withRoles(config, update.Roles)
+	merged := withRoles(update.config, update.Roles)
 	if len(update.Ports.Added) != 0 {
 		merged.HostPorts = maps.Clone(update.Ports.Section)
 	}
-	check := launchCheck{project: project, host: host, defaults: defaults, lookupEnv: lookupEnv}
-	if err := check.accepts(merged); err != nil {
+	if _, err := check.accepts(merged); err != nil {
 		return cannotUpdate(err)
 	}
 	if update.Empty() {
@@ -253,7 +239,7 @@ func validateUpdate(check launchCheck, content []byte, update ConfigUpdate) erro
 	if err != nil {
 		return err
 	}
-	if err := check.accepts(config); err != nil {
+	if _, err := check.accepts(config); err != nil {
 		return err
 	}
 	for _, port := range update.Ports.Added {

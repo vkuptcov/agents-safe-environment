@@ -34,6 +34,12 @@ type Dependencies struct {
 	// NewLauncher is deliberately lazy: usage validation and project configuration must complete
 	// before host identity or Docker-facing construction can fail.
 	NewLauncher func(hostHome string) (Launcher, error)
+	// Terminal is where a launch with configuration gaps asks for the Enter that confirms it.
+	Terminal Terminal
+}
+
+// Terminal is the developer's terminal as the gap prompt sees it. A nil member means the process default.
+type Terminal struct {
 	// Stdin is read for the Enter that confirms a launch with configuration gaps. Nil means os.Stdin.
 	Stdin io.Reader
 	// Interactive reports whether the launch waits for Enter, with the gap block coloured when the terminal shows
@@ -50,13 +56,12 @@ type ResolvedConfig struct {
 	Plan    launchplan.Plan
 	Image   string
 	Options launchplan.Options
-	// Project is the discovered project the configuration was resolved for.
-	Project gitproject.Project
 	// ProjectConfig is the fully layered configuration; Run reads the product section from it.
 	ProjectConfig projectenv.ProjectConfig
-	// HostDefaults is this host's generated default configuration, the base a configuration update compares with.
-	HostDefaults projectenv.ProjectConfig
-	Degradations []launchplan.Degradation
+	Degradations  []launchplan.Degradation
+	// Gaps are the product's own configuration gaps, things `agents-safe init --update` can add; they follow the
+	// omitted roles in the gap block.
+	Gaps []string
 	// Warnings are operator-facing notices surfaced before launch (for example a uv config override that
 	// automatic discovery skipped for safety). They are distinct from role Degradations.
 	Warnings []string
@@ -90,9 +95,6 @@ type Config struct {
 	StateRole projectenv.MountRole
 	// Warnings returns product-specific notices printed as warning lines before the gap block. Nil means none.
 	Warnings func(ResolvedConfig) []string
-	// Gaps returns product-specific configuration gaps, things `agents-safe init --update` can add; they follow the
-	// omitted roles in the gap block. Nil means none.
-	Gaps func(ResolvedConfig) []string
 }
 
 // Run parses args, validates config-independent usage, resolves project config, builds the command, and launches it.
@@ -167,30 +169,10 @@ func Run(ctx context.Context, cfg Config, args []string, stdout, stderr io.Write
 	if cfg.BuildCommand != nil {
 		command = cfg.BuildCommand(resolved.ProjectConfig.Product(cfg.Product).Arguments, invocation)
 	}
-	gaps := gapBlock{name: cfg.Name, items: gapItems(cfg, resolved), fixCommand: displayedCommand(updateCommand)}
-	if len(gaps.items) != 0 {
-		stdin := dependencies.Stdin
-		if stdin == nil {
-			stdin = os.Stdin
-		}
-		interactive := isInteractive(dependencies, stdin, stderr)
-		if interactive {
-			discardInput := dependencies.DiscardInput
-			if discardInput == nil {
-				discardInput = terminal.DiscardInput
-			}
-			discardInput(stdin)
-			lookupEnv := dependencies.LookupEnv
-			if lookupEnv == nil {
-				lookupEnv = os.LookupEnv
-			}
-			gaps.colour = showsColour(lookupEnv)
-		}
-		gaps.print(stderr, interactive)
-		if interactive && !waitForEnter(stdin) {
-			fmt.Fprintf(stderr, "%s: launch cancelled\n", cfg.Name)
-			return 1
-		}
+	gaps := gapBlock{name: cfg.Name, items: gapItems(resolved), fixCommand: displayedCommand(updateCommand)}
+	colour, confirmed := confirmGaps(gaps, dependencies.Terminal, stderr)
+	if !confirmed {
+		return 1
 	}
 	if dependencies.NewLauncher == nil {
 		fmt.Fprintf(stderr, "%s: launcher dependency is not configured\n", cfg.Name)
@@ -210,7 +192,7 @@ func Run(ctx context.Context, cfg Config, args []string, stdout, stderr io.Write
 		fmt.Fprintf(stderr, "%s: %v\n", cfg.Name, err)
 	}
 	// Build logs and the agent's full-screen interface have pushed the first block away; repeat it last.
-	gaps.print(stderr, false)
+	gaps.print(stderr, colour, false)
 	if err != nil {
 		return errorExitCode(err)
 	}
@@ -239,15 +221,44 @@ func printWarnings(cfg Config, resolved ResolvedConfig, stderr io.Writer) {
 
 // gapItems lists what `agents-safe init --update` can add: the omitted roles the host default offers, in canonical
 // order, then the product's own gaps.
-func gapItems(cfg Config, resolved ResolvedConfig) []string {
+func gapItems(resolved ResolvedConfig) []string {
 	var items []string
 	for _, degradation := range resolved.Degradations {
 		items = append(items, launchplan.DegradationMessage(degradation.Role))
 	}
-	if cfg.Gaps != nil {
-		items = append(items, cfg.Gaps(resolved)...)
+	return append(items, resolved.Gaps...)
+}
+
+// confirmGaps prints the gap block before any Docker work and, on an interactive terminal, discards input typed
+// ahead, colours the header when the terminal shows colour, and waits for Enter. It returns whether the block is
+// coloured, for its repeat, and whether the launch goes on: always without gaps, and on a terminal only after Enter.
+func confirmGaps(gaps gapBlock, term Terminal, stderr io.Writer) (colour, confirmed bool) {
+	if len(gaps.items) == 0 {
+		return false, true
 	}
-	return items
+	stdin := term.Stdin
+	if stdin == nil {
+		stdin = os.Stdin
+	}
+	interactive := isInteractive(term, stdin, stderr)
+	if interactive {
+		discardInput := term.DiscardInput
+		if discardInput == nil {
+			discardInput = terminal.DiscardInput
+		}
+		discardInput(stdin)
+		lookupEnv := term.LookupEnv
+		if lookupEnv == nil {
+			lookupEnv = os.LookupEnv
+		}
+		colour = showsColour(lookupEnv)
+	}
+	gaps.print(stderr, colour, interactive)
+	if interactive && !waitForEnter(stdin) {
+		fmt.Fprintf(stderr, "%s: launch cancelled\n", gaps.name)
+		return colour, false
+	}
+	return colour, true
 }
 
 // gapBlock is the configuration-gap notice of a launch. It is printed as one block right before Docker work, and
@@ -256,17 +267,16 @@ type gapBlock struct {
 	name       string
 	items      []string
 	fixCommand string
-	colour     bool
 }
 
 // print writes the block, with a bold yellow header when colour is set, and the Enter prompt when prompt is set. A
 // block without items prints nothing.
-func (block gapBlock) print(stderr io.Writer, prompt bool) {
+func (block gapBlock) print(stderr io.Writer, colour, prompt bool) {
 	if len(block.items) == 0 {
 		return
 	}
 	header := block.name + ": host configuration is not fully connected:"
-	if block.colour {
+	if colour {
 		header = "\x1b[1;33m" + header + "\x1b[0m"
 	}
 	fmt.Fprintln(stderr, header)
@@ -281,9 +291,9 @@ func (block gapBlock) print(stderr io.Writer, prompt bool) {
 
 // isInteractive reports whether the launch can wait for the developer: the Interactive seam when set, else whether
 // standard input and stderr are both terminals.
-func isInteractive(dependencies Dependencies, stdin io.Reader, stderr io.Writer) bool {
-	if dependencies.Interactive != nil {
-		return dependencies.Interactive()
+func isInteractive(term Terminal, stdin io.Reader, stderr io.Writer) bool {
+	if term.Interactive != nil {
+		return term.Interactive()
 	}
 	stderrFile, isFile := stderr.(*os.File)
 	return isFile && terminal.IsTerminal(stdin) && terminal.IsTerminal(stderrFile)

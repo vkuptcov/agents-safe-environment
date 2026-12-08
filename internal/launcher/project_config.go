@@ -123,6 +123,9 @@ func WithOMPStateCause(err error, host HostEnvironment) error {
 	return err
 }
 
+// DefaultImage is the container image the launcher binaries use when neither --image nor configuration selects one.
+const DefaultImage = "agents-safe-mvp:local"
+
 // DefaultProjectConfig returns the full typed snapshot generated for one project and host environment.
 func DefaultProjectConfig(
 	project gitproject.Project,

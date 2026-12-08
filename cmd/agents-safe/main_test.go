@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -20,6 +19,8 @@ import (
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher/launchplan"
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher/projectenv"
 	"github.com/vkuptcov/agents-safe-environment/internal/testutil/clitest"
+	"github.com/vkuptcov/agents-safe-environment/internal/testutil/configtest"
+	"github.com/vkuptcov/agents-safe-environment/internal/testutil/fsperm"
 )
 
 func TestConfigRequiresCommandBeforeProjectResolution(t *testing.T) {
@@ -265,20 +266,11 @@ func (fixture *initFixture) run(flags ...string) (stdout string, stderr string, 
 // snapshot writes config.toml as init writes it on a host without the omitted roles, followed by extra.
 func (fixture *initFixture) snapshot(t *testing.T, extra string, omitted ...projectenv.MountRole) []byte {
 	t.Helper()
-	config, err := launcher.DefaultProjectConfig(fixture.project, fixture.host, defaultImage)
+	defaults, err := launcher.DefaultProjectConfig(fixture.project, fixture.host, launcher.DefaultImage)
 	if err != nil {
 		t.Fatal(err)
 	}
-	config.Common.Mounts = slices.DeleteFunc(config.Common.Mounts, func(mount projectenv.MountConfig) bool {
-		return slices.Contains(omitted, mount.Role)
-	})
-	var content bytes.Buffer
-	if err := projectenv.EncodeLocal(config, &content); err != nil {
-		t.Fatal(err)
-	}
-	content.WriteString(extra)
-	fixture.write(t, fixture.configPath(), content.String())
-	return content.Bytes()
+	return configtest.WriteSnapshot(t, fixture.root, defaults, extra, omitted...)
 }
 
 func (fixture *initFixture) readConfig(t *testing.T) []byte {
@@ -506,7 +498,7 @@ func TestInitUpdateInUnwritableDirectoryReportsThePermission(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			makeReadOnly(t, dir)
+			fsperm.MakeReadOnly(t, dir)
 			_, stderr, exit := fixture.run("--update")
 			if exit != 1 || !strings.Contains(stderr, test.want) || !strings.Contains(stderr, "permission denied") ||
 				strings.Contains(stderr, "on the host") {
@@ -525,9 +517,8 @@ func TestInitUpdateNamesTheHostOnReadOnlyFileSystem(t *testing.T) {
 	lazyFails := func(root string, _, _ func() (projectenv.ProjectConfig, error)) (projectenv.Initialization, error) {
 		return projectenv.Initialization{}, readOnly(filepath.Join(root, projectenv.Directory, "Dockerfile.sample"))
 	}
-	applyFails := func(project gitproject.Project, _ launcher.HostEnvironment, _ func(string) (string, bool),
-		_ launchcli.ConfigUpdate) error {
-		return readOnly(filepath.Join(project.WorktreeRoot, projectenv.Directory, projectenv.ConfigName))
+	applyFails := func(launchcli.ConfigUpdate) error {
+		return readOnly(filepath.Join(projectenv.Directory, projectenv.ConfigName))
 	}
 	for name, test := range map[string]struct {
 		replace func(t *testing.T)
@@ -582,21 +573,6 @@ func replaceWriter[T any](t *testing.T, writer *T, replacement T) {
 	saved := *writer
 	*writer = replacement
 	t.Cleanup(func() { *writer = saved })
-}
-
-// makeReadOnly removes write permission from dir for the test, and skips the test when that does not stop writes,
-// as for root.
-func makeReadOnly(t *testing.T, dir string) {
-	t.Helper()
-	if err := os.Chmod(dir, 0o555); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
-	if probe, err := os.CreateTemp(dir, "probe"); err == nil {
-		_ = probe.Close()
-		_ = os.Remove(probe.Name())
-		t.Skip("directory stays writable (running as root)")
-	}
 }
 
 // TestInitReportsRoleThatCannotBeAdded: a role whose addition a launch rejects is not offered; plain init and

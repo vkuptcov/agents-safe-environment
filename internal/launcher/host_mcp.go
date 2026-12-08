@@ -170,7 +170,7 @@ func (attempt *launchAttempt) planHostMCP() error {
 	for _, warning := range warnings {
 		fmt.Fprintf(attempt.docker.Stderr, "warning: %s\n", warning)
 	}
-	growable := growableSet(attempt.hostPorts)
+	growable := HostPortSet(attempt.hostPorts)
 	plan := &attempt.hostMCP
 	plan.enabled = true
 	plan.discovered = discovered
@@ -199,7 +199,7 @@ func CheckHostMCP(
 		return err
 	}
 	ports, builtin := projectenv.ResolveHostPorts(config)
-	growable := growableSet(ports)
+	growable := HostPortSet(ports)
 	set, _, err := mergeCreationSet(discovered, growable, builtin)
 	if err != nil || !channelRequired(discovered, growable, builtin) {
 		return err
@@ -207,8 +207,8 @@ func CheckHostMCP(
 	return hostmcp.ChannelAvailable(lookupEnv, ProjectKey(os.Getuid(), plan.ProjectRoot), set.Endpoints)
 }
 
-// growableSet is the endpoint set of the [host_ports] entries.
-func growableSet(ports []projectenv.HostPort) hostmcp.Set {
+// HostPortSet is the endpoint set of the [host_ports] entries.
+func HostPortSet(ports []projectenv.HostPort) hostmcp.Set {
 	growable := hostmcp.Set{Endpoints: make([]hostmcp.Endpoint, 0, len(ports))}
 	for _, port := range ports {
 		growable.Endpoints = append(growable.Endpoints, hostmcp.PortEndpoint(port.Name, port.Port))

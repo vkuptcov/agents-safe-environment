@@ -20,8 +20,6 @@ import (
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher/projectenv"
 )
 
-const defaultImage = "agents-safe-mvp:local"
-
 const usage = `Usage: agents-safe init [--project PATH] [--update]
        agents-safe [--project PATH] [--image REF] [--no-host-ports] [--use-host-python-venv] [--keep-container] [--docker-storage MODE] [--force-exec] [--] COMMAND [ARG...]
 
@@ -79,7 +77,7 @@ type commandDependencies struct {
 func config() cli.Config {
 	return cli.Config{
 		Name:         "agents-safe",
-		DefaultImage: defaultImage,
+		DefaultImage: launcher.DefaultImage,
 		Usage:        usage,
 		// agents-safe requires a command; every argument stays a separate argv element and runs
 		// directly through the session wrapper without a shell.
@@ -127,7 +125,10 @@ func initializer(
 		ctx context.Context,
 		project gitproject.Project,
 		options initOptions,
-	) (initializationResult, error) {
+	) (_ initializationResult, err error) {
+		if options.Update {
+			defer func() { err = projectenv.ReadOnlyUpdateError(err) }()
+		}
 		result := initializationResult{}
 		resolveHost := sync.OnceValues(resolveHostEnvironment)
 		portable := func() (projectenv.ProjectConfig, error) {
@@ -135,7 +136,7 @@ func initializer(
 			if err != nil {
 				return projectenv.ProjectConfig{}, err
 			}
-			return launcher.DefaultProjectConfig(project, host, defaultImage)
+			return launcher.DefaultProjectConfig(project, host, launcher.DefaultImage)
 		}
 		local := func() (projectenv.ProjectConfig, error) {
 			host, err := resolveHost()
@@ -143,7 +144,7 @@ func initializer(
 				return projectenv.ProjectConfig{}, err
 			}
 			config, resolution, err := launchcli.GenerateDefaultConfig(
-				ctx, project, host, defaultImage, options.Selection)
+				ctx, project, host, launcher.DefaultImage, options.Selection)
 			if err != nil {
 				return projectenv.ProjectConfig{}, err
 			}
@@ -161,9 +162,6 @@ func initializer(
 		}
 		initialization, err := initializeLazy(project.WorktreeRoot, portable, local)
 		if err != nil {
-			if options.Update {
-				err = projectenv.ReadOnlyUpdateError(err)
-			}
 			return initializationResult{}, err
 		}
 		result.Initialization = initialization
@@ -173,7 +171,7 @@ func initializer(
 		if options.Update {
 			// Inside a session .agents-safe is read-only: say so before validation can fail for another reason.
 			if err := checkUpdateTarget(project.WorktreeRoot); err != nil {
-				return initializationResult{}, projectenv.ReadOnlyUpdateError(err)
+				return initializationResult{}, err
 			}
 		}
 		host, err := resolveHost()
@@ -188,8 +186,8 @@ func initializer(
 			return initializationResult{}, err
 		}
 		if options.Update {
-			if err := applyConfigUpdate(project, host, lookupEnv, result.Update); err != nil {
-				return initializationResult{}, projectenv.ReadOnlyUpdateError(err)
+			if err := applyConfigUpdate(result.Update); err != nil {
+				return initializationResult{}, err
 			}
 		}
 		return result, nil
@@ -205,7 +203,7 @@ func proposeHostPorts(
 	generated projectenv.ProjectConfig,
 	lookupEnv func(string) (string, bool),
 ) (launchcli.OMPPortProposal, error) {
-	defaults, err := launcher.DefaultProjectConfig(project, host, defaultImage)
+	defaults, err := launcher.DefaultProjectConfig(project, host, launcher.DefaultImage)
 	if err != nil {
 		return launchcli.SkippedOMPPorts(err.Error(), host.HomeDir, host.OMPAgentDir, project.WorktreeRoot, nil), nil
 	}

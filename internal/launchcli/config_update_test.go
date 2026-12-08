@@ -13,6 +13,7 @@ import (
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher"
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher/ompconfig"
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher/projectenv"
+	"github.com/vkuptcov/agents-safe-environment/internal/testutil/configtest"
 )
 
 // configUpdateFixture is a host with Cline and OMP state and a worktree whose config.toml a test writes.
@@ -40,16 +41,7 @@ func newConfigUpdateFixture(t *testing.T) *configUpdateFixture {
 // snapshot writes config.toml as init writes it for a host that lacked the omitted roles, followed by extra.
 func (fixture *configUpdateFixture) snapshot(t *testing.T, extra string, omitted ...projectenv.MountRole) []byte {
 	t.Helper()
-	config := fixture.defaults
-	omit := func(mount projectenv.MountConfig) bool { return slices.Contains(omitted, mount.Role) }
-	config.Common.Mounts = slices.DeleteFunc(slices.Clone(config.Common.Mounts), omit)
-	var content bytes.Buffer
-	if err := projectenv.EncodeLocal(config, &content); err != nil {
-		t.Fatal(err)
-	}
-	content.WriteString(extra)
-	fixture.write(t, fixture.configPath(), content.String())
-	return content.Bytes()
+	return configtest.WriteSnapshot(t, fixture.root, fixture.defaults, extra, omitted...)
 }
 
 func (fixture *configUpdateFixture) configPath() string {
@@ -67,13 +59,11 @@ func (fixture *configUpdateFixture) detect(t *testing.T) ConfigUpdate {
 
 func (fixture *configUpdateFixture) mount(t *testing.T, role projectenv.MountRole) projectenv.MountConfig {
 	t.Helper()
-	for _, mount := range fixture.defaults.Common.Mounts {
-		if mount.Role == role {
-			return mount
-		}
+	mount, found := fixture.defaults.MountForRole(role)
+	if !found {
+		t.Fatalf("defaults have no %s mount", role)
 	}
-	t.Fatalf("defaults have no %s mount", role)
-	return projectenv.MountConfig{}
+	return mount
 }
 
 func (fixture *configUpdateFixture) load(t *testing.T) projectenv.ProjectConfig {
@@ -218,7 +208,7 @@ func TestApplyConfigUpdateFailsOnConfigurationThatDoesNotResolve(t *testing.T) {
 	t.Parallel()
 	fixture := newConfigUpdateFixture(t)
 	fixture.write(t, fixture.configPath(), "[common]\nmounts = []\n")
-	err := fixture.apply(ConfigUpdate{})
+	err := fixture.apply(fixture.detect(t))
 	if err == nil || !strings.Contains(err.Error(), "required mount role") {
 		t.Fatalf("ApplyConfigUpdate() error = %v, want the resolution failure", err)
 	}
@@ -288,7 +278,8 @@ func TestApplyConfigUpdateRefusesRoleALaunchRejects(t *testing.T) {
 	fixture := newConfigUpdateFixture(t)
 	before := fixture.snapshot(t, "", projectenv.RoleClineState)
 	fixture.clineSettings(t, "{not json")
-	update := ConfigUpdate{Roles: []projectenv.MountConfig{fixture.mount(t, projectenv.RoleClineState)}}
+	update := fixture.detect(t)
+	update.Roles = []projectenv.MountConfig{fixture.mount(t, projectenv.RoleClineState)}
 	err := fixture.apply(update)
 	if err == nil || !strings.HasPrefix(err.Error(), "cannot update .agents-safe/config.toml: ") ||
 		!strings.Contains(err.Error(), "cline_mcp_settings.json") || strings.Contains(err.Error(), "by hand") {
@@ -435,7 +426,8 @@ func TestApplyConfigUpdateRefusesRoleThatNeedsAnUnavailableChannel(t *testing.T)
 	before := fixture.snapshot(t, "", projectenv.RoleClineState)
 	fixture.clineSettings(t, clineLoopbackServer)
 	fixture.withoutRuntimeDir()
-	update := ConfigUpdate{Roles: []projectenv.MountConfig{fixture.mount(t, projectenv.RoleClineState)}}
+	update := fixture.detect(t)
+	update.Roles = []projectenv.MountConfig{fixture.mount(t, projectenv.RoleClineState)}
 	err := fixture.apply(update)
 	if err == nil || !strings.HasPrefix(err.Error(), noChannelRefusal) {
 		t.Fatalf("ApplyConfigUpdate() error = %v, want the channel error", err)
@@ -486,7 +478,7 @@ func TestApplyConfigUpdateWithoutChannelForBuiltinPortOnly(t *testing.T) {
 	}
 }
 
-// apply runs ApplyConfigUpdate from the fixture's terminal.
+// apply runs ApplyConfigUpdate.
 func (fixture *configUpdateFixture) apply(update ConfigUpdate) error {
-	return ApplyConfigUpdate(fixture.input.Project, fixture.host, fixture.input.LookupEnv, update)
+	return ApplyConfigUpdate(update)
 }

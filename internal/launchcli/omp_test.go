@@ -52,7 +52,7 @@ func TestOMPWarnings(t *testing.T) {
 	}
 }
 
-// resolvedLaunch is the launch view of the fixture: what ResolveConfig hands to the product hooks.
+// resolvedLaunch is the launch view of the fixture: what ResolveConfig hands to the product warnings.
 func (fixture *ompPortsFixture) resolvedLaunch(t *testing.T) cli.ResolvedConfig {
 	t.Helper()
 	input := fixture.input
@@ -63,11 +63,16 @@ func (fixture *ompPortsFixture) resolvedLaunch(t *testing.T) cli.ResolvedConfig 
 	return cli.ResolvedConfig{
 		Plan:          resolution.Plan,
 		Options:       launchplan.Options{NoHostPorts: input.Config.Common.NoHostPorts},
-		Project:       fixture.input.Project,
-		HostDefaults:  fixture.input.Defaults,
 		ProjectConfig: fixture.input.Config,
 		HostHome:      fixture.home,
 	}
+}
+
+// gaps runs OMPGaps over the fixture's launch, as ResolveConfig does.
+func (fixture *ompPortsFixture) gaps(t *testing.T) []string {
+	t.Helper()
+	input := fixture.input
+	return OMPGaps(input.Project, input.Host, input.Defaults, input.Config, fixture.resolvedLaunch(t).Plan)
 }
 
 // withoutRole drops a mount role from the fixture configuration.
@@ -124,11 +129,10 @@ func TestOMPGapsListWhatUpdateAdds(t *testing.T) {
 			t.Setenv("XDG_RUNTIME_DIR", fixture.runtimeDir)
 			fixture.models(t, map[string]string{"strata": "http://127.0.0.1:47831/v1"})
 			test.change(t, fixture)
-			resolved := fixture.resolvedLaunch(t)
-			if got := OMPGaps(resolved); !reflect.DeepEqual(got, test.want) {
+			if got := fixture.gaps(t); !reflect.DeepEqual(got, test.want) {
 				t.Fatalf("OMPGaps = %#v, want %#v", got, test.want)
 			}
-			if got := OMPWarnings(resolved); got != nil {
+			if got := OMPWarnings(fixture.resolvedLaunch(t)); got != nil {
 				t.Fatalf("OMPWarnings = %#v, want no warning for a port", got)
 			}
 		})
@@ -141,7 +145,7 @@ func TestOMPGapsMatchUpdateForIPv6MCPLiteral(t *testing.T) {
 	t.Setenv("XDG_RUNTIME_DIR", fixture.runtimeDir)
 	fixture.mcp(t, "http://[::1]:9002/mcp")
 	fixture.models(t, map[string]string{"b": "http://[::1]:9002/v1"})
-	if got := OMPGaps(fixture.resolvedLaunch(t)); got != nil {
+	if got := fixture.gaps(t); got != nil {
 		t.Fatalf("OMPGaps = %#v, want no gap", got)
 	}
 }

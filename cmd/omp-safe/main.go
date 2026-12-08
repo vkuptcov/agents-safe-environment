@@ -11,8 +11,6 @@ import (
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher/projectenv"
 )
 
-const defaultImage = "agents-safe-mvp:local"
-
 const usage = `Usage: omp-safe update
        omp-safe [--project PATH] [--image REF] [--no-host-ports] [--use-host-python-venv] [--keep-container] [--docker-storage MODE] [--force-exec] [-- OMP ARG...]
 
@@ -37,17 +35,19 @@ func config() cli.Config {
 	return cli.Config{
 		Name:         "omp-safe",
 		Product:      projectenv.ProductOMP,
-		DefaultImage: defaultImage,
+		DefaultImage: launcher.DefaultImage,
 		Usage:        usage,
 		UpdateUsage:  updateUsage,
 		BuildCommand: launcher.OMPCommand,
 		StateRole:    projectenv.RoleOMPState,
 		Warnings:     launchcli.OMPWarnings,
-		Gaps:         launchcli.OMPGaps,
 	}
 }
 
 func main() {
-	dependencies := cli.ProductDependencies{Launch: launchcli.Dependencies(), Update: launcher.UpdateOMP}
+	dependencies := cli.ProductDependencies{
+		Launch: launchcli.DependenciesWithGaps(launchcli.OMPGaps),
+		Update: launcher.UpdateOMP,
+	}
 	os.Exit(cli.RunProduct(context.Background(), config(), os.Args[1:], os.Stdout, os.Stderr, dependencies))
 }

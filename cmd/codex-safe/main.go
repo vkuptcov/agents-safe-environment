@@ -11,8 +11,6 @@ import (
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher/projectenv"
 )
 
-const defaultImage = "agents-safe-mvp:local"
-
 const usage = `Usage: codex-safe update
        codex-safe [--project PATH] [--image REF] [--no-host-ports] [--use-host-python-venv] [--keep-container] [--docker-storage MODE] [--force-exec] [-- CODEX ARG...]
 
@@ -39,7 +37,7 @@ func config() cli.Config {
 	return cli.Config{
 		Name:         "codex-safe",
 		Product:      projectenv.ProductCodex,
-		DefaultImage: defaultImage,
+		DefaultImage: launcher.DefaultImage,
 		Usage:        usage,
 		UpdateUsage:  updateUsage,
 		// The product always runs the volume-backed Codex executable. Arguments after -- are Codex

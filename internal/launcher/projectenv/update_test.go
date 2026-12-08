@@ -10,6 +10,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/vkuptcov/agents-safe-environment/internal/testutil/fsperm"
 )
 
 const updateBase = "[common]\ndocker_storage = \"project\" # keep\n\n  [[common.mounts]]\nrole = \"worktree\"\n" +
@@ -303,14 +305,7 @@ func TestWriteLocalConfigReadOnlyDirectory(t *testing.T) {
 	root := t.TempDir()
 	writeConfig(t, root, "old\n")
 	dir := filepath.Join(root, Directory)
-	if err := os.Chmod(dir, 0o500); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
-	if f, err := os.CreateTemp(dir, "probe"); err == nil {
-		_ = f.Close()
-		t.Skip("directory stays writable (running as root)")
-	}
+	fsperm.MakeReadOnly(t, dir)
 	err := WriteLocalConfig(root, []byte("new\n"), 0o644)
 	if err == nil {
 		t.Fatal("write into read-only directory succeeded")
