@@ -1,6 +1,7 @@
 package smoke_test
 
 import (
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -70,7 +71,7 @@ func holdHostLock(t *testing.T, path string) {
 		_ = holder.Wait()
 	})
 	line := make([]byte, len("locked\n"))
-	_, err = stdout.Read(line)
+	_, err = io.ReadFull(stdout, line)
 	require.NoError(t, err, "host lock holder must report the lock")
 	require.Equal(t, "locked\n", string(line))
 }

@@ -37,10 +37,11 @@ Ask for explicit owner approval before adding a runtime, build, test, container,
   it as an indirect dependency because it imports the launcher packages that use it.
 
 - `go.yaml.in/yaml/v3` v3.0.6 — approved by the owner on 2026-12-07 for
-  [Safe OMP Integration](design-docs/omp-safe.md). It parses the user-authored OMP files `config.yml` and `models.yml`, where the `auth.encrypt` check and the port
-  discovery of `agents-safe init` need real YAML (nested and flat keys, quoting, anchors) that a hand-rolled scanner
-  would get wrong. It is used only by `internal/launcher/ompconfig`, runs on the host in the launcher and in
-  `agents-safe init`, and has no runtime dependency beyond the standard library.
+  [Safe OMP Integration](design-docs/omp-safe.md). It parses the user-authored OMP files `config.yml` and
+  `models.yml`, where the `auth.encrypt` check and the port discovery of `agents-safe init` need real YAML (nested and
+  flat keys, quoting, anchors) that a hand-rolled scanner would get wrong. It is used only by
+  `internal/launcher/ompconfig`, runs on the host in the launcher and in `agents-safe init`, and has no runtime
+  dependency beyond the standard library.
 
 - `github.com/spf13/pflag` v1.0.10 — approved by the owner on 2026-07-18 for application CLI parsing. Its explicit
   `FlagSet.Changed` state preserves whether `--image` was supplied even when its value equals the default, without a

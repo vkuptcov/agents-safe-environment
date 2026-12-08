@@ -396,6 +396,8 @@ override the file for one invocation. Reusable Python downloads remain a separat
 ### 3. File Layering
 
 The base is the complete default `ProjectConfig`, or the config-less generator output when `config.toml` is absent.
+That output is no longer identical to what `agents-safe init` generates: a launch without `config.toml` never runs OMP
+port discovery and resolves the built-in port only.
 Only local `config.toml` presence selects the base: a worktree with just `common.toml` still uses the generator and
 keeps its auto-discovered dependency caches, while an existing `config.toml` suppresses discovery even when it omits
 `dependency_caches`.

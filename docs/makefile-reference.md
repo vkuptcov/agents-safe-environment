@@ -25,7 +25,8 @@ packages, so the repository's required Go version must remain available when eit
 
 `make install` uses the standard Go installation destination: `GOBIN` when it is set, otherwise the `bin` subdirectory
 of the first `GOPATH` entry. It installs only the host-side `codex-safe`, `claude-safe`, `cline-safe`, `omp-safe`, and
-`agents-safe` launchers; the container-side `agents-safe-session` binary remains part of repository-local and image builds.
+`agents-safe` launchers; the container-side `agents-safe-session` binary remains part of repository-local and image
+builds.
 
 `make docker-build` requires network access for the four post-build product installations. The image may already
 exist if any installation fails, but the Make target returns non-zero until every shared volume is usable.
