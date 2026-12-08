@@ -1,6 +1,6 @@
 # Launch Configuration-Gap Block Execution Plan
 
-Status: active
+Status: review
 
 Created: 2026-12-08
 
@@ -62,3 +62,5 @@ Codex Astra over the commit.
   of `fs.ModeCharDevice`, so `/dev/null` and other non-terminal character devices do not wait; the default also
   requires Run's stderr writer to be an `*os.File`. `launchplan.AppendAbsentDegradation` and
   `cli.ResolvedConfig.UpdateCommand` lost their only callers and were removed.
+- 2026-12-08: implemented in 3b37f06; review by Fable and Codex Astra, fixes in 3a35fbf; findings and responses in
+  `docs/reviews/feature-review/2026-12-07-omp-safe-design-review.md` (Launch Configuration-Gap Block Review).

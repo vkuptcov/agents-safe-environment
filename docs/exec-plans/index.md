@@ -4,10 +4,11 @@ Use [README.md](README.md) for lifecycle rules, required sections, and the reusa
 
 ## Active
 
-- [Launch Configuration-Gap Block](active/2026-12-08-launch-gap-block-exec-plan.md)
+- No plans are currently active.
 
 ## Review
 
+- [Launch Configuration-Gap Block](review/2026-12-08-launch-gap-block-exec-plan.md)
 - [Configuration Updates](review/2026-12-08-config-updates-exec-plan.md)
 - [Safe OMP Integration](review/2026-12-08-omp-safe-exec-plan.md)
 - [Growing the Forwarded Set of a Live Session](review/2026-12-06-host-port-growth-exec-plan.md)
