@@ -112,6 +112,7 @@ func productionDependencies() commandDependencies {
 var (
 	initializeLazy    = projectenv.InitializeLazy
 	applyConfigUpdate = launchcli.ApplyConfigUpdate
+	checkUpdateTarget = projectenv.CheckNotReadOnly
 )
 
 // initializer creates the missing project-environment files. Each provider runs only for its missing file and
@@ -168,6 +169,12 @@ func initializer(
 		result.Initialization = initialization
 		if initialization.CreatedConfig {
 			return result, nil
+		}
+		if options.Update {
+			// Inside a session .agents-safe is read-only: say so before validation can fail for another reason.
+			if err := checkUpdateTarget(project.WorktreeRoot); err != nil {
+				return initializationResult{}, projectenv.ReadOnlyUpdateError(err)
+			}
 		}
 		host, err := resolveHost()
 		if err != nil {

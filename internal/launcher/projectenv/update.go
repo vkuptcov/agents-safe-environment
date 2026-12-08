@@ -182,6 +182,17 @@ func WriteLocalConfig(projectRoot string, content []byte, mode fs.FileMode) erro
 	return nil
 }
 
+// CheckNotReadOnly reports a worktree whose .agents-safe directory is on a read-only file system, as in a session,
+// as an *fs.PathError for the directory, so that this is found before any other check. Other access problems are
+// left to the write that meets them.
+func CheckNotReadOnly(projectRoot string) error {
+	dir := filepath.Join(projectRoot, Directory)
+	if err := syscall.Access(dir, 2); errors.Is(err, syscall.EROFS) { // 2 is W_OK.
+		return &fs.PathError{Op: "access", Path: dir, Err: err}
+	}
+	return nil
+}
+
 // ReadOnlyUpdateError translates a write that failed on a read-only file system, which is how a session sees the
 // worktree's .agents-safe, into an error that names the file and says to run the update on the host. Any other
 // error, a permission problem on the host included, is returned unchanged: it is the host's own to fix.

@@ -543,6 +543,15 @@ func TestInitUpdateNamesTheHostOnReadOnlyFileSystem(t *testing.T) {
 			replace: func(t *testing.T) { replaceWriter(t, &initializeLazy, lazyFails) },
 			want:    "open ",
 		},
+		"checking the directory": {
+			replace: func(t *testing.T) {
+				replaceWriter(t, &checkUpdateTarget, func(root string) error {
+					return &fs.PathError{Op: "access", Path: filepath.Join(root, projectenv.Directory), Err: syscall.EROFS}
+				})
+			},
+			update: true,
+			want:   "cannot update .agents-safe: access ",
+		},
 		"applying the update": {
 			replace: func(t *testing.T) { replaceWriter(t, &applyConfigUpdate, applyFails) },
 			update:  true,
