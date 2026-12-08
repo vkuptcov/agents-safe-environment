@@ -1,4 +1,5 @@
-// Package ompconfig is the only code that reads OMP's own configuration files: dotenv files and config.yml.
+// Package ompconfig is the only code that reads OMP's own configuration files: dotenv files, config.yml, and
+// models.yml.
 package ompconfig
 
 import (
