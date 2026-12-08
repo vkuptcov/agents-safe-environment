@@ -338,13 +338,13 @@ A worktree whose `config.toml` already exists:
 $ agents-safe init
 Initialized /work/project/.agents-safe
 Existing config.toml preserved; host cache snapshot unchanged.
-OMP configuration names host ports that this worktree does not forward.
-Replace the [host_ports] section of .agents-safe/config.toml with:
-
-[host_ports]
-ollama = 11434
-strata = 47831
+Updates available for .agents-safe/config.toml:
+  host_ports: strata = 47831
+Run "agents-safe init --update" to apply them.
 ```
+
+`agents-safe init --update` then adds `strata = 47831` to the file; see
+[Configuration Updates](project-launcher-configuration.md#7-configuration-updates).
 
 Sources, all read on the host at init time only, and only those a session's OMP also reads:
 
@@ -435,8 +435,10 @@ Output:
 
 - `config.toml` missing: init writes the proposed section into it with the other host-specific lists, and reports the
   ports it added and the file each came from, as `Host ports from OMP configuration: <name> = <port> (<file>), ...`.
-- `config.toml` present: init never rewrites it. When there are new ports, it prints the proposed section ready to
-  paste, and says which file to edit. The section is complete, so it replaces the existing one.
+- `config.toml` present: plain init never rewrites it. New ports are reported as an available update with the
+  command that applies them, `agents-safe init --update`, together with any mount role the file lacks; see
+  [Configuration Updates](project-launcher-configuration.md#7-configuration-updates). The update runs this discovery
+  over the configuration with those roles added, so `omp_state` and the ports it reveals arrive in one step.
 - Nothing new: no section is written and nothing is printed.
 - When the effective set comes from `common.toml`, the message also says that the `config.toml` section replaces the
   tracked list: every launch then prints the existing override warning for `host_ports`, and a port added to
