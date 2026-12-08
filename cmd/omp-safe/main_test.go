@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -90,6 +92,54 @@ func TestUsageNamesOMP(t *testing.T) {
 	}
 	if cfg.Warnings == nil {
 		t.Fatal("config does not wire the OMP warnings")
+	}
+}
+
+// TestDependenciesReportOMPPortGaps: omp-safe's launch reports the ports OMP configuration names and the worktree
+// does not forward. The other product binaries launch without that hook, so this fails if main uses theirs.
+func TestDependenciesReportOMPPortGaps(t *testing.T) {
+	base := t.TempDir()
+	home := filepath.Join(base, "home")
+	root := filepath.Join(base, "project")
+	gitDir := filepath.Join(root, ".git")
+	contextPath := filepath.Join(root, projectenv.Directory)
+	for _, path := range []string{filepath.Join(home, ".omp", "agent"), gitDir, contextPath} {
+		if err := os.MkdirAll(path, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The socket-path limit leaves little room for the runtime directory, so it gets a short name of its own.
+	runtimeDir, err := os.MkdirTemp("", "asrt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(runtimeDir) })
+	for name, value := range map[string]string{
+		"HOME": home, "CODEX_HOME": "", "CLAUDE_CONFIG_DIR": "", "XDG_DATA_HOME": "", "XDG_STATE_HOME": "",
+		"GIT_CONFIG_GLOBAL": filepath.Join(home, ".gitconfig"), "XDG_RUNTIME_DIR": runtimeDir,
+		"OMP_AUTH_ENCRYPT": "false",
+	} {
+		t.Setenv(name, value)
+	}
+	for path, content := range map[string]string{
+		filepath.Join(contextPath, projectenv.ConfigName): "[common]\nimage = \"local:image\"\n",
+		filepath.Join(root, ".env"):                       "OPENAI_BASE_URL=http://localhost:8000/v1\n",
+	} {
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	project := gitproject.Project{
+		Branch: "main", RequestedDir: root, WorktreeRoot: root, PrimaryRoot: root, CommonGitDir: gitDir,
+	}
+
+	resolved, err := dependencies().Launch.ResolveConfig(project, launcher.DefaultImage, launchplan.Overrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"OMP configuration names host ports this worktree does not forward: openai = 8000 (.env)"}
+	if !reflect.DeepEqual(resolved.Gaps, want) {
+		t.Fatalf("ResolveConfig() gaps = %#v, want %#v", resolved.Gaps, want)
 	}
 }
 

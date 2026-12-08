@@ -151,6 +151,8 @@ then closed, and a later connection succeeds once the service starts.
 `--no-host-ports` and `common.no_host_ports` disable every host forward for the session:
 
 - no product MCP configuration is read;
+- no OMP configuration is read for ports: a config-less launch skips OMP port discovery, and `omp-safe` reports no
+  port gap;
 - `[host_ports]` contributes no endpoint;
 - no channel, relay sidecar, container listener, or channel mount is created.
 

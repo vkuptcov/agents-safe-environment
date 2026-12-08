@@ -44,10 +44,15 @@ func config() cli.Config {
 	}
 }
 
-func main() {
-	dependencies := cli.ProductDependencies{
+// dependencies are omp-safe's production operations: the shared launch, which also reports the OMP port gap, and
+// the OMP update.
+func dependencies() cli.ProductDependencies {
+	return cli.ProductDependencies{
 		Launch: launchcli.DependenciesWithGaps(launchcli.OMPGaps),
 		Update: launcher.UpdateOMP,
 	}
-	os.Exit(cli.RunProduct(context.Background(), config(), os.Args[1:], os.Stdout, os.Stderr, dependencies))
+}
+
+func main() {
+	os.Exit(cli.RunProduct(context.Background(), config(), os.Args[1:], os.Stdout, os.Stderr, dependencies()))
 }

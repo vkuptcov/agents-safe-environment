@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/vkuptcov/agents-safe-environment/internal/cli"
+	"github.com/vkuptcov/agents-safe-environment/internal/launcher"
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher/launchplan"
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher/ompconfig"
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher/projectenv"
@@ -68,11 +69,14 @@ func (fixture *ompPortsFixture) resolvedLaunch(t *testing.T) cli.ResolvedConfig 
 	}
 }
 
-// gaps runs OMPGaps over the fixture's launch, as ResolveConfig does.
+// gaps runs OMPGaps over the fixture's launch, as ResolveConfig does; the invocation overrides nothing.
 func (fixture *ompPortsFixture) gaps(t *testing.T) []string {
 	t.Helper()
 	input := fixture.input
-	return OMPGaps(input.Project, input.Host, input.Defaults, input.Config, fixture.resolvedLaunch(t).Plan)
+	return OMPGaps(input.Project, input.Host, launcher.ResolvedProjectConfig{
+		Config: input.Config, Layered: input.Config, Defaults: input.Defaults,
+		Resolution: launchplan.Resolution{Plan: fixture.resolvedLaunch(t).Plan},
+	})
 }
 
 // withoutRole drops a mount role from the fixture configuration.
@@ -82,7 +86,7 @@ func (fixture *ompPortsFixture) withoutRole(role projectenv.MountRole) {
 }
 
 // TestOMPGapsListWhatUpdateAdds: the port item of the gap block is exactly what agents-safe init --update would add,
-// so the Fix line always clears it. A candidate an MCP endpoint holds on that port (any literal), a port already
+// so the Fix line clears it. A candidate an MCP endpoint holds on that port (any literal), a port already
 // forwarded, forwarding turned off, no shared OMP state, and a skipped discovery are no gap. The worktree .env is a
 // source too. The item is never a warning line.
 func TestOMPGapsListWhatUpdateAdds(t *testing.T) {

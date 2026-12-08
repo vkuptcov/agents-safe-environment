@@ -58,13 +58,8 @@ func ProposeOMPHostPorts(in OMPPortInput) (OMPPortProposal, error) {
 		return SkippedOMPPorts(reason, in.Host.HomeDir, in.Host.OMPAgentDir, in.Project.WorktreeRoot, effectiveNow), nil
 	}
 	plan := resolution.Plan
-	agentDir, shared := hostOMPAgentDir(plan, in.Host.HomeDir)
-	if !shared {
-		// A session's OMP would not read these files, so none of them is opened, and the absence is not news.
-		return OMPPortProposal{}, nil
-	}
-	if in.Config.Common.NoHostPorts || !plan.HostMCPChannel {
-		// The developer turned forwarding off; a port that is not forwarded is what they asked for.
+	agentDir, reads := ompPortSources(plan, in.Config, in.Host.HomeDir)
+	if !reads {
 		return OMPPortProposal{}, nil
 	}
 	skipped := func(reason string) OMPPortProposal {
@@ -186,6 +181,19 @@ func namesMissingPort(agentDir, worktreeRoot string, effective map[int]bool) boo
 	candidates, _ := ompconfig.ReadPortCandidates(agentDir, worktreeRoot)
 	missing := func(candidate ompconfig.PortCandidate) bool { return !effective[candidate.Port] }
 	return slices.ContainsFunc(candidates, missing)
+}
+
+// ompPortSources is the host OMP agent directory whose files name the ports a launch of plan with config forwards,
+// and whether such a launch reads them at all. It reads none when a session's OMP would not read these files (no
+// shared OMP state) or when the developer turned forwarding off (no_host_ports or --no-host-ports, or the
+// host_mcp_channel role omitted); both are the developer's choice, so the absence is not news. It is the one
+// definition the launch gap and the proposal share.
+func ompPortSources(plan launchplan.Plan, config projectenv.ProjectConfig, homeDir string) (string, bool) {
+	agentDir, shared := hostOMPAgentDir(plan, homeDir)
+	if !shared || config.Common.NoHostPorts || !plan.HostMCPChannel {
+		return "", false
+	}
+	return agentDir, true
 }
 
 // hostOMPAgentDir is the host directory a session of plan sees as its OMP agent directory, when omp_state resolves.

@@ -405,7 +405,8 @@ The base is the complete default `ProjectConfig`, or the config-less generator o
 That output is what `agents-safe init` would write, OMP host ports included: a launch without `config.toml` runs OMP
 port discovery ([Safe OMP Integration](omp-safe.md#6-omp-ports-in-agents-safe-init)) and forwards the ports it finds
 with the built-in port, as it forwards product MCP endpoints. A `common.toml` `[host_ports]` section still replaces
-the generated one; a port that leaves out is reported as a configuration gap (section 7).
+the generated one; a port that leaves out is reported as a configuration gap (section 7). A config-less launch given
+`--no-host-ports` skips the discovery and reads no OMP file.
 Only local `config.toml` presence selects the base: a worktree with just `common.toml` still uses the generator and
 keeps its auto-discovered dependency caches, while an existing `config.toml` suppresses discovery even when it omits
 `dependency_caches`.
@@ -757,9 +758,12 @@ Where the developer learns about it:
   preflight (MCP discovery, the built-in port) runs after the block and prints its own diagnostics there. A gap is
   something `agents-safe init --update` can add: an omitted role the host default offers (the `Degradations` of
   section 6) and, for `omp-safe`, the host ports the update would add from OMP configuration, computed by the same
-  proposal over the launch configuration (see [Safe OMP Integration](omp-safe.md#boundaries-and-non-goals)). These
-  items are not also printed as separate warning lines. The product's own state role that the host never had is not
-  a gap: it keeps its ordinary warning line.
+  proposal over the configuration the update extends: the layered configuration before the invocation's overrides
+  (see [Safe OMP Integration](omp-safe.md#boundaries-and-non-goals)). There is no port item when forwarding is off
+  for the invocation (`--no-host-ports`, which reads no OMP file) or in that configuration (`common.no_host_ports`,
+  an omitted `host_mcp_channel` role), even when `--no-host-ports=false` turns it on for one invocation: the update
+  adds no port to such a file. These items are not also printed as separate warning lines. The product's own state
+  role that the host never had is not a gap: it keeps its ordinary warning line.
 
   ```text
   omp-safe: host configuration is not fully connected:
@@ -792,7 +796,9 @@ Where the developer learns about it:
   digits, and `_./+-:@%,=`; otherwise it is single-quoted, with each `'` written as `'\''`
   (`--project '/work/my repo'`). A root that holds `"` is printed without the outer double quotes.
 
-  The block runs no extra check, so it can name a role that `--update` then drops. A role the developer removed on
+  The block runs no extra check, so it can name a role that `--update` then drops. The Fix line clears a port item
+  unless `config.toml` writes `host_ports` as an inline table or dotted keys: `--update` then refuses and prints
+  the entries to add by hand. A role the developer removed on
   purpose is a gap on every launch and makes an interactive launch wait each time.
 - `agents-safe init` on a worktree whose `config.toml` exists prints the available updates and the command, and does
   not change the file:

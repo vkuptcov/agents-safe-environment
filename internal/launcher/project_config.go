@@ -27,7 +27,11 @@ type HostEnvironment struct {
 
 // ResolvedProjectConfig is the complete configuration and physical mount contract for one invocation.
 type ResolvedProjectConfig struct {
-	Config     projectenv.ProjectConfig
+	// Config is the layered configuration with the invocation's overrides applied: what this launch runs with.
+	Config projectenv.ProjectConfig
+	// Layered is the layered configuration before the invocation's overrides: what the configuration files (or the
+	// config-less default) say, and what `agents-safe init --update` extends.
+	Layered    projectenv.ProjectConfig
 	Defaults   projectenv.ProjectConfig
 	Resolution launchplan.Resolution
 	Options    launchplan.Options
@@ -76,6 +80,7 @@ func ResolveProjectConfig(
 	if err != nil {
 		return ResolvedProjectConfig{}, err
 	}
+	layered := config
 	if overrides.ImageOverride {
 		config.Common.Image = overrides.Image
 	}
@@ -98,6 +103,7 @@ func ResolveProjectConfig(
 	}
 	return ResolvedProjectConfig{
 		Config:     config,
+		Layered:    layered,
 		Defaults:   defaults,
 		Resolution: resolution,
 		Options: launchplan.Options{

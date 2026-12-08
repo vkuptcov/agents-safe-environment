@@ -214,6 +214,23 @@ func TestApplyConfigUpdateFailsOnConfigurationThatDoesNotResolve(t *testing.T) {
 	}
 }
 
+// TestApplyConfigUpdateFailsWithTheParseError: a config.toml that does not parse fails with the parse error, which
+// names the file, and not with a check over a configuration that never loaded; nothing is written.
+func TestApplyConfigUpdateFailsWithTheParseError(t *testing.T) {
+	t.Parallel()
+	fixture := newConfigUpdateFixture(t)
+	fixture.write(t, fixture.configPath(), "[common\nimage = \"local:image\"\n")
+	before := fixture.readConfig(t)
+	err := fixture.apply(fixture.detect(t))
+	const want = "cannot update .agents-safe/config.toml: parse project launcher config "
+	if err == nil || !strings.HasPrefix(err.Error(), want) || strings.Contains(err.Error(), "by hand") {
+		t.Fatalf("ApplyConfigUpdate() error = %v, want the parse error after %q", err, want)
+	}
+	if after := fixture.readConfig(t); !bytes.Equal(before, after) {
+		t.Fatalf("config.toml changed:\n%s", after)
+	}
+}
+
 // clineSettings writes the host Cline MCP settings file a launch reads once cline_state is mounted.
 func (fixture *configUpdateFixture) clineSettings(t *testing.T, content string) {
 	t.Helper()

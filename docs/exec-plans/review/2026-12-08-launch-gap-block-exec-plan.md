@@ -33,17 +33,18 @@ Status: done
 
 ## Implementation Decisions
 
-- `cli.Config.Warnings` stays for ordinary product warnings (OMP credentials). Add `cli.Config.Gaps
-  func(ResolvedConfig) []string` for product gap items; `launchcli.OMPGaps` returns the port item, and
-  `launchcli.OMPWarnings` returns only the credential warning. `cmd/omp-safe` wires both.
-- Gap items = `DegradationMessage` of each `resolved.Degradations` role (canonical order), then `cfg.Gaps(resolved)`.
+- `cli.Config.Warnings` stays for ordinary product warnings (OMP credentials). Product gap items arrive in
+  `cli.ResolvedConfig.Gaps`, filled by the `launchcli.ProductGaps` hook that `launchcli.DependenciesWithGaps`
+  installs; `launchcli.OMPGaps` returns the port item, and `launchcli.OMPWarnings` returns only the credential
+  warning. `cmd/omp-safe` wires both.
+- Gap items = `DegradationMessage` of each `resolved.Degradations` role (canonical order), then `resolved.Gaps`.
   The product's absent state role (`AppendAbsentDegradation`) keeps its warning line.
 - Order in `cli.Run`: degradation warnings for non-gap roles, `resolved.Warnings`, `cfg.Warnings`, then the block,
   then the wait, then `NewLauncher`/`Launch`; after `Launch` returns (success or error, error line first) print the
   block again without the prompt line.
 - Interactivity: stdin and stderr both character devices (`os.File.Stat` and `fs.ModeCharDevice`; no new
-  dependency). Test seam: fields on `cli.Dependencies` (e.g. `Stdin io.Reader`, `Interactive func() bool`), nil
-  meaning the process defaults.
+  dependency). Test seam: `cli.Dependencies.Terminal`, a `cli.Terminal` with `Stdin io.Reader` and
+  `Interactive func() bool`, nil members meaning the process defaults.
 - Wait: read stdin one byte at a time until `\n` (no buffered over-read that would eat input meant for the agent).
   `io.EOF` before `\n` → `<binary>: launch cancelled`, exit 1. Ctrl-C: the default SIGINT disposition already ends
   the process before any Docker work; exit status 130 is the shell's; no handler needed. Verify no signal handler is
@@ -64,3 +65,14 @@ Codex Astra over the commit.
   `cli.ResolvedConfig.UpdateCommand` lost their only callers and were removed.
 - 2026-12-08: implemented in 3b37f06; review by Fable and Codex Astra, fixes in 3a35fbf; findings and responses in
   `docs/reviews/feature-review/2026-12-07-omp-safe-design-review.md` (Launch Configuration-Gap Block Review).
+- 2026-12-08: simplified in 08df012 without a behaviour change; the interfaces above now carry the current names.
+- 2026-12-08: 879a8f0 makes a launch without `config.toml` forward the OMP ports `agents-safe init` would write
+  (`launchcli.ProposeGeneratedHostPorts` over the in-memory default), so such a launch reports no port gap.
+- 2026-12-08: final review of 6164302..08df012 by Fable and Codex Astra; fixes in the commit `Address final review of
+  configuration updates and launch gaps`. The port gap is judged on the layered configuration before the
+  invocation's overrides (`launcher.ResolvedProjectConfig.Layered`), so `--no-host-ports=false` over
+  `common.no_host_ports = true` no longer reports a gap `--update` cannot clear; `ProductGaps` receives the whole
+  `launcher.ResolvedProjectConfig`; one predicate (`ompPortSources`) decides for the gap and the proposal whether
+  OMP files are read; a config-less `--no-host-ports` launch skips OMP port discovery; `cmd/omp-safe` builds its
+  dependencies in a tested `dependencies()`. Findings and responses:
+  `.superpowers/sdd/2026-12-08-config-updates-exec-plan/final-all-fix-report.md`.

@@ -476,7 +476,8 @@ Statements of other documents that change with this design:
   - `HostCommonConfig` as the single source of the `config.toml` shape init writes, and the test that the generated
     file holds only mounts and caches: the shape gains the optional `[host_ports]` table.
 - A launch without `config.toml` runs this discovery over the in-memory default and forwards what it finds, so the
-  config-less launch default stays identical to what init writes, as for product MCP endpoints.
+  config-less launch default stays identical to what init writes, as for product MCP endpoints. With
+  `--no-host-ports` it skips the discovery.
 
 Discovery lives in `internal/launchcli/`, next to the init generator, so it can call the launcher's set resolution
 and collision rules without an import cycle. Parsing `models.yml` and the `auth.encrypt` check of section 2 use the
@@ -496,11 +497,12 @@ path.
 - Ollama itself, its models, and its bind address are host-owned. Forwarding a host loopback port is owned by
   [Host Port Forwarding](host-port-forwarding.md); this design only proposes entries for it at init time. Codex,
   Claude, and Cline model settings are not read.
-- A launch never forwards a port from OMP configuration. `omp-safe` runs the proposal of section 6 over the launch
-  configuration, as `agents-safe init --update` would, and reports the ports it would add, named as it would write
-  them, as one item of the configuration-gap block
-  ([Configuration Updates](project-launcher-configuration.md#7-configuration-updates)), so the Fix line always clears
-  the item:
+- A launch with `config.toml` never forwards a port from OMP configuration. `omp-safe` runs the proposal of
+  section 6 over the configuration `agents-safe init --update` extends, the layered one before the invocation's
+  overrides, and reports the ports it would add, named as it would write them, as one item of the configuration-gap
+  block ([Configuration Updates](project-launcher-configuration.md#7-configuration-updates)). The Fix line clears the
+  item, unless `config.toml` writes `host_ports` as an inline table or dotted keys; `--update` then refuses and
+  prints the entries to add by hand:
 
   ```text
     - OMP configuration names host ports this worktree does not forward: strata = 47831 (~/.omp/agent/models.yml)
@@ -509,7 +511,9 @@ path.
   A provider added after init reaches a session only after the developer adds its port, by hand or with
   `agents-safe init --update`. A candidate the proposal leaves out is no gap: a port already forwarded, a port an MCP
   endpoint holds (served already, or colliding), and every case where discovery proposes nothing (`omp_state` not
-  shared, forwarding turned off, no usable runtime directory). `agents-safe init` reports why it does not add one;
+  shared, forwarding turned off for the invocation or in the configuration, no usable runtime directory). A launch
+  that forwards nothing (`--no-host-ports`, `common.no_host_ports`, an omitted `host_mcp_channel` role) or does not
+  share `omp_state` reads no OMP file for ports. `agents-safe init` reports why it does not add one;
   the launch's own diagnostics report what would fail the launch.
 - Host OMP plugins, named profiles, the root `~/.omp/.env`, and worktrees under `~/.omp/wt` are not shared.
 - `omp gc` is a host-only operation. Its lock in the agent directory holds a process ID, and a container has its own
@@ -578,8 +582,10 @@ path.
 ## Where the Code Lives
 
 - `cmd/omp-safe/`: public launch and update dispatch.
-- `internal/cli/`: shared parsing and product argv selection.
-- `internal/launchcli/`: init-time OMP port discovery, next to the init generator.
+- `internal/cli/`: shared parsing, product argv selection, and the configuration-gap block with its wait for Enter.
+- `internal/launchcli/`: OMP port discovery (`omp_ports.go`), next to the init generator, for init and the
+  config-less launch; the launch's OMP port gap (`omp.go`, `OMPGaps`), wired by `cmd/omp-safe` through
+  `DependenciesWithGaps`; `init --update` (`config_update.go`).
 - `internal/launcher/projectenv/`: the `[omp]` schema, overlays, and the `omp_state` role.
 - `internal/launcher/`: `omp.go`, `installation_update.go`, OMP state and lease binds, and exec environment.
 - `internal/launcher/hostmcp/`: OMP MCP config source.

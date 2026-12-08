@@ -21,12 +21,12 @@ func Dependencies() cli.Dependencies {
 }
 
 // ProductGaps returns a product's own configuration gaps of a resolved launch, things `agents-safe init --update`
-// can add. It receives the full host and the resolved plan, which the view cli.Run consumes does not carry.
+// can add. It receives the full host and resolution, which the view cli.Run consumes does not carry: the update
+// extends the configuration before the invocation's overrides, so a gap is judged on that one.
 type ProductGaps func(
 	project gitproject.Project,
 	host launcher.HostEnvironment,
-	defaults, config projectenv.ProjectConfig,
-	plan launchplan.Plan,
+	resolved launcher.ResolvedProjectConfig,
 ) []string
 
 // DependenciesWithGaps is Dependencies for a product whose launch reports its own configuration gaps; nil gaps
@@ -78,6 +78,10 @@ func resolveConfig(
 				return projectenv.ProjectConfig{}, err
 			}
 			warnings = resolution.Warnings
+			if overrides.NoHostPortsOverride && overrides.NoHostPorts {
+				// --no-host-ports reads no product file, and the ports would not be forwarded.
+				return config, nil
+			}
 			// The in-memory config is what agents-safe init would write, OMP host ports included, so a config-less
 			// launch forwards them as it forwards product MCP endpoints.
 			ports, err := ProposeGeneratedHostPorts(project, host, config, os.LookupEnv)
@@ -106,7 +110,7 @@ func resolveConfig(
 		view.AbsentRoleCauses = map[projectenv.MountRole]string{projectenv.RoleOMPState: host.OMPStateUnavailable}
 	}
 	if gaps != nil {
-		view.Gaps = gaps(project, host, resolved.Defaults, resolved.Config, resolved.Resolution.Plan)
+		view.Gaps = gaps(project, host, resolved)
 	}
 	return view, nil
 }

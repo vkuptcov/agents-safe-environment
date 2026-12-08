@@ -105,10 +105,11 @@ Done when: design section 7 behaviour holds; the old paste-ready block is gone; 
 (+ test).
 
 **Interfaces — Produces:**
-- `launchcli.ConfigUpdate{Roles []projectenv.MountConfig; Ports OMPPortProposal}` with `Empty() bool`.
+- `launchcli.ConfigUpdate{Roles []projectenv.MountConfig; Ports OMPPortProposal; Dropped []DroppedRole}` with
+  `Empty() bool`; it also keeps, unexported, the launch check and the layered configuration it was detected over.
 - `launchcli.DetectConfigUpdate(project gitproject.Project, host launcher.HostEnvironment,
   lookupEnv func(string) (string, bool)) (ConfigUpdate, error)`.
-- `launchcli.ApplyConfigUpdate(project gitproject.Project, host launcher.HostEnvironment, update ConfigUpdate) error`.
+- `launchcli.ApplyConfigUpdate(update ConfigUpdate) error`, over the update `DetectConfigUpdate` returned.
 
 - [x] Tests first:
   - detection: old full snapshot without `cline_state`/`omp_state` on a host that has both → both roles, canonical
@@ -147,3 +148,14 @@ Done when: design section 7 behaviour holds; the old paste-ready block is gone; 
   acb107f, 97238b4. Findings and responses: `docs/reviews/feature-review/2026-12-07-omp-safe-design-review.md`
   (Configuration Updates Review). Gates: `go vet`, `make test`, `make lint`, `make check-docs` pass. Owner action:
   `make test-smoke-go` on a Sysbox host; run `agents-safe init --update` on the host for this worktree.
+- 2026-12-08: simplified in 08df012 without a behaviour change; the interfaces above now carry the current names.
+- 2026-12-08: 879a8f0 makes a launch without `config.toml` forward the OMP ports `agents-safe init` would write
+  (`launchcli.ProposeGeneratedHostPorts` over the in-memory default), so such a launch reports no port gap.
+- 2026-12-08: final review of 6164302..08df012 by Fable and Codex Astra; fixes in the commit `Address final review of
+  configuration updates and launch gaps`. The port gap is judged on the layered configuration before the
+  invocation's overrides (`launcher.ResolvedProjectConfig.Layered`), so `--no-host-ports=false` over
+  `common.no_host_ports = true` no longer reports a gap `--update` cannot clear; `ProductGaps` receives the whole
+  `launcher.ResolvedProjectConfig`; one predicate (`ompPortSources`) decides for the gap and the proposal whether
+  OMP files are read; a config-less `--no-host-ports` launch skips OMP port discovery; `cmd/omp-safe` builds its
+  dependencies in a tested `dependencies()`. Findings and responses:
+  `.superpowers/sdd/2026-12-08-config-updates-exec-plan/final-all-fix-report.md`.

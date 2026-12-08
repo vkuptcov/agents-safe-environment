@@ -277,8 +277,10 @@ existing Go and uv caches; use `--host-caches=none` when you want no host depend
 
 Run `agents-safe init` again to check an existing `config.toml`. It lists the mount roles this host now offers
 that the file lacks, for example after you install Cline or OMP, and new host ports from OMP configuration, without
-changing the file. `agents-safe init --update` appends them and keeps the existing text. A launch that omits such a
-role also suggests the command.
+changing the file. `agents-safe init --update` appends them and keeps the existing text. A launch lists such gaps
+(omitted roles, and for `omp-safe` the OMP ports this worktree does not forward) in one block with the command; on a
+terminal it then waits for Enter, and Ctrl-C cancels. See
+[Configuration Updates](docs/design-docs/project-launcher-configuration.md#7-configuration-updates).
 
 | Generated file | Purpose | Commit it? |
 | --- | --- | --- |
