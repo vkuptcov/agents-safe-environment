@@ -181,13 +181,14 @@ made in the session would replace a sealed host row with a plaintext one. Contra
 
 - The supported host setup is `auth.encrypt: false` in `~/.omp/agent/config.yml`. Host OMP then unseals the existing
   rows on its next start, and host and session share the same logins, stored as Codex and Claude store theirs.
-- `omp-safe` resolves the setting before launching, by OMP's own rule: `OMP_AUTH_ENCRYPT` from the launcher's
-  environment or from `~/.omp/agent/.env` wins; otherwise `auth.encrypt` in `~/.omp/agent/config.yml`, or
-  `config.yaml` when only that exists, as a nested key or the flat key `"auth.encrypt"`; only a YAML boolean counts.
-  When the result is not `false` (unset, `true`, a non-boolean, or an absent or unparsable file), it prints one
-  warning: credentials that OMP sealed in the OS keyring are not readable in the session; set `auth.encrypt: false`
-  and start host OMP once. The launch continues. The check runs only when `omp_state` resolves, and only in
-  `omp-safe`; the other products never read OMP's files at launch. It uses the same YAML module as section 6.
+- `omp-safe` resolves the setting before launching, by OMP's own rule: a non-empty `OMP_AUTH_ENCRYPT` from the
+  launcher's environment or from `~/.omp/agent/.env` wins, and an empty one falls through; otherwise `auth.encrypt` in
+  `~/.omp/agent/config.yml`, or `config.yaml` when only that exists, as a nested key or the flat key `"auth.encrypt"`;
+  only a YAML boolean counts. When the result is not `false` (unset, `true`, a non-boolean, or an absent or unparsable
+  file), it prints one warning: credentials that OMP sealed in the OS keyring are not readable in the session; set
+  `auth.encrypt: false` and start host OMP once. The launch continues. The check runs only when `omp_state` resolves,
+  and only in `omp-safe`; the other products never read OMP's files at launch. It uses the same YAML module as
+  section 6.
 - The launcher never forwards the host keyring or its D-Bus session into the container.
 - Keys supplied through environment variables or `~/.omp/agent/.env` are not stored in `agent.db` and are unaffected.
 
@@ -343,10 +344,11 @@ Sources, all read on the host at init time only, and only those a session's OMP 
   or `models.yaml` when only that exists;
 - endpoint variables: `OLLAMA_BASE_URL`, `OLLAMA_HOST`, `LM_STUDIO_BASE_URL`, `LLAMA_CPP_BASE_URL`,
   `LITELLM_BASE_URL`, `BIFROST_BASE_URL`, `HINDSIGHT_API_URL`, `SEARXNG_ENDPOINT`, `ANTHROPIC_BASE_URL`, and
-  `OPENAI_BASE_URL`, resolved the way OMP resolves them: the first file that sets a key wins, worktree `.env` first,
-  then `~/.omp/agent/.env`. As in OMP, `OLLAMA_HOST` is read only when `OLLAMA_BASE_URL` is empty. OMP on the host
-  also reads `~/.omp/.env` and `~/.env`, but a session sees neither, so a
-  port named only there would be forwarded and never used.
+  `OPENAI_BASE_URL`, resolved the way OMP resolves them: the first file that sets a key to a non-empty value wins,
+  worktree `.env` first, then `~/.omp/agent/.env`; OMP applies a file value only while the variable is still empty,
+  so an empty worktree value does not hide the agent directory value. As in OMP, `OLLAMA_HOST` is read only when
+  `OLLAMA_BASE_URL` is empty. OMP on the host also reads `~/.omp/.env` and `~/.env`, but a session sees neither, so
+  a port named only there would be forwarded and never used.
 
 Candidates:
 
@@ -495,15 +497,15 @@ path.
   about only when its host is unknown or loopback; deduplication across all four products; collision and parse
   failures.
 - Init discovery tests: `localhost`, `127.0.0.1`, `::1`, and a `127.0.0.2` warning; non-loopback values; bare
-  `OLLAMA_HOST`; provider and model `baseUrl`; `.env` precedence over the two files, and `~/.omp/.env` and `~/.env`
-  not read; `!command` and `${VAR}` values ignored; one port named by two sources; name sanitizing and suffixes;
-  ports already in the effective set; candidates at `localhost`, `127.0.0.1`, and `::1` against an MCP endpoint at
-  `localhost:P` (all proposed, merged on a cold launch, grown into a live session); a candidate against an MCP
-  endpoint at the same literal address (skipped silently) and at a different literal (warned, skipped); a built-in
-  port shadowed by an MCP endpoint left out of the proposal; no `omp_state`, no channel, `no_host_ports`, an omitted
-  channel role, and an unreadable MCP source (no proposal, no OMP source read without `omp_state`); the `common.toml`
-  override note; a missing `config.toml` (written) and a present one (loaded, printed, untouched); an unparsable
-  `models.yml` (warning); and no secret from any source in the output.
+  `OLLAMA_HOST`; provider and model `baseUrl`; `.env` precedence over the two files, an empty value not hiding a later
+  file's value, and `~/.omp/.env` and `~/.env` not read; `!command` and `${VAR}` values ignored; one port named by two
+  sources; name sanitizing and suffixes; ports already in the effective set; candidates at `localhost`, `127.0.0.1`, and
+  `::1` against an MCP endpoint at `localhost:P` (all proposed, merged on a cold launch, grown into a live session); a
+  candidate against an MCP endpoint at the same literal address (skipped silently) and at a different literal (warned,
+  skipped); a built-in port shadowed by an MCP endpoint left out of the proposal; no `omp_state`, no channel,
+  `no_host_ports`, an omitted channel role, and an unreadable MCP source (no proposal, no OMP source read without
+  `omp_state`); the `common.toml` override note; a missing `config.toml` (written) and a present one (loaded, printed,
+  untouched); an unparsable `models.yml` (warning); and no secret from any source in the output.
 - Docker request tests: read-only `agents-safe-omp` volume, `XDG_CACHE_HOME`, the lease bind, and the fingerprint
   schema bump.
 - Bootstrap tests: `<home>/.omp`, `<home>/.omp/run`, `<home>/.cache`, and `<home>/.cache/omp` owned by the host user;

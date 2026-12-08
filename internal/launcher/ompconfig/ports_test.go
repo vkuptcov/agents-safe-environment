@@ -183,6 +183,24 @@ func TestReadPortCandidatesEnvPrecedence(t *testing.T) {
 	}
 }
 
+// TestReadPortCandidatesEmptyValueFallsThrough follows OMP, which applies a file value only while the variable is
+// still empty: an empty worktree value does not hide the agent directory value.
+func TestReadPortCandidatesEmptyValueFallsThrough(t *testing.T) {
+	t.Parallel()
+	fixture := newPortFixture(t)
+	fixture.write(t, filepath.Join(fixture.worktree, ".env"), "OPENAI_BASE_URL=\nLITELLM_BASE_URL=\"\"\n")
+	fixture.write(t, filepath.Join(fixture.agentDir, ".env"),
+		"OPENAI_BASE_URL=http://localhost:4000/v1\nLITELLM_BASE_URL=http://localhost:4001\n")
+	candidates, warnings := fixture.read(t)
+	want := []PortCandidate{
+		{Name: "litellm", Host: "localhost", Port: 4001, Source: "~/.omp/agent/.env"},
+		{Name: "openai", Host: "localhost", Port: 4000, Source: "~/.omp/agent/.env"},
+	}
+	if !reflect.DeepEqual(candidates, want) || len(warnings) != 0 {
+		t.Fatalf("candidates = %#v, warnings = %#v; want %#v", candidates, warnings, want)
+	}
+}
+
 func TestReadPortCandidatesVariableNamesAndOrder(t *testing.T) {
 	t.Parallel()
 	fixture := newPortFixture(t)
