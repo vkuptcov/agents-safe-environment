@@ -4,10 +4,11 @@ Use [README.md](README.md) for lifecycle rules, required sections, and the reusa
 
 ## Active
 
-- [Configuration Updates](active/2026-12-08-config-updates-exec-plan.md)
+- No plans are currently active.
 
 ## Review
 
+- [Configuration Updates](review/2026-12-08-config-updates-exec-plan.md)
 - [Safe OMP Integration](review/2026-12-08-omp-safe-exec-plan.md)
 - [Growing the Forwarded Set of a Live Session](review/2026-12-06-host-port-growth-exec-plan.md)
 - [Host Access to Session Services](review/2026-09-25-session-service-access-exec-plan.md)

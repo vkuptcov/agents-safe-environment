@@ -1,6 +1,6 @@
 # Configuration Updates Execution Plan
 
-Status: active
+Status: review
 
 Created: 2026-12-08
 
@@ -70,7 +70,7 @@ Detect configuration updates (new mount roles, OMP host ports) for an existing `
 
 Purpose: pure, well-tested building blocks for appending to `config.toml` without touching existing text.
 
-Status: to be done
+Status: done
 
 Done when: the functions below exist with tests; `make test` passes.
 
@@ -87,17 +87,17 @@ Done when: the functions below exist with tests; `make test` passes.
 - `AppendHostPortsSection(content []byte, section map[string]int) ([]byte, error)` — sorted by name.
 - `WriteLocalConfig(projectRoot string, content []byte, mode fs.FileMode) error` — atomic.
 
-- [ ] Tests first: appended content keeps the original as an exact prefix (or exact prefix/suffix around the
+- [x] Tests first: appended content keeps the original as an exact prefix (or exact prefix/suffix around the
   insertion); result decodes; content without a trailing newline; header with a trailing comment; inline
   `host_ports = { ... }` and inline `mounts = [...]` make the decoded result fail (so the caller refuses); symlink and
   non-regular file refused; write keeps mode and leaves no temp file; read-only directory returns the error.
-- [ ] Implement; `make test`, `make lint`; commit `Add config.toml append helpers for configuration updates`.
+- [x] Implement; `make test`, `make lint`; commit `Add config.toml append helpers for configuration updates`.
 
 ### Task 2: Detection, `init --update`, init output, launch hint
 
 Purpose: the user-visible feature.
 
-Status: to be done
+Status: done
 
 Done when: design section 7 behaviour holds; the old paste-ready block is gone; docs match.
 
@@ -110,7 +110,7 @@ Done when: design section 7 behaviour holds; the old paste-ready block is gone; 
   lookupEnv func(string) (string, bool)) (ConfigUpdate, error)`.
 - `launchcli.ApplyConfigUpdate(project gitproject.Project, host launcher.HostEnvironment, update ConfigUpdate) error`.
 
-- [ ] Tests first:
+- [x] Tests first:
   - detection: old full snapshot without `cline_state`/`omp_state` on a host that has both → both roles, canonical
     order; with `~/.omp/agent/models.yml` naming `127.0.0.1:47831` → port `strata = 47831` detected in the same run;
     config without `common.mounts` → no roles; everything present → empty;
@@ -121,9 +121,9 @@ Done when: design section 7 behaviour holds; the old paste-ready block is gone; 
     read-only `.agents-safe` gives the host hint, added roles print the running-session note;
   - launch hint: printed once after the warnings for `resolution.Degradations`; not printed for the product's absent
     state role; not printed with no degradations.
-- [ ] Implement; replace the paste-ready block path; update `initUsage` for `--update`.
-- [ ] Docs: `docs/makefile-reference.md`/`README.md` only if they describe init output; `make check-docs`.
-- [ ] `make test`, `make lint`; commit `Detect configuration updates and add agents-safe init --update`.
+- [x] Implement; replace the paste-ready block path; update `initUsage` for `--update`.
+- [x] Docs: `docs/makefile-reference.md`/`README.md` only if they describe init output; `make check-docs`.
+- [x] `make test`, `make lint`; commit `Detect configuration updates and add agents-safe init --update`.
 
 ## Validation Gates
 
@@ -143,3 +143,7 @@ Done when: design section 7 behaviour holds; the old paste-ready block is gone; 
 ## Progress Notes
 
 - 2026-12-08: plan created; owner chose "detect and suggest `agents-safe init --update`".
+- 2026-12-08: Task 1 done (94ffee0), Task 2 done (3ee2271). Final review by Fable and Codex Astra; fixes in 0b81432,
+  acb107f, 97238b4. Findings and responses: `docs/reviews/feature-review/2026-12-07-omp-safe-design-review.md`
+  (Configuration Updates Review). Gates: `go vet`, `make test`, `make lint`, `make check-docs` pass. Owner action:
+  `make test-smoke-go` on a Sysbox host; run `agents-safe init --update` on the host for this worktree.
