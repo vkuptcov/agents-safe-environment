@@ -14,7 +14,9 @@ const (
 	launchConfigLabel = "agents-safe.launch-config"
 	// Version 10 stops hashing the host endpoint set, which grows after creation, and renames the switch input
 	// to carry "forwarding disabled": the switch or an omitted channel role.
-	launchConfigSchemaVersion = 10
+	//
+	// Version 11 adds the OMP installation volume, the omp_state role, and its launcher-derived session-lease bind.
+	launchConfigSchemaVersion = 11
 )
 
 // launchFingerprintInput is deliberately an ordered struct: maps and TOML bytes would make an

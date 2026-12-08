@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -96,6 +97,9 @@ func (attempt *launchAttempt) acquireContainer(
 	if err := materializeLauncherConfigDir(attempt.plan.LauncherConfigDir); err != nil {
 		return "", err
 	}
+	if err := materializeOMPLeaseDir(attempt.plan.OMPLeaseDir); err != nil {
+		return "", err
+	}
 	if err := materializeTmpfsTargets(attempt.plan.TmpfsMounts); err != nil {
 		return "", err
 	}
@@ -179,6 +183,29 @@ func materializeLauncherConfigDir(dir string) error {
 		return nil
 	}
 	return materializeHostDirectory("launcher configuration", dir)
+}
+
+// materializeOMPLeaseDir creates the launcher-derived OMP session-lease directory and its parent with mode 0700,
+// each only when missing. Host OMP may already own the parent with other modes and live sockets, so an existing
+// directory keeps its mode and siblings are never touched. Lstat rejects a symlink standing in either component,
+// which would redirect the read-write bind.
+func materializeOMPLeaseDir(dir string) error {
+	if dir == "" {
+		return nil
+	}
+	for _, path := range []string{filepath.Dir(dir), dir} {
+		if err := os.Mkdir(path, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+			return fmt.Errorf("create OMP session lease directory %q: %w", path, err)
+		}
+		info, err := os.Lstat(path)
+		if err != nil {
+			return fmt.Errorf("inspect OMP session lease directory %q: %w", path, err)
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("OMP session lease directory %q is not a directory", path)
+		}
+	}
+	return nil
 }
 
 // materializeTmpfsTargets creates only heuristic-selected mountpoints and only on the cold-create path.
@@ -388,6 +415,9 @@ func (attempt *launchAttempt) restartContainer(
 	// The directory is untracked and empty when the worktree had none, so a host `git clean -fd` can remove it
 	// while the session is stopped, and Docker would then fail to start on the missing bind source.
 	if err := materializeLauncherConfigDir(attempt.plan.LauncherConfigDir); err != nil {
+		return "", err
+	}
+	if err := materializeOMPLeaseDir(attempt.plan.OMPLeaseDir); err != nil {
 		return "", err
 	}
 	if err := attempt.cli.Start(ctx, attempt.containerName); err != nil {

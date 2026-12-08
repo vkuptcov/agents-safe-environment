@@ -116,6 +116,10 @@ type Plan struct {
 	// an agent working in the writable worktree cannot edit what the next host launch reads. Cold creation
 	// materializes it when absent; it is already represented in Mounts.
 	LauncherConfigDir string
+	// OMPLeaseDir is the host directory behind the read-write session-lease bind that exists only with omp_state.
+	// OMP keeps its live session leases there, beside the agent directory rather than inside it. Cold creation and
+	// restart materialize it with mode 0700; it is already represented in Mounts.
+	OMPLeaseDir string
 }
 
 // DependencyCache is the ordered, validated dependency-cache routing contract.
@@ -246,6 +250,22 @@ func (plan Plan) MountForRole(role projectenv.MountRole) (BindMount, bool) {
 	return BindMount{}, false
 }
 
+// HostPathForRole maps a fixed container path to its host path through the bind that carries the role.
+// Normalization may absorb a role into an ancestor bind, so the bind's source is not the role's own directory;
+// the container path is made relative to the bind's target and joined to its source. It reports false when the
+// role is absent or the path lies outside the carrying bind.
+func (plan Plan) HostPathForRole(role projectenv.MountRole, containerPath string) (string, bool) {
+	mount, found := plan.MountForRole(role)
+	if !found {
+		return "", false
+	}
+	relative, err := filepath.Rel(mount.Target, containerPath)
+	if err != nil || !filepath.IsLocal(relative) {
+		return "", false
+	}
+	return filepath.Join(mount.Source, relative), true
+}
+
 type rolePolicy struct {
 	required bool
 }
@@ -350,6 +370,16 @@ func ResolveWithHostHome(
 	logical = append(logical, logicalMount{mount: BindMount{
 		Source: launcherConfig, Target: launcherConfig, ReadOnly: true,
 	}})
+	// The lease directory sits beside the agent directory, so OMP can write its session leases without any other
+	// part of ~/.omp being mounted.
+	ompLeaseDir := ""
+	if ompState, present := configRoles[projectenv.RoleOMPState]; present {
+		ompLeaseDir = filepath.Join(filepath.Dir(ompState.Source), "run", "session-owners")
+		logical = append(logical, logicalMount{mount: BindMount{
+			Source: ompLeaseDir,
+			Target: filepath.Join(filepath.Dir(ompState.Target), "run", "session-owners"),
+		}})
+	}
 	if project.Linked {
 		logical = append(logical, logicalMount{mount: BindMount{
 			Source: project.GitDir, Target: project.GitDir,
@@ -403,6 +433,7 @@ func ResolveWithHostHome(
 			TmpfsMounts:         tmpfsMounts,
 			WorktreeRegistryDir: worktreeRegistry,
 			LauncherConfigDir:   launcherConfig,
+			OMPLeaseDir:         ompLeaseDir,
 		},
 		Degradations: degradations,
 	}, nil

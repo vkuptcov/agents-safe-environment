@@ -3,6 +3,7 @@ package launcher
 import (
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -27,6 +28,7 @@ func TestCreateRequestUsesOnlyResolvedPhysicalMounts(t *testing.T) {
 		{Source: CodexInstallationVolume, Target: CodexInstallationRoot, ReadOnly: true},
 		{Source: ClaudeInstallationVolume, Target: ClaudeInstallationRoot, ReadOnly: true},
 		{Source: ClineInstallationVolume, Target: ClineInstallationRoot, ReadOnly: true},
+		{Source: OMPInstallationVolume, Target: OMPInstallationRoot, ReadOnly: true},
 		{Source: plan.DockerStorage.Volume, Target: launchplan.DockerDataRoot},
 	}
 	if !reflect.DeepEqual(request.Volumes, wantVolume) {
@@ -293,5 +295,60 @@ func TestCreateRequestRecordsAbsentClineLabel(t *testing.T) {
 	}
 	if !containsKeyValue(request.Labels, clineHomeLabel+"="+mountAbsent) {
 		t.Fatalf("labels = %#v", request.Labels)
+	}
+}
+
+func TestBuildCreateRequestOMP(t *testing.T) {
+	t.Parallel()
+	plan := testPlan()
+	plan.Provenance = append(plan.Provenance, launchplan.MountProvenance{
+		Mount: launchplan.BindMount{Source: "/data/omp/agent", Target: "/home/developer/.omp/agent"},
+		Roles: []projectenv.MountRole{projectenv.RoleOMPState},
+	})
+	request, err := hostLauncher(1000, 1001, "/home/developer", "").buildCreateRequest(
+		plan, "image", "agents-safe-test", hostMCPPlan{}, "fingerprint", false,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := dockercli.VolumeMount{Source: "agents-safe-omp", Target: "/opt/agents-safe/omp", ReadOnly: true}
+	if !slices.Contains(request.Volumes, want) {
+		t.Fatalf("volumes = %#v, want %#v", request.Volumes, want)
+	}
+	if OMPBinaryPath != "/opt/agents-safe/omp/bin/omp" {
+		t.Fatalf("OMPBinaryPath = %q", OMPBinaryPath)
+	}
+	if !containsKeyValue(request.Labels, "agents-safe.omp-state=/data/omp/agent") {
+		t.Fatalf("labels = %#v, want the omp-state label", request.Labels)
+	}
+	if got := mountRoleLabel(plan, projectenv.RoleOMPState); got != "/data/omp/agent" {
+		t.Fatalf("mountRoleLabel = %q", got)
+	}
+	absent, err := hostLauncher(1000, 1001, "/home/developer", "").buildCreateRequest(
+		testPlan(), "image", "agents-safe-test", hostMCPPlan{}, "fingerprint", false,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !containsKeyValue(absent.Labels, ompStateLabel+"="+mountAbsent) {
+		t.Fatalf("labels = %#v, want an absent omp-state label", absent.Labels)
+	}
+}
+
+func TestBuildExecRequestSetsXDGCacheHome(t *testing.T) {
+	t.Parallel()
+	request, err := hostLauncher(1000, 1001, "/home/developer", "").buildExecRequest(
+		testPlan(), []string{"omp"}, "container",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !containsKeyValue(request.Environment, "XDG_CACHE_HOME=/home/developer/.cache") {
+		t.Fatalf("environment = %#v, want XDG_CACHE_HOME", request.Environment)
+	}
+	for _, entry := range request.Environment {
+		if entry.Key == "OMP_DAEMON_TCP" {
+			t.Fatalf("environment sets %s; the launcher must not", entry.Key)
+		}
 	}
 }

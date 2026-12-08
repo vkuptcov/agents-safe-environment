@@ -263,19 +263,8 @@ func (attempt *launchAttempt) hostMCPSources() hostmcp.Sources {
 }
 
 // hostPathForRole maps a fixed container path to its host path through the bind that carries the role.
-// Normalization may absorb a role into an ancestor bind, so the bind's source is not the role's own directory;
-// the container path is made relative to the bind's target and joined to its source. It reports false when the
-// role is absent or the path lies outside the carrying bind.
 func (attempt *launchAttempt) hostPathForRole(role projectenv.MountRole, containerPath string) (string, bool) {
-	mount, found := attempt.plan.MountForRole(role)
-	if !found {
-		return "", false
-	}
-	relative, err := filepath.Rel(mount.Target, containerPath)
-	if err != nil || !filepath.IsLocal(relative) {
-		return "", false
-	}
-	return filepath.Join(mount.Source, relative), true
+	return attempt.plan.HostPathForRole(role, containerPath)
 }
 
 // allocateHostMCPCandidate performs the first host-side mutation for a cold forwarding session.

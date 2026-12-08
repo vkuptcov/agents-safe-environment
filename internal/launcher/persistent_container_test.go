@@ -325,3 +325,22 @@ func TestDockerStorageChangeRejectsStoppedContainerBeforeStart(t *testing.T) {
 		})
 	}
 }
+
+func TestRestartMaterializesOMPLeaseDir(t *testing.T) {
+	containerID := strings.Repeat("e", 64)
+	plan := simplePlan()
+	plan.OMPLeaseDir = filepath.Join(t.TempDir(), "run", "session-owners")
+	runner := &fakeCommandRunner{outputs: []commandResult{
+		{output: stoppedInspectionJSON(t, containerID, false, matchingLabels(t, plan, 1000))},
+		{output: stoppedInspectionJSON(t, containerID, false, matchingLabels(t, plan, 1000))},
+		{output: []byte("name\n")}, // docker start
+	}}
+	if err := testDocker(runner).Launch(
+		context.Background(), plan, "image", []string{"true"}, launchplan.Options{},
+	); err != nil {
+		t.Fatalf("Launch() error = %v", err)
+	}
+	if info, err := os.Lstat(plan.OMPLeaseDir); err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
+		t.Fatalf("lease directory = %v, %v, want a 0700 directory recreated before the start", info, err)
+	}
+}
