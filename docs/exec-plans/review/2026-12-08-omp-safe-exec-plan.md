@@ -472,3 +472,5 @@ documents" is updated.
   `docs/reviews/feature-review/2026-12-07-omp-safe-design-review.md`.
 - Sysbox smoke tests (`tests/smoke/sysbox_omp_test.go`) compile here; the owner runs them (no `sysbox-runc` on the
   implementation host).
+- 2026-12-08: owner request: the init skip line is printed only when the skip hid an OMP port the worktree does not
+  forward; silent without OMP state and when forwarding is turned off (61d3846; design §6 updated).
