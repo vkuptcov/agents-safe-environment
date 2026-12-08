@@ -447,11 +447,55 @@ func EncodeCommon(config ProjectConfig, writer io.Writer) error {
 }
 
 // EncodeLocal writes the host-specific lists of config in the config.toml shape produced by init, so a new
-// worktree never shadows the shared portable values.
+// worktree never shadows the shared portable values. A [host_ports] section is written only when config has one:
+// init discovers it on this host, so it belongs in config.toml and never in common.toml.
 func EncodeLocal(config ProjectConfig, writer io.Writer) error {
 	return encodeValidated(config, struct {
-		Common HostCommonConfig `toml:"common"`
-	}{config.Common.HostCommonConfig}, writer)
+		Common    HostCommonConfig `toml:"common"`
+		HostPorts map[string]int   `toml:"host_ports,omitempty"`
+	}{config.Common.HostCommonConfig, config.HostPorts}, writer)
+}
+
+// EncodeHostPorts writes a [host_ports] section on its own, unindented and ready to paste into config.toml.
+func EncodeHostPorts(hostPorts map[string]int, writer io.Writer) error {
+	if err := validateHostPorts(hostPorts); err != nil {
+		return err
+	}
+	encoder := toml.NewEncoder(writer)
+	encoder.Indent = ""
+	if err := encoder.Encode(struct {
+		HostPorts map[string]int `toml:"host_ports"`
+	}{hostPorts}); err != nil {
+		return fmt.Errorf("encode host_ports section: %w", err)
+	}
+	return nil
+}
+
+// HostPortsOrigin names the layer whose [host_ports] section a launch in projectRoot uses: ConfigName,
+// CommonConfigName, or "" when neither layer has one and the built-in port applies. An empty section counts, as it
+// does for LoadLayers.
+func HostPortsOrigin(projectRoot string) (string, error) {
+	for _, layer := range slices.Backward(configLayers) {
+		path, exists, err := locateConfigFile(projectRoot, layer.name)
+		if err != nil {
+			return "", err
+		}
+		if !exists {
+			continue
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return "", fmt.Errorf("read project launcher config %q: %w", path, err)
+		}
+		var tables map[string]any
+		if _, err := toml.Decode(string(data), &tables); err != nil {
+			return "", fmt.Errorf("parse project launcher config %q: %w", path, err)
+		}
+		if _, found := tables["host_ports"]; found {
+			return layer.name, nil
+		}
+	}
+	return "", nil
 }
 
 func encodeValidated(config ProjectConfig, value any, writer io.Writer) error {

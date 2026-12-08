@@ -1,0 +1,186 @@
+package launchcli
+
+import (
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"strconv"
+
+	"github.com/vkuptcov/agents-safe-environment/internal/gitproject"
+	"github.com/vkuptcov/agents-safe-environment/internal/launcher"
+	"github.com/vkuptcov/agents-safe-environment/internal/launcher/hostmcp"
+	"github.com/vkuptcov/agents-safe-environment/internal/launcher/launchplan"
+	"github.com/vkuptcov/agents-safe-environment/internal/launcher/ompconfig"
+	"github.com/vkuptcov/agents-safe-environment/internal/launcher/projectenv"
+)
+
+// OMPPortInput is what a launch from the same terminal would resolve: the host, the generated defaults, and the
+// layered configuration the next launch in this worktree loads.
+type OMPPortInput struct {
+	Project   gitproject.Project
+	Host      launcher.HostEnvironment
+	Defaults  projectenv.ProjectConfig
+	Config    projectenv.ProjectConfig
+	LookupEnv func(string) (string, bool)
+}
+
+// OMPPortProposal is the [host_ports] section init proposes from OMP configuration.
+type OMPPortProposal struct {
+	// Section is the complete proposed section, the effective set plus the accepted candidates; nil when no
+	// candidate is new.
+	Section map[string]int
+	// Added are the accepted candidates, named as Section names them.
+	Added []ompconfig.PortCandidate
+	// Warnings name candidates and sources that were not used.
+	Warnings []string
+	// Skipped is why discovery proposed nothing without looking at candidates; empty when it ran.
+	Skipped string
+	// FromCommon reports that the effective set comes from the common.toml section, which a config.toml section
+	// replaces.
+	FromCommon bool
+}
+
+// ProposeOMPHostPorts proposes [host_ports] entries for the loopback ports OMP configuration names, validated the
+// way a launch from the same terminal would validate them, so a written section never fails the next launch. Every
+// reason not to propose is reported in Skipped or Warnings rather than as an error: discovery never fails init.
+func ProposeOMPHostPorts(in OMPPortInput) (OMPPortProposal, error) {
+	resolution, err := launchplan.ResolveWithHostHome(in.Project, in.Defaults, in.Config, in.Host.HomeDir)
+	if err != nil {
+		return skippedProposal(err.Error()), nil
+	}
+	plan := resolution.Plan
+	agentDir, shared := plan.HostPathForRole(projectenv.RoleOMPState, filepath.Join(in.Host.HomeDir, ".omp", "agent"))
+	if !shared {
+		// A session's OMP would not read these files, so none of them is opened.
+		reason := "OMP state is not shared with sessions"
+		if in.Host.OMPStateUnavailable != "" {
+			reason += "; " + in.Host.OMPStateUnavailable
+		}
+		return skippedProposal(reason), nil
+	}
+	if in.Config.Common.NoHostPorts {
+		return skippedProposal("no_host_ports is set, so no host port is forwarded"), nil
+	}
+	if !plan.HostMCPChannel {
+		return skippedProposal("the configuration omits the host_mcp_channel mount role, so no host port is forwarded"),
+			nil
+	}
+	mcp, mcpWarnings, err := hostmcp.DiscoverAll(launcher.HostMCPSources(plan, in.Host.HomeDir))
+	if err != nil {
+		return skippedProposal(err.Error()), nil
+	}
+	effective, current, err := effectiveHostPorts(in.Config, mcp)
+	if err != nil {
+		return skippedProposal(err.Error()), nil
+	}
+	// A written section makes every port explicit, so the check a launch applies to explicit entries applies here.
+	projectKey := launcher.ProjectKey(os.Getuid(), plan.ProjectRoot)
+	if err := hostmcp.ChannelAvailable(in.LookupEnv, projectKey, current.Endpoints); err != nil {
+		return skippedProposal(err.Error()), nil
+	}
+
+	candidates, warnings := ompconfig.ReadPortCandidates(agentDir, plan.ProjectRoot)
+	proposal := OMPPortProposal{Warnings: append(mcpWarnings, warnings...)}
+	section := make(map[string]int, len(effective)+len(candidates))
+	taken := make(map[string]bool, len(effective))
+	effectivePorts := make(map[int]bool, len(effective))
+	effectiveSet := hostmcp.Set{}
+	for _, port := range effective {
+		section[port.Name] = port.Port
+		taken[port.Name] = true
+		effectivePorts[port.Port] = true
+		effectiveSet.Endpoints = append(effectiveSet.Endpoints, hostmcp.PortEndpoint(port.Name, port.Port))
+	}
+	accepted := hostmcp.Set{}
+	for _, candidate := range candidates {
+		if effectivePorts[candidate.Port] {
+			continue
+		}
+		name := ompconfig.UniqueName(candidate.Name, taken)
+		// The entry written is always localhost:P, whatever the source spelled, so that is what is checked.
+		entry := hostmcp.PortEndpoint(name, candidate.Port)
+		_, err := hostmcp.Merge(mcp, effectiveSet, accepted, hostmcp.Set{Endpoints: []hostmcp.Endpoint{entry}})
+		var collision *hostmcp.CollisionError
+		if errors.As(err, &collision) {
+			if warning, warn := collisionWarning(candidate, entry, collision, mcp); warn {
+				proposal.Warnings = append(proposal.Warnings, warning)
+			}
+			continue
+		}
+		if err != nil {
+			return OMPPortProposal{}, err
+		}
+		accepted.Endpoints = append(accepted.Endpoints, entry)
+		taken[name] = true
+		section[name] = candidate.Port
+		candidate.Name = name
+		proposal.Added = append(proposal.Added, candidate)
+	}
+	if len(proposal.Warnings) == 0 {
+		proposal.Warnings = nil
+	}
+	if len(proposal.Added) == 0 {
+		return proposal, nil
+	}
+	origin, err := projectenv.HostPortsOrigin(plan.ProjectRoot)
+	if err != nil {
+		return OMPPortProposal{}, err
+	}
+	proposal.Section = section
+	proposal.FromCommon = origin == projectenv.CommonConfigName
+	return proposal, nil
+}
+
+func skippedProposal(reason string) OMPPortProposal {
+	return OMPPortProposal{Skipped: reason}
+}
+
+// effectiveHostPorts returns what a launch in this worktree forwards today, and the creation set it merges into. As
+// in a launch, the built-in port yields to a colliding MCP endpoint, so it is left out rather than written as an
+// explicit entry that would fail the launch. A collision a launch would fail on proposes nothing.
+func effectiveHostPorts(
+	config projectenv.ProjectConfig,
+	mcp hostmcp.Set,
+) (effective []projectenv.HostPort, current hostmcp.Set, err error) {
+	if _, err := hostmcp.Merge(mcp); err != nil {
+		return nil, hostmcp.Set{}, fmt.Errorf("a new session would fail on host MCP endpoints: %w", err)
+	}
+	ports, builtin := projectenv.ResolveHostPorts(config)
+	configured := hostmcp.Set{}
+	for _, port := range ports {
+		configured.Endpoints = append(configured.Endpoints, hostmcp.PortEndpoint(port.Name, port.Port))
+	}
+	current, err = hostmcp.Merge(mcp, configured)
+	var collision *hostmcp.CollisionError
+	switch {
+	case errors.As(err, &collision) && builtin:
+		return nil, mcp, nil
+	case err != nil:
+		return nil, hostmcp.Set{}, fmt.Errorf("a new session would fail on the current [host_ports]: %w", err)
+	}
+	return ports, current, nil
+}
+
+// collisionWarning describes a candidate whose entry needs a listener an MCP endpoint holds. When the MCP endpoint is
+// at the candidate's own address, it already serves the candidate on a cold start, and nothing is said.
+func collisionWarning(
+	candidate ompconfig.PortCandidate,
+	entry hostmcp.Endpoint,
+	collision *hostmcp.CollisionError,
+	mcp hostmcp.Set,
+) (string, bool) {
+	for _, endpoint := range mcp.Endpoints {
+		if endpoint.Host == candidate.Host && endpoint.Port == candidate.Port {
+			return "", false
+		}
+	}
+	holder := collision.First
+	if holder.Address() == entry.Address() {
+		holder = collision.Second
+	}
+	return fmt.Sprintf("OMP port %s (%s in %s) collides with MCP endpoint %s; not proposed",
+		candidate.Name, net.JoinHostPort(candidate.Host, strconv.Itoa(candidate.Port)), candidate.Source,
+		holder.Address()), true
+}

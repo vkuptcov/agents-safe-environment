@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"sync"
 
 	"github.com/spf13/pflag"
@@ -50,6 +51,8 @@ type initializationResult struct {
 	Caches      []projectenv.DependencyCacheConfig
 	Diagnostics []string
 	Warnings    []string
+	// Ports is the OMP host port proposal: written into a new config.toml, or printed for an existing one.
+	Ports launchcli.OMPPortProposal
 }
 
 type commandDependencies struct {
@@ -86,43 +89,98 @@ func productionDependencies() commandDependencies {
 	return commandDependencies{
 		discover:      gitproject.Discover,
 		resolveConfig: launchcli.ResolveConfig,
-		initialize: func(ctx context.Context, project gitproject.Project, selection launchcli.HostCacheSelection) (initializationResult, error) {
-			result := initializationResult{}
-			// Each provider runs only for its missing file and shares one host snapshot; cache discovery runs
-			// solely for a missing config.toml.
-			resolveHost := sync.OnceValues(launcher.ResolveHostEnvironment)
-			portable := func() (projectenv.ProjectConfig, error) {
-				host, err := resolveHost()
-				if err != nil {
-					return projectenv.ProjectConfig{}, err
-				}
-				return launcher.DefaultProjectConfig(project, host, defaultImage)
-			}
-			local := func() (projectenv.ProjectConfig, error) {
-				host, err := resolveHost()
-				if err != nil {
-					return projectenv.ProjectConfig{}, err
-				}
-				config, resolution, err := launchcli.GenerateDefaultConfig(ctx, project, host, defaultImage, selection)
-				if err != nil {
-					return projectenv.ProjectConfig{}, err
-				}
-				result.Caches = resolution.Caches
-				result.Diagnostics = resolution.Diagnostics
-				result.Warnings = resolution.Warnings
-				return config, nil
-			}
-			initialization, err := projectenv.InitializeLazy(project.WorktreeRoot, portable, local)
-			if err != nil {
-				return initializationResult{}, err
-			}
-			result.Initialization = initialization
-			return result, nil
-		},
+		initialize:    initializer(launcher.ResolveHostEnvironment, os.LookupEnv),
 		newLauncher: func(hostHome string) (cli.Launcher, error) {
 			return launcher.NewDockerLauncher(hostHome)
 		},
 	}
+}
+
+// initializer creates the missing project-environment files. Each provider runs only for its missing file and
+// shares one host snapshot; cache discovery runs solely for a missing config.toml. OMP host port discovery runs for
+// both: a new config.toml receives the proposed section, and an existing one is left alone and the section printed.
+func initializer(
+	resolveHostEnvironment func() (launcher.HostEnvironment, error),
+	lookupEnv func(string) (string, bool),
+) func(context.Context, gitproject.Project, launchcli.HostCacheSelection) (initializationResult, error) {
+	return func(
+		ctx context.Context,
+		project gitproject.Project,
+		selection launchcli.HostCacheSelection,
+	) (initializationResult, error) {
+		result := initializationResult{}
+		resolveHost := sync.OnceValues(resolveHostEnvironment)
+		portable := func() (projectenv.ProjectConfig, error) {
+			host, err := resolveHost()
+			if err != nil {
+				return projectenv.ProjectConfig{}, err
+			}
+			return launcher.DefaultProjectConfig(project, host, defaultImage)
+		}
+		local := func() (projectenv.ProjectConfig, error) {
+			host, err := resolveHost()
+			if err != nil {
+				return projectenv.ProjectConfig{}, err
+			}
+			config, resolution, err := launchcli.GenerateDefaultConfig(ctx, project, host, defaultImage, selection)
+			if err != nil {
+				return projectenv.ProjectConfig{}, err
+			}
+			result.Caches = resolution.Caches
+			result.Diagnostics = resolution.Diagnostics
+			result.Warnings = resolution.Warnings
+			result.Ports, err = proposeHostPorts(project, host, &config, lookupEnv)
+			if err != nil {
+				return projectenv.ProjectConfig{}, err
+			}
+			if result.Ports.Section != nil {
+				config.HostPorts = result.Ports.Section
+			}
+			return config, nil
+		}
+		initialization, err := projectenv.InitializeLazy(project.WorktreeRoot, portable, local)
+		if err != nil {
+			return initializationResult{}, err
+		}
+		result.Initialization = initialization
+		if !initialization.CreatedConfig {
+			host, err := resolveHost()
+			if err != nil {
+				result.Ports = launchcli.OMPPortProposal{Skipped: err.Error()}
+				return result, nil
+			}
+			if result.Ports, err = proposeHostPorts(project, host, nil, lookupEnv); err != nil {
+				return initializationResult{}, err
+			}
+		}
+		return result, nil
+	}
+}
+
+// proposeHostPorts loads the configuration the next launch in this worktree would use, over generated for a
+// config.toml about to be written or over the host defaults for an existing one, and proposes OMP host ports for it.
+// A configuration that does not load proposes nothing and says why; that never fails init.
+func proposeHostPorts(
+	project gitproject.Project,
+	host launcher.HostEnvironment,
+	generated *projectenv.ProjectConfig,
+	lookupEnv func(string) (string, bool),
+) (launchcli.OMPPortProposal, error) {
+	defaults, err := launcher.DefaultProjectConfig(project, host, defaultImage)
+	if err != nil {
+		return launchcli.OMPPortProposal{Skipped: err.Error()}, nil
+	}
+	base := defaults
+	if generated != nil {
+		base = *generated
+	}
+	config, _, err := projectenv.LoadLayers(project.WorktreeRoot, base)
+	if err != nil {
+		return launchcli.OMPPortProposal{Skipped: err.Error()}, nil
+	}
+	return launchcli.ProposeOMPHostPorts(launchcli.OMPPortInput{
+		Project: project, Host: host, Defaults: defaults, Config: config, LookupEnv: lookupEnv,
+	})
 }
 
 func run(
@@ -200,7 +258,7 @@ func runInit(
 	}
 	if !result.CreatedConfig {
 		fmt.Fprintln(stdout, "Existing config.toml preserved; host cache snapshot unchanged.")
-		return 0
+		return printProposedHostPorts(stdout, stderr, result.Ports)
 	}
 	if len(result.Caches) == 0 && selection.Auto {
 		fmt.Fprintln(stdout, "No existing shared read-write host dependency caches detected")
@@ -214,5 +272,52 @@ func runInit(
 	for _, cache := range result.Caches {
 		fmt.Fprintf(stdout, "Host dependency cache: %s  %s  shared_rw\n", cache.Kind, cache.Source)
 	}
+	printOMPPortNotes(stdout, stderr, result.Ports)
+	if len(result.Ports.Added) != 0 {
+		added := make([]string, 0, len(result.Ports.Added))
+		for _, port := range result.Ports.Added {
+			added = append(added, fmt.Sprintf("%s = %d (%s)", port.Name, port.Port, port.Source))
+		}
+		fmt.Fprintf(stdout, "Host ports from OMP configuration: %s\n", strings.Join(added, ", "))
+		if result.Ports.FromCommon {
+			fmt.Fprintln(stdout, "The config.toml [host_ports] section "+commonOverrideNote+".")
+		}
+	}
 	return 0
+}
+
+// commonOverrideNote says what a config.toml [host_ports] section costs when common.toml has one.
+const commonOverrideNote = "replaces the common.toml [host_ports] section, so every launch warns about the " +
+	"override and ports added to common.toml later must be copied here"
+
+// printProposedHostPorts prints the section init would have written, for an existing config.toml it never rewrites.
+func printProposedHostPorts(stdout, stderr io.Writer, proposal launchcli.OMPPortProposal) int {
+	printOMPPortNotes(stdout, stderr, proposal)
+	if proposal.Section == nil {
+		return 0
+	}
+	var section strings.Builder
+	if err := projectenv.EncodeHostPorts(proposal.Section, &section); err != nil {
+		fmt.Fprintf(stderr, "agents-safe init: %v\n", err)
+		return 1
+	}
+	fmt.Fprintln(stdout, "OMP configuration names host ports that this worktree does not forward.")
+	if proposal.FromCommon {
+		fmt.Fprintln(stdout, "Add this section to .agents-safe/config.toml; it "+commonOverrideNote+":")
+	} else {
+		fmt.Fprintln(stdout, "Replace the [host_ports] section of .agents-safe/config.toml with:")
+	}
+	fmt.Fprintln(stdout)
+	fmt.Fprint(stdout, section.String())
+	return 0
+}
+
+// printOMPPortNotes prints why discovery was skipped and the warnings about sources and candidates it did not use.
+func printOMPPortNotes(stdout, stderr io.Writer, proposal launchcli.OMPPortProposal) {
+	for _, warning := range proposal.Warnings {
+		fmt.Fprintf(stderr, "agents-safe init: warning: %s\n", warning)
+	}
+	if proposal.Skipped != "" {
+		fmt.Fprintf(stdout, "OMP host port discovery skipped: %s\n", proposal.Skipped)
+	}
 }

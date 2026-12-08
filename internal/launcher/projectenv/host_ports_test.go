@@ -188,7 +188,9 @@ func TestNoHostPortsBothSpellingsInOneFileFail(t *testing.T) {
 	}
 }
 
-func TestEncodersWriteCanonicalSwitchAndNoHostPortsSection(t *testing.T) {
+// TestEncodersWriteCanonicalSwitchAndHostPortsOnlyLocally: common.toml never receives [host_ports], because the
+// ports belong to one host; config.toml carries the section init discovered.
+func TestEncodersWriteCanonicalSwitchAndHostPortsOnlyLocally(t *testing.T) {
 	t.Parallel()
 	config := typedDefaults(t)
 	config.HostPorts = map[string]int{"llm": 4000}
@@ -204,8 +206,84 @@ func TestEncodersWriteCanonicalSwitchAndNoHostPortsSection(t *testing.T) {
 		if name == "common" && !strings.Contains(text, "no_host_ports") {
 			t.Errorf("%s output lacks no_host_ports:\n%s", name, text)
 		}
-		if strings.Contains(text, "no_host_mcp") || strings.Contains(text, "host_ports]") {
-			t.Errorf("%s output has no_host_mcp or [host_ports]:\n%s", name, text)
+		if strings.Contains(text, "no_host_mcp") || strings.Contains(text, "host_ports]") != (name == "local") {
+			t.Errorf("%s output has no_host_mcp or the wrong [host_ports] presence:\n%s", name, text)
 		}
+	}
+}
+
+func TestEncodeLocalHostPorts(t *testing.T) {
+	t.Parallel()
+	config := typedDefaults(t)
+	var without bytes.Buffer
+	if err := EncodeLocal(config, &without); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(without.String(), "host_ports") {
+		t.Fatalf("EncodeLocal() without a section = %q, want no [host_ports]", without.String())
+	}
+
+	config.HostPorts = map[string]int{"strata": 47831, "ollama": 11434}
+	var with bytes.Buffer
+	if err := EncodeLocal(config, &with); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	writeConfig(t, root, with.String())
+	loaded, err := loadConfig(root, typedDefaults(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(loaded.HostPorts, config.HostPorts) {
+		t.Fatalf("round trip host_ports = %#v, want %#v; encoded:\n%s",
+			loaded.HostPorts, config.HostPorts, with.String())
+	}
+}
+
+func TestEncodeHostPorts(t *testing.T) {
+	t.Parallel()
+	var out bytes.Buffer
+	if err := EncodeHostPorts(map[string]int{"strata": 47831, "ollama": 11434}, &out); err != nil {
+		t.Fatal(err)
+	}
+	if want := "[host_ports]\nollama = 11434\nstrata = 47831\n"; out.String() != want {
+		t.Fatalf("EncodeHostPorts() = %q, want %q", out.String(), want)
+	}
+	if err := EncodeHostPorts(map[string]int{"Bad-Name": 1}, new(bytes.Buffer)); err == nil {
+		t.Fatal("EncodeHostPorts() accepted an invalid name")
+	}
+}
+
+func TestHostPortsOrigin(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name   string
+		common string
+		local  string
+		want   string
+	}{
+		{"no layers", "", "", ""},
+		{"neither has the section", "[common]\nimage = \"x\"\n", "[common]\nimage = \"y\"\n", ""},
+		{"common only", "[host_ports]\nweb = 8080\n", "", CommonConfigName},
+		{"common under a local file without the section", "[host_ports]\nweb = 8080\n", "[common]\n", CommonConfigName},
+		{"empty common section", "[host_ports]\n", "", CommonConfigName},
+		{"local only", "", "[host_ports]\nweb = 8080\n", ConfigName},
+		{"local over common", "[host_ports]\nweb = 8080\n", "[host_ports]\n", ConfigName},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			if test.common != "" {
+				writeCommonConfig(t, root, test.common)
+			}
+			if test.local != "" {
+				writeConfig(t, root, test.local)
+			}
+			got, err := HostPortsOrigin(root)
+			if err != nil || got != test.want {
+				t.Fatalf("HostPortsOrigin() = %q, %v; want %q", got, err, test.want)
+			}
+		})
 	}
 }
