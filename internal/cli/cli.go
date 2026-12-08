@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strings"
 
 	"github.com/spf13/pflag"
 
@@ -182,6 +183,15 @@ func printDegradationWarnings(cfg Config, resolved ResolvedConfig, stderr io.Wri
 		for _, warning := range cfg.Warnings(resolved) {
 			fmt.Fprintf(stderr, "%s: warning: %s\n", cfg.Name, warning)
 		}
+	}
+	// Only roles the host default offers can be added; the product state role the host never had is not one.
+	if len(resolved.Degradations) != 0 {
+		roles := make([]string, 0, len(resolved.Degradations))
+		for _, degradation := range resolved.Degradations {
+			roles = append(roles, string(degradation.Role))
+		}
+		fmt.Fprintf(stderr, "%s: run \"agents-safe init --update\" to add mount roles: %s\n",
+			cfg.Name, strings.Join(roles, ", "))
 	}
 }
 

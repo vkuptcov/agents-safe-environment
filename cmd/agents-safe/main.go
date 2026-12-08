@@ -22,7 +22,7 @@ import (
 
 const defaultImage = "agents-safe-mvp:local"
 
-const usage = `Usage: agents-safe init [--project PATH]
+const usage = `Usage: agents-safe init [--project PATH] [--update]
        agents-safe [--project PATH] [--image REF] [--no-host-ports] [--use-host-python-venv] [--keep-container] [--docker-storage MODE] [--force-exec] [--] COMMAND [ARG...]
 
 Run a command for the current Git project inside an ephemeral Sysbox container.
@@ -38,14 +38,15 @@ Use agents-safe -- init to execute a container command named init.
   --force-exec   Execute in the owned running container despite a creation fingerprint mismatch.
   --image        Explicitly select an image and bypass automatic .agents-safe/Dockerfile selection.`
 
-const initUsage = `Usage: agents-safe init [--project PATH] [--host-caches=auto|none|go_build,go_modules,uv]
+const initUsage = `Usage: agents-safe init [--project PATH] [--host-caches=auto|none|go_build,go_modules,uv] [--update]
 
 Create missing .agents-safe/Dockerfile.sample, .agents-safe/common.toml, .agents-safe/config.toml, and
 .agents-safe/.gitignore files at the selected Git worktree root. common.toml holds portable settings shared by every
 worktree and is trackable; config.toml holds host-specific mounts and caches and may override any common.toml value.
 --host-caches defaults to auto and snapshots existing host Go and uv caches only for a newly created config.toml.
-Init may also propose [host_ports] entries from loopback addresses in host OMP configuration: it writes them into a
-newly created config.toml and prints them for an existing one, which it never rewrites.
+Init may also propose [host_ports] entries from loopback addresses in host OMP configuration and writes them into a
+newly created config.toml. For an existing config.toml, init lists the mount roles this host offers that the file
+lacks and the new OMP host ports, and never rewrites it; --update appends them to the file instead.
 Initialization does not construct a Docker launcher or modify the root .gitignore.`
 
 type initializationResult struct {
@@ -53,14 +54,23 @@ type initializationResult struct {
 	Caches      []projectenv.DependencyCacheConfig
 	Diagnostics []string
 	Warnings    []string
-	// Ports is the OMP host port proposal: written into a new config.toml, or printed for an existing one.
+	// Ports is the OMP host port proposal written into a new config.toml.
 	Ports launchcli.OMPPortProposal
+	// Update is what an existing config.toml lacks: listed by plain init, written by --update.
+	Update launchcli.ConfigUpdate
+}
+
+// initOptions are the init flags the initializer acts on.
+type initOptions struct {
+	Selection launchcli.HostCacheSelection
+	// Update applies the available configuration updates to an existing config.toml.
+	Update bool
 }
 
 type commandDependencies struct {
 	discover      func(context.Context, string) (gitproject.Project, error)
 	resolveConfig func(gitproject.Project, string, launchplan.Overrides) (cli.ResolvedConfig, error)
-	initialize    func(context.Context, gitproject.Project, launchcli.HostCacheSelection) (initializationResult, error)
+	initialize    func(context.Context, gitproject.Project, initOptions) (initializationResult, error)
 	newLauncher   func(string) (cli.Launcher, error)
 }
 
@@ -99,16 +109,16 @@ func productionDependencies() commandDependencies {
 }
 
 // initializer creates the missing project-environment files. Each provider runs only for its missing file and
-// shares one host snapshot; cache discovery runs solely for a missing config.toml. OMP host port discovery runs for
-// both: a new config.toml receives the proposed section, and an existing one is left alone and the section printed.
+// shares one host snapshot; cache discovery runs solely for a missing config.toml. A new config.toml receives the
+// proposed OMP host ports; for an existing one the available updates are detected and, with --update, applied.
 func initializer(
 	resolveHostEnvironment func() (launcher.HostEnvironment, error),
 	lookupEnv func(string) (string, bool),
-) func(context.Context, gitproject.Project, launchcli.HostCacheSelection) (initializationResult, error) {
+) func(context.Context, gitproject.Project, initOptions) (initializationResult, error) {
 	return func(
 		ctx context.Context,
 		project gitproject.Project,
-		selection launchcli.HostCacheSelection,
+		options initOptions,
 	) (initializationResult, error) {
 		result := initializationResult{}
 		resolveHost := sync.OnceValues(resolveHostEnvironment)
@@ -124,14 +134,15 @@ func initializer(
 			if err != nil {
 				return projectenv.ProjectConfig{}, err
 			}
-			config, resolution, err := launchcli.GenerateDefaultConfig(ctx, project, host, defaultImage, selection)
+			config, resolution, err := launchcli.GenerateDefaultConfig(
+				ctx, project, host, defaultImage, options.Selection)
 			if err != nil {
 				return projectenv.ProjectConfig{}, err
 			}
 			result.Caches = resolution.Caches
 			result.Diagnostics = resolution.Diagnostics
 			result.Warnings = resolution.Warnings
-			result.Ports, err = proposeHostPorts(project, host, &config, lookupEnv)
+			result.Ports, err = proposeHostPorts(project, host, config, lookupEnv)
 			if err != nil {
 				return projectenv.ProjectConfig{}, err
 			}
@@ -145,13 +156,22 @@ func initializer(
 			return initializationResult{}, err
 		}
 		result.Initialization = initialization
-		if !initialization.CreatedConfig {
-			host, err := resolveHost()
-			if err != nil {
-				// Without a host there is no OMP state to read, so no port was hidden.
-				return result, nil
+		if initialization.CreatedConfig {
+			return result, nil
+		}
+		host, err := resolveHost()
+		if err != nil {
+			if options.Update {
+				return initializationResult{}, err
 			}
-			if result.Ports, err = proposeHostPorts(project, host, nil, lookupEnv); err != nil {
+			// Without a host there is nothing to offer and no OMP state to read, so no port was hidden.
+			return result, nil
+		}
+		if result.Update, err = launchcli.DetectConfigUpdate(project, host, lookupEnv); err != nil {
+			return initializationResult{}, err
+		}
+		if options.Update {
+			if err := launchcli.ApplyConfigUpdate(project, host, result.Update); err != nil {
 				return initializationResult{}, err
 			}
 		}
@@ -159,24 +179,20 @@ func initializer(
 	}
 }
 
-// proposeHostPorts loads the configuration the next launch in this worktree would use, over generated for a
-// config.toml about to be written or over the host defaults for an existing one, and proposes OMP host ports for it.
-// A configuration that does not load proposes nothing and, when that hid a port, says why; that never fails init.
+// proposeHostPorts loads the configuration the next launch in this worktree would use over generated, the
+// config.toml about to be written, and proposes OMP host ports for it. A configuration that does not load proposes
+// nothing and, when that hid a port, says why; that never fails init.
 func proposeHostPorts(
 	project gitproject.Project,
 	host launcher.HostEnvironment,
-	generated *projectenv.ProjectConfig,
+	generated projectenv.ProjectConfig,
 	lookupEnv func(string) (string, bool),
 ) (launchcli.OMPPortProposal, error) {
 	defaults, err := launcher.DefaultProjectConfig(project, host, defaultImage)
 	if err != nil {
 		return launchcli.SkippedOMPPorts(err.Error(), host.HomeDir, host.OMPAgentDir, project.WorktreeRoot, nil), nil
 	}
-	base := defaults
-	if generated != nil {
-		base = *generated
-	}
-	config, _, err := projectenv.LoadLayers(project.WorktreeRoot, base)
+	config, _, err := projectenv.LoadLayers(project.WorktreeRoot, generated)
 	if err != nil {
 		return launchcli.SkippedOMPPorts(err.Error(), host.HomeDir, host.OMPAgentDir, project.WorktreeRoot, nil), nil
 	}
@@ -222,6 +238,7 @@ func runInit(
 	flags.SetInterspersed(false)
 	projectPath := flags.String("project", ".", "Git project path")
 	hostCaches := flags.String("host-caches", "auto", "Host caches: auto, none, or go_build,go_modules,uv")
+	update := flags.Bool("update", false, "Add what an existing config.toml lacks")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, pflag.ErrHelp) {
 			fmt.Fprintln(stdout, initUsage)
@@ -247,7 +264,7 @@ func runInit(
 		fmt.Fprintf(stderr, "agents-safe init: %v\n", err)
 		return 1
 	}
-	result, err := dependencies.initialize(ctx, project, selection)
+	result, err := dependencies.initialize(ctx, project, initOptions{Selection: selection, Update: *update})
 	if err != nil {
 		fmt.Fprintf(stderr, "agents-safe init: %v\n", err)
 		return 1
@@ -259,8 +276,16 @@ func runInit(
 		fmt.Fprintln(stdout, "Existing common.toml preserved.")
 	}
 	if !result.CreatedConfig {
-		fmt.Fprintln(stdout, "Existing config.toml preserved; host cache snapshot unchanged.")
-		return printProposedHostPorts(stdout, stderr, result.Ports)
+		if !*update {
+			fmt.Fprintln(stdout, "Existing config.toml preserved; host cache snapshot unchanged.")
+		}
+		printOMPPortNotes(stdout, stderr, result.Update.Ports)
+		if *update {
+			printAppliedUpdate(stdout, result.Update)
+		} else {
+			printAvailableUpdate(stdout, result.Update)
+		}
+		return 0
 	}
 	if len(result.Caches) == 0 && selection.Auto {
 		fmt.Fprintln(stdout, "No existing shared read-write host dependency caches detected")
@@ -292,26 +317,43 @@ func runInit(
 const commonOverrideNote = "replaces the common.toml [host_ports] section, so every launch warns about the " +
 	"override and ports added to common.toml later must be copied here"
 
-// printProposedHostPorts prints the section init would have written, for an existing config.toml it never rewrites.
-func printProposedHostPorts(stdout, stderr io.Writer, proposal launchcli.OMPPortProposal) int {
-	printOMPPortNotes(stdout, stderr, proposal)
-	if proposal.Section == nil {
-		return 0
+// printAvailableUpdate lists what an existing config.toml lacks and the command that adds it; nothing when it
+// lacks nothing.
+func printAvailableUpdate(stdout io.Writer, update launchcli.ConfigUpdate) {
+	if update.Empty() {
+		return
 	}
-	var section strings.Builder
-	if err := projectenv.EncodeHostPorts(proposal.Section, &section); err != nil {
-		fmt.Fprintf(stderr, "agents-safe init: %v\n", err)
-		return 1
+	fmt.Fprintln(stdout, "Updates available for .agents-safe/config.toml:")
+	printUpdateLines(stdout, update)
+	fmt.Fprintln(stdout, `Run "agents-safe init --update" to apply them.`)
+}
+
+// printAppliedUpdate reports what --update wrote. Added roles change the creation-time mount plan, so a running
+// session keeps its container until it ends.
+func printAppliedUpdate(stdout io.Writer, update launchcli.ConfigUpdate) {
+	if update.Empty() {
+		fmt.Fprintln(stdout, ".agents-safe/config.toml is up to date.")
+		return
 	}
-	fmt.Fprintln(stdout, "OMP configuration names host ports that this worktree does not forward.")
-	if proposal.FromCommon {
-		fmt.Fprintln(stdout, "Add this section to .agents-safe/config.toml; it "+commonOverrideNote+":")
-	} else {
-		fmt.Fprintln(stdout, "Replace the [host_ports] section of .agents-safe/config.toml with:")
+	fmt.Fprintln(stdout, "Updated .agents-safe/config.toml:")
+	printUpdateLines(stdout, update)
+	if len(update.Roles) != 0 {
+		fmt.Fprintln(stdout, "Running sessions of this worktree keep their old mounts; the next launch after they end "+
+			"creates a new container.")
 	}
-	fmt.Fprintln(stdout)
-	fmt.Fprint(stdout, section.String())
-	return 0
+}
+
+func printUpdateLines(stdout io.Writer, update launchcli.ConfigUpdate) {
+	if roles := update.RoleNames(); len(roles) != 0 {
+		fmt.Fprintf(stdout, "  mount roles: %s\n", strings.Join(roles, ", "))
+	}
+	if ports := update.PortEntries(); len(ports) != 0 {
+		line := "  host_ports: " + strings.Join(ports, ", ")
+		if update.Ports.FromCommon {
+			line += "; the config.toml section " + commonOverrideNote
+		}
+		fmt.Fprintln(stdout, line)
+	}
 }
 
 // printOMPPortNotes prints why discovery was skipped and the warnings about sources and candidates it did not use.

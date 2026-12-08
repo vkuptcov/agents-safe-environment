@@ -413,3 +413,51 @@ func TestRunPrintsProductWarnings(t *testing.T) {
 		t.Fatalf("stderr = %q, want %q", stderr.String(), want)
 	}
 }
+
+func TestRunSuggestsInitUpdateForOmittedRoles(t *testing.T) {
+	t.Parallel()
+	hint := "test-safe: run \"agents-safe init --update\" to add mount roles: codex_home, host_mcp_channel\n"
+	for name, test := range map[string]struct {
+		degradations []launchplan.Degradation
+		stateRole    projectenv.MountRole
+		want         string
+	}{
+		"after every warning": {
+			degradations: []launchplan.Degradation{{Role: "codex_home"}, {Role: "host_mcp_channel"}},
+			want: "test-safe: warning: " + launchplan.DegradationMessage(projectenv.RoleCodexHome) + "\n" +
+				"test-safe: warning: " + launchplan.DegradationMessage(projectenv.RoleHostMCPChannel) + "\n" +
+				"test-safe: warning: generic\ntest-safe: warning: product\n" + hint,
+		},
+		"not for the product's absent state role": {
+			stateRole: projectenv.RoleOMPState,
+			want: "test-safe: warning: " + launchplan.DegradationMessage(projectenv.RoleOMPState) + "\n" +
+				"test-safe: warning: generic\ntest-safe: warning: product\n",
+		},
+		"not without degradations": {
+			want: "test-safe: warning: generic\ntest-safe: warning: product\n",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			stderr := new(bytes.Buffer)
+			config := testConfig()
+			config.StateRole = test.stateRole
+			config.Warnings = func(cli.ResolvedConfig) []string { return []string{"product"} }
+			deps := dependenciesFor(&clitest.RecordingLauncher{})
+			deps.ResolveConfig = func(gitproject.Project, string, launchplan.Overrides) (cli.ResolvedConfig, error) {
+				resolved := testResolvedConfig()
+				resolved.DefaultRoles = nil
+				resolved.Degradations = test.degradations
+				resolved.Warnings = []string{"generic"}
+				return resolved, nil
+			}
+			exit := cli.Run(context.Background(), config, []string{"cmd"}, new(bytes.Buffer), stderr, deps)
+			if exit != 0 {
+				t.Fatalf("Run() = %d", exit)
+			}
+			if stderr.String() != test.want {
+				t.Fatalf("stderr = %q, want %q", stderr.String(), test.want)
+			}
+		})
+	}
+}

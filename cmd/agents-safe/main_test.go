@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -61,7 +62,7 @@ func TestRunInitInitializesWithoutConstructingLauncher(t *testing.T) {
 	deps := testCommandDependencies(&clitest.RecordingLauncher{})
 	deps.discover = func(context.Context, string) (gitproject.Project, error) { return project, nil }
 	var initialized gitproject.Project
-	deps.initialize = func(_ context.Context, got gitproject.Project, _ launchcli.HostCacheSelection) (initializationResult, error) {
+	deps.initialize = func(_ context.Context, got gitproject.Project, _ initOptions) (initializationResult, error) {
 		initialized = got
 		return initializationResult{Initialization: projectenv.Initialization{
 			Path: "/project/.agents-safe", CreatedCommon: true, CreatedConfig: true,
@@ -81,8 +82,8 @@ func TestRunInitPassesUVSelectionToInitializer(t *testing.T) {
 	t.Parallel()
 	deps := testCommandDependencies(&clitest.RecordingLauncher{})
 	var selection launchcli.HostCacheSelection
-	deps.initialize = func(_ context.Context, _ gitproject.Project, got launchcli.HostCacheSelection) (initializationResult, error) {
-		selection = got
+	deps.initialize = func(_ context.Context, _ gitproject.Project, got initOptions) (initializationResult, error) {
+		selection = got.Selection
 		return initializationResult{Initialization: projectenv.Initialization{
 			Path: "/project/.agents-safe", CreatedCommon: true, CreatedConfig: true,
 		}}, nil
@@ -140,7 +141,7 @@ func testCommandDependencies(launcher cli.Launcher) commandDependencies {
 				ProjectConfig: projectenv.ProjectConfig{Codex: projectenv.ProductConfig{Arguments: []string{"unused"}}},
 			}, nil
 		},
-		initialize: func(_ context.Context, project gitproject.Project, _ launchcli.HostCacheSelection) (initializationResult, error) {
+		initialize: func(_ context.Context, project gitproject.Project, _ initOptions) (initializationResult, error) {
 			if project.WorktreeRoot == "" {
 				return initializationResult{}, errors.New("missing worktree")
 			}
@@ -168,7 +169,7 @@ func TestRunInitReportsEachConfigFile(t *testing.T) {
 		},
 	} {
 		deps := testCommandDependencies(&clitest.RecordingLauncher{})
-		deps.initialize = func(context.Context, gitproject.Project, launchcli.HostCacheSelection) (initializationResult, error) {
+		deps.initialize = func(context.Context, gitproject.Project, initOptions) (initializationResult, error) {
 			return test.result, nil
 		}
 		stdout := new(bytes.Buffer)
@@ -189,6 +190,8 @@ type initFixture struct {
 	home     string
 	agentDir string
 	root     string
+	project  gitproject.Project
+	host     launcher.HostEnvironment
 	deps     commandDependencies
 }
 
@@ -216,6 +219,7 @@ func newInitFixture(t *testing.T) *initFixture {
 		RequestedDir: fixture.root, WorktreeRoot: fixture.root, PrimaryRoot: fixture.root, CommonGitDir: gitDir,
 	}
 	host := launcher.HostEnvironment{HomeDir: fixture.home, OMPAgentDir: fixture.agentDir}
+	fixture.project, fixture.host = project, host
 	fixture.deps = testCommandDependencies(&clitest.RecordingLauncher{})
 	fixture.deps.discover = func(context.Context, string) (gitproject.Project, error) { return project, nil }
 	fixture.deps.initialize = initializer(
@@ -240,13 +244,48 @@ func (fixture *initFixture) write(t *testing.T, path, content string) {
 	}
 }
 
-func (fixture *initFixture) init(t *testing.T) (stdout string, stderr string) {
+func (fixture *initFixture) init(t *testing.T, flags ...string) (stdout string, stderr string) {
 	t.Helper()
-	out, errOut := new(bytes.Buffer), new(bytes.Buffer)
-	if exit := run(context.Background(), []string{"init", "--host-caches=none"}, out, errOut, fixture.deps); exit != 0 {
-		t.Fatalf("init exit = %d; stderr = %q", exit, errOut.String())
+	stdout, stderr, exit := fixture.run(flags...)
+	if exit != 0 {
+		t.Fatalf("init exit = %d; stderr = %q", exit, stderr)
 	}
-	return out.String(), errOut.String()
+	return stdout, stderr
+}
+
+func (fixture *initFixture) run(flags ...string) (stdout string, stderr string, exit int) {
+	out, errOut := new(bytes.Buffer), new(bytes.Buffer)
+	args := append([]string{"init", "--host-caches=none"}, flags...)
+	exit = run(context.Background(), args, out, errOut, fixture.deps)
+	return out.String(), errOut.String(), exit
+}
+
+// snapshot writes config.toml as init writes it on a host without the omitted roles, followed by extra.
+func (fixture *initFixture) snapshot(t *testing.T, extra string, omitted ...projectenv.MountRole) []byte {
+	t.Helper()
+	config, err := launcher.DefaultProjectConfig(fixture.project, fixture.host, defaultImage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.Common.Mounts = slices.DeleteFunc(config.Common.Mounts, func(mount projectenv.MountConfig) bool {
+		return slices.Contains(omitted, mount.Role)
+	})
+	var content bytes.Buffer
+	if err := projectenv.EncodeLocal(config, &content); err != nil {
+		t.Fatal(err)
+	}
+	content.WriteString(extra)
+	fixture.write(t, fixture.configPath(), content.String())
+	return content.Bytes()
+}
+
+func (fixture *initFixture) readConfig(t *testing.T) []byte {
+	t.Helper()
+	content, err := os.ReadFile(fixture.configPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return content
 }
 
 func (fixture *initFixture) configPath() string {
@@ -306,34 +345,52 @@ func TestInitTwiceIsQuiet(t *testing.T) {
 		t.Fatalf("first run stdout = %q, want the added ports", stdout)
 	}
 	stdout, stderr := fixture.init(t)
-	if strings.Contains(stdout, "OMP") || strings.Contains(stdout, "host_ports") || stderr != "" {
+	if strings.Contains(stdout, "OMP") || strings.Contains(stdout, "host_ports") ||
+		strings.Contains(stdout, "Updates") || stderr != "" {
 		t.Fatalf("second run stdout = %q, stderr = %q; want nothing about ports", stdout, stderr)
 	}
 }
 
-func TestInitPrintsSectionForExistingConfig(t *testing.T) {
+// updatesBlock is the "Updates available" block init prints for an existing config.toml.
+func updatesBlock(lines ...string) string {
+	return "Updates available for .agents-safe/config.toml:\n  " + strings.Join(lines, "\n  ") +
+		"\nRun \"agents-safe init --update\" to apply them.\n"
+}
+
+func TestInitReportsAvailablePortsForExistingConfig(t *testing.T) {
 	t.Parallel()
 	fixture := newInitFixture(t)
 	fixture.init(t)
-	before, err := os.ReadFile(fixture.configPath())
-	if err != nil {
-		t.Fatal(err)
-	}
+	before := fixture.readConfig(t)
 	fixture.write(t, filepath.Join(fixture.agentDir, "models.yml"),
 		"providers:\n  strata:\n    baseUrl: http://127.0.0.1:47831/v1\n")
 	stdout, stderr := fixture.init(t)
-	want := "OMP configuration names host ports that this worktree does not forward.\n" +
-		"Replace the [host_ports] section of .agents-safe/config.toml with:\n\n" +
-		"[host_ports]\nollama = 11434\nstrata = 47831\n"
+	want := "Existing config.toml preserved; host cache snapshot unchanged.\n" +
+		updatesBlock("host_ports: strata = 47831")
 	if !strings.HasSuffix(stdout, want) || stderr != "" {
 		t.Fatalf("stdout = %q, stderr = %q; want suffix %q", stdout, stderr, want)
 	}
-	after, err := os.ReadFile(fixture.configPath())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(before, after) {
+	if after := fixture.readConfig(t); !bytes.Equal(before, after) {
 		t.Fatalf("config.toml changed:\n%s\n---\n%s", before, after)
+	}
+}
+
+// TestInitReportsMissingRoleWithItsPorts: an old snapshot without omp_state on an OMP host is not silent; the role
+// and the ports it reveals are reported together.
+func TestInitReportsMissingRoleWithItsPorts(t *testing.T) {
+	t.Parallel()
+	fixture := newInitFixture(t)
+	fixture.init(t)
+	before := fixture.snapshot(t, "", projectenv.RoleOMPState)
+	fixture.write(t, filepath.Join(fixture.agentDir, "models.yml"),
+		"providers:\n  strata:\n    baseUrl: http://127.0.0.1:47831/v1\n")
+	stdout, stderr := fixture.init(t)
+	want := updatesBlock("mount roles: omp_state", "host_ports: strata = 47831")
+	if !strings.HasSuffix(stdout, want) || stderr != "" {
+		t.Fatalf("stdout = %q, stderr = %q; want suffix %q", stdout, stderr, want)
+	}
+	if after := fixture.readConfig(t); !bytes.Equal(before, after) {
+		t.Fatalf("config.toml changed:\n%s", after)
 	}
 }
 
@@ -346,9 +403,110 @@ func TestInitNotesCommonSectionOverride(t *testing.T) {
 	fixture.write(t, filepath.Join(fixture.agentDir, "models.yml"),
 		"providers:\n  strata:\n    baseUrl: http://localhost:47831/v1\n")
 	stdout, _ := fixture.init(t)
-	want := "Add this section to .agents-safe/config.toml; it replaces the common.toml [host_ports] section, so " +
-		"every launch warns about the override and ports added to common.toml later must be copied here:\n\n" +
-		"[host_ports]\nstrata = 47831\nweb = 8080\n"
+	want := updatesBlock("host_ports: strata = 47831; the config.toml section replaces the common.toml [host_ports] " +
+		"section, so every launch warns about the override and ports added to common.toml later must be copied here")
+	if !strings.HasSuffix(stdout, want) {
+		t.Fatalf("stdout = %q, want suffix %q", stdout, want)
+	}
+}
+
+func TestInitUpdateAppliesRolesAndPorts(t *testing.T) {
+	t.Parallel()
+	fixture := newInitFixture(t)
+	fixture.init(t)
+	before := fixture.snapshot(t, "", projectenv.RoleOMPState)
+	fixture.write(t, filepath.Join(fixture.agentDir, "models.yml"),
+		"providers:\n  strata:\n    baseUrl: http://127.0.0.1:47831/v1\n")
+	stdout, stderr := fixture.init(t, "--update")
+	want := "Existing common.toml preserved.\n" +
+		"Updated .agents-safe/config.toml:\n  mount roles: omp_state\n  host_ports: strata = 47831\n" +
+		"Running sessions of this worktree keep their old mounts; the next launch after they end creates a new " +
+		"container.\n"
+	if !strings.HasSuffix(stdout, want) || stderr != "" {
+		t.Fatalf("stdout = %q, stderr = %q; want suffix %q", stdout, stderr, want)
+	}
+	after := fixture.readConfig(t)
+	section := "[host_ports]\nollama = 11434\nstrata = 47831\n"
+	if !bytes.HasPrefix(after, before) || !strings.HasSuffix(string(after), section) {
+		t.Fatalf("config.toml = %s, want the old bytes followed by the role and the section", after)
+	}
+	if got := fixture.loadHostPorts(t); !reflect.DeepEqual(got, map[string]int{"ollama": 11434, "strata": 47831}) {
+		t.Fatalf("host_ports = %#v", got)
+	}
+
+	stdout, stderr = fixture.init(t, "--update")
+	if !strings.HasSuffix(stdout, "Existing common.toml preserved.\n.agents-safe/config.toml is up to date.\n") ||
+		stderr != "" {
+		t.Fatalf("second run stdout = %q, stderr = %q; want up to date", stdout, stderr)
+	}
+	if again, _ := fixture.init(t); strings.Contains(again, "Updates") {
+		t.Fatalf("plain init after the update stdout = %q, want no updates", again)
+	}
+}
+
+func TestInitUpdateOfPortsOnlySaysNothingAboutSessions(t *testing.T) {
+	t.Parallel()
+	fixture := newInitFixture(t)
+	fixture.init(t)
+	fixture.write(t, filepath.Join(fixture.agentDir, "models.yml"),
+		"providers:\n  strata:\n    baseUrl: http://127.0.0.1:47831/v1\n")
+	stdout, _ := fixture.init(t, "--update")
+	if want := "Updated .agents-safe/config.toml:\n  host_ports: strata = 47831\n"; !strings.HasSuffix(stdout, want) {
+		t.Fatalf("stdout = %q, want suffix %q", stdout, want)
+	}
+}
+
+func TestInitUpdateRefusesInlineValueAndPrintsBlocks(t *testing.T) {
+	t.Parallel()
+	fixture := newInitFixture(t)
+	fixture.init(t)
+	before := append([]byte("host_ports = { web = 8080 }\n"), fixture.snapshot(t, "", projectenv.RoleOMPState)...)
+	fixture.write(t, fixture.configPath(), string(before))
+	fixture.write(t, filepath.Join(fixture.agentDir, "models.yml"),
+		"providers:\n  strata:\n    baseUrl: http://127.0.0.1:47831/v1\n")
+	_, stderr, exit := fixture.run("--update")
+	if exit != 1 {
+		t.Fatalf("exit = %d, want 1", exit)
+	}
+	for _, want := range []string{
+		"agents-safe init: cannot update .agents-safe/config.toml: ", "[[common.mounts]]", `role = "omp_state"`,
+		"strata = 47831",
+	} {
+		if !strings.Contains(stderr, want) {
+			t.Fatalf("stderr = %q, want %q", stderr, want)
+		}
+	}
+	if after := fixture.readConfig(t); !bytes.Equal(before, after) {
+		t.Fatalf("config.toml changed:\n%s", after)
+	}
+}
+
+func TestInitUpdateInReadOnlyDirectoryNamesTheHost(t *testing.T) {
+	t.Parallel()
+	fixture := newInitFixture(t)
+	fixture.init(t)
+	fixture.snapshot(t, "", projectenv.RoleOMPState)
+	dir := filepath.Join(fixture.root, projectenv.Directory)
+	if err := os.Chmod(dir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+	_, stderr, exit := fixture.run("--update")
+	want := `run "agents-safe init --update" on the host`
+	if exit != 1 || !strings.Contains(stderr, "cannot update .agents-safe/config.toml: ") ||
+		!strings.Contains(stderr, want) {
+		t.Fatalf("exit = %d, stderr = %q; want 1 and %q", exit, stderr, want)
+	}
+}
+
+// TestInitUpdateWithoutConfigIsPlainInit: a config.toml the update creates already holds everything.
+func TestInitUpdateWithoutConfigIsPlainInit(t *testing.T) {
+	t.Parallel()
+	fixture := newInitFixture(t)
+	fixture.write(t, filepath.Join(fixture.agentDir, "models.yml"),
+		"providers:\n  strata:\n    baseUrl: http://127.0.0.1:47831/v1\n")
+	stdout, _ := fixture.init(t, "--update")
+	want := "Host ports from OMP configuration: strata = 47831 (~/.omp/agent/models.yml)\n"
 	if !strings.HasSuffix(stdout, want) {
 		t.Fatalf("stdout = %q, want suffix %q", stdout, want)
 	}

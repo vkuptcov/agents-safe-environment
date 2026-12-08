@@ -775,7 +775,8 @@ Where the developer learns about it:
   `mounts` or `host_ports` as an inline value, is not changed; the command fails and prints the blocks to add by hand;
 - writes `config.toml` atomically, keeping its mode. A symlink or non-regular file is refused, as for loading;
 - prints what it added, and, when it added mount roles, that a running session of the worktree keeps its old mounts
-  until a new container is created. With nothing to add it prints that `config.toml` is up to date;
+  until a new container is created. With nothing to add it prints that `config.toml` is up to date, but only after
+  the file loads and resolves: a configuration a launch rejects fails the command with the same cause;
 - fails inside a session, where `.agents-safe` is read-only, with an error that says to run it on the host.
 
 `--host-caches` keeps its meaning for a created `config.toml`; dependency caches of an existing file are not updated.

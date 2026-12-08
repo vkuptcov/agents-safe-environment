@@ -275,6 +275,11 @@ agents-safe init
 The command does not start Docker or overwrite existing content. Its default `--host-caches=auto` mode records any
 existing Go and uv caches; use `--host-caches=none` when you want no host dependency caches.
 
+Run `agents-safe init` again to check an existing `config.toml`. It lists the mount roles this host now offers
+that the file lacks, for example after you install Cline or OMP, and new host ports from OMP configuration, without
+changing the file. `agents-safe init --update` appends them and keeps the existing text. A launch that omits such a
+role also suggests the command.
+
 | Generated file | Purpose | Commit it? |
 | --- | --- | --- |
 | `.agents-safe/Dockerfile.sample` | Starting point for project tools. | No; rename it first. |
