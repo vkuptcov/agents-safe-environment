@@ -25,8 +25,15 @@ asset="omp-linux-$arch"
 work="$(mktemp -d)"
 staged=""
 manager_staged=""
-trap 'rm -rf "$work"; [ -z "$staged" ] || rm -f "$staged"; [ -z "$manager_staged" ] || rm -f "$manager_staged"' \
-    EXIT INT TERM
+cleanup() {
+    rm -rf "$work"
+    [ -z "$staged" ] || rm -f "$staged"
+    [ -z "$manager_staged" ] || rm -f "$manager_staged"
+}
+# INT and TERM must exit, or the script would carry on after the cleanup ran.
+trap cleanup EXIT
+trap "exit 130" INT
+trap "exit 143" TERM
 export HOME="$work/home"
 mkdir -p "$HOME"
 
@@ -46,9 +53,15 @@ fi
 curl -fsSL -H "Accept: application/vnd.github+json" "$api" -o "$work/release.json"
 tag="$(jq -er '.tag_name' "$work/release.json")"
 version="${tag#v}"
-url="$(jq -er --arg asset "$asset" '.assets[] | select(.name == $asset) | .browser_download_url' \
+# jq -e would abort silently under set -e on a missing field, so absent values are tested explicitly.
+url="$(jq -r --arg asset "$asset" 'first(.assets[]? | select(.name == $asset) | .browser_download_url) // empty' \
     "$work/release.json")"
-digest="$(jq -er --arg asset "$asset" '.assets[] | select(.name == $asset) | .digest' "$work/release.json")"
+if [ -z "$url" ]; then
+    echo "omp-safe-update: release $tag has no asset $asset" >&2
+    exit 1
+fi
+digest="$(jq -r --arg asset "$asset" 'first(.assets[]? | select(.name == $asset) | .digest) // empty' \
+    "$work/release.json")"
 case "$digest" in
     sha256:?*) ;;
     *)
