@@ -1,0 +1,86 @@
+#!/bin/bash
+
+# Installs the self-contained OMP binary from the latest GitHub release of can1357/oh-my-pi into the shared
+# installation volume. The asset is verified against the SHA-256 digest GitHub publishes for it before it
+# replaces anything. manager.json tells OMP that this updater owns the installation, so OMP skips its own
+# update check and background auto-update.
+
+set -euo pipefail
+umask 022
+
+installation_root="/opt/agents-safe/omp"
+api="https://api.github.com/repos/can1357/oh-my-pi/releases/latest"
+manager_json='{"manager":"agents-safe","name":"omp-safe update"}'
+
+case "$(uname -m)" in
+    x86_64) arch="x64" ;;
+    aarch64 | arm64) arch="arm64" ;;
+    *)
+        echo "omp-safe-update: unsupported architecture $(uname -m)" >&2
+        exit 1
+        ;;
+esac
+asset="omp-linux-$arch"
+
+work="$(mktemp -d)"
+staged=""
+manager_staged=""
+trap 'rm -rf "$work"; [ -z "$staged" ] || rm -f "$staged"; [ -z "$manager_staged" ] || rm -f "$manager_staged"' \
+    EXIT INT TERM
+export HOME="$work/home"
+mkdir -p "$HOME"
+
+# 1. Written first so a run that stopped early is repaired by the next one.
+manager="$installation_root/manager.json"
+expected_manager="$(printf '%s\n' "$manager_json")"
+if [ ! -f "$manager" ] || [ "$(cat "$manager")" != "$expected_manager" ]; then
+    mkdir -p "$installation_root"
+    manager_staged="$(mktemp "$installation_root/.manager.new.XXXXXX")"
+    printf '%s\n' "$manager_json" >"$manager_staged"
+    chmod 0644 "$manager_staged"
+    mv -f "$manager_staged" "$manager"
+    manager_staged=""
+fi
+
+# 2-3. Latest release, the asset for this architecture, and its published digest.
+curl -fsSL -H "Accept: application/vnd.github+json" "$api" -o "$work/release.json"
+tag="$(jq -er '.tag_name' "$work/release.json")"
+version="${tag#v}"
+url="$(jq -er --arg asset "$asset" '.assets[] | select(.name == $asset) | .browser_download_url' \
+    "$work/release.json")"
+digest="$(jq -er --arg asset "$asset" '.assets[] | select(.name == $asset) | .digest' "$work/release.json")"
+case "$digest" in
+    sha256:?*) ;;
+    *)
+        echo "omp-safe-update: $asset $tag has no sha256 digest" >&2
+        exit 1
+        ;;
+esac
+expected="${digest#sha256:}"
+
+# 4. `omp --version` prints omp/<version>; the release tag is v<version>.
+installed="$installation_root/bin/omp"
+if [ -x "$installed" ]; then
+    current="$("$installed" --version 2>/dev/null || true)"
+    if [ "${current#omp/}" = "$version" ]; then
+        echo "OMP $version is already installed"
+        exit 0
+    fi
+fi
+
+# 5. A mismatch or missing digest fails before anything is replaced.
+curl -fsSL "$url" -o "$work/$asset"
+actual="$(sha256sum "$work/$asset" | cut -d' ' -f1)"
+if [ "$expected" != "$actual" ]; then
+    echo "omp-safe-update: $asset $tag failed sha256 verification" >&2
+    exit 1
+fi
+
+# 6. The staging name is unique, so two updates running at once never validate or publish each other's file.
+mkdir -p "$installation_root/bin"
+staged="$(mktemp "$installation_root/bin/.omp.new.XXXXXX")"
+install -m 0755 "$work/$asset" "$staged"
+"$staged" --version >/dev/null
+mv -f "$staged" "$installed"
+staged=""
+echo "Installed OMP $version"

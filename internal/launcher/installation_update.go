@@ -29,6 +29,10 @@ var (
 		product: "Cline", volume: ClineInstallationVolume, root: ClineInstallationRoot,
 		entrypoint: "/usr/local/bin/cline-safe-update",
 	}
+	ompInstallation = installation{
+		product: "OMP", volume: OMPInstallationVolume, root: OMPInstallationRoot,
+		entrypoint: "/usr/local/bin/omp-safe-update",
+	}
 )
 
 // UpdateCodex runs the image's official-installer wrapper with the shared Codex installation volume writable.
@@ -44,6 +48,11 @@ func UpdateClaude(ctx context.Context, image string, stdout, stderr io.Writer) e
 // UpdateCline runs the image's registry-verified installer with the shared Cline installation volume writable.
 func UpdateCline(ctx context.Context, image string, stdout, stderr io.Writer) error {
 	return clineInstallation.update(ctx, newUpdateClient(), image, stdout, stderr)
+}
+
+// UpdateOMP runs the image's digest-verified installer with the shared OMP installation volume writable.
+func UpdateOMP(ctx context.Context, image string, stdout, stderr io.Writer) error {
+	return ompInstallation.update(ctx, newUpdateClient(), image, stdout, stderr)
 }
 
 // newUpdateClient is an ordinary Docker client. Updates intentionally do not construct DockerLauncher: they

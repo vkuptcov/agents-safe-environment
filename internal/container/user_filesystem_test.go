@@ -160,3 +160,75 @@ func TestPrepareContainerUserFilesystemPreservesExistingBashRC(t *testing.T) {
 	}
 	assertFile(t, bashRC, bashRCMode, config.HostUID, config.HostGID, customized)
 }
+
+func ompBootstrapFixture(t *testing.T) (Config, containerPaths) {
+	t.Helper()
+	root := t.TempDir()
+	config := testConfig(t)
+	config.HostUID = os.Getuid()
+	config.HostGID = os.Getgid()
+	config.HostHome = filepath.Join(root, "home", "alex")
+	if err := os.MkdirAll(config.HostHome, homeMode); err != nil {
+		t.Fatalf("create home: %v", err)
+	}
+	bashRCSource := filepath.Join(root, "bashrc")
+	if err := os.WriteFile(bashRCSource, nil, 0o644); err != nil {
+		t.Fatalf("write Bash source: %v", err)
+	}
+	sudoersDirectory := filepath.Join(root, "sudoers.d")
+	if err := os.Mkdir(sudoersDirectory, 0o755); err != nil {
+		t.Fatalf("create sudoers directory: %v", err)
+	}
+	paths := defaultContainerPaths()
+	paths.bashRCSource = bashRCSource
+	paths.sudoersFile = filepath.Join(sudoersDirectory, "codex-safe-host")
+	return config, paths
+}
+
+func TestPrepareContainerUserFilesystemOwnsOMPAndCacheParents(t *testing.T) {
+	config, paths := ompBootstrapFixture(t)
+	// Pre-existing parents keep their mode; only missing ones are created with 0755.
+	existing := filepath.Join(config.HostHome, ".omp")
+	if err := os.Mkdir(existing, 0o750); err != nil {
+		t.Fatalf("create .omp: %v", err)
+	}
+	if err := os.Chmod(existing, 0o750); err != nil {
+		t.Fatalf("chmod .omp: %v", err)
+	}
+	nested := filepath.Join(config.HostHome, ".cache", "omp")
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatalf("create cache/omp: %v", err)
+	}
+	keep := filepath.Join(nested, "x")
+	if err := os.WriteFile(keep, []byte("kept"), 0o600); err != nil {
+		t.Fatalf("write nested file: %v", err)
+	}
+
+	if err := prepareContainerUserFilesystem(context.Background(), config, paths, &recordingSuccessRunner{}); err != nil {
+		t.Fatalf("prepareContainerUserFilesystem() error = %v", err)
+	}
+	for path, mode := range map[string]os.FileMode{
+		existing:                                 0o750,
+		filepath.Join(existing, "run"):           0o755,
+		filepath.Join(config.HostHome, ".cache"): 0o755,
+		nested:                                   0o755,
+	} {
+		assertFile(t, path, mode, config.HostUID, config.HostGID, "")
+	}
+	assertFile(t, keep, 0o600, config.HostUID, config.HostGID, "kept")
+}
+
+func TestPrepareContainerUserFilesystemRejectsSymlinkedCacheParent(t *testing.T) {
+	config, paths := ompBootstrapFixture(t)
+	target := t.TempDir()
+	if err := os.Symlink(target, filepath.Join(config.HostHome, ".cache")); err != nil {
+		t.Fatalf("symlink .cache: %v", err)
+	}
+	err := prepareContainerUserFilesystem(context.Background(), config, paths, &recordingSuccessRunner{})
+	if err == nil {
+		t.Fatal("prepareContainerUserFilesystem() accepted a symlinked .cache")
+	}
+	if entries, _ := os.ReadDir(target); len(entries) != 0 {
+		t.Fatalf("symlink target was modified: %v", entries)
+	}
+}

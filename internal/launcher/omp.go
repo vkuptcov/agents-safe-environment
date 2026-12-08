@@ -23,3 +23,13 @@ func containerOMPAgentDir(hostHome string) string {
 func containerXDGCacheHome(hostHome string) string {
 	return filepath.Join(hostHome, ".cache")
 }
+
+// OMPCommand combines project-configured and invocation arguments. OMP needs no default flags in a
+// managed session, so the launcher adds none.
+func OMPCommand(configuredArgs, invocationArgs []string) []string {
+	command := make([]string, 0, len(configuredArgs)+len(invocationArgs)+1)
+	command = append(command, OMPBinaryPath)
+	command = append(command, configuredArgs...)
+	command = append(command, invocationArgs...)
+	return command
+}

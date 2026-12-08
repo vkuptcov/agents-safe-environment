@@ -3,6 +3,7 @@ DOCKER := docker
 CODEX_BINARY := bin/codex-safe
 CLAUDE_BINARY := bin/claude-safe
 CLINE_BINARY := bin/cline-safe
+OMP_BINARY := bin/omp-safe
 AGENTS_BINARY := bin/agents-safe
 SESSION_BINARY := bin/agents-safe-session
 IMAGE := agents-safe-mvp:local
@@ -12,6 +13,8 @@ CLAUDE_VOLUME := agents-safe-claude
 CLAUDE_INSTALL_ROOT := /opt/agents-safe/claude
 CLINE_VOLUME := agents-safe-cline
 CLINE_INSTALL_ROOT := /opt/agents-safe/cline
+OMP_VOLUME := agents-safe-omp
+OMP_INSTALL_ROOT := /opt/agents-safe/omp
 SMOKE_DIR := tests/smoke
 GOLANGCI_LINT_MODFILE := tools/go.mod
 TOOLS_BIN_DIR := bin
@@ -25,11 +28,12 @@ build:
 	$(GO) build -o $(CODEX_BINARY) ./cmd/codex-safe
 	$(GO) build -o $(CLAUDE_BINARY) ./cmd/claude-safe
 	$(GO) build -o $(CLINE_BINARY) ./cmd/cline-safe
+	$(GO) build -o $(OMP_BINARY) ./cmd/omp-safe
 	$(GO) build -o $(AGENTS_BINARY) ./cmd/agents-safe
 	$(GO) build -o $(SESSION_BINARY) ./cmd/agents-safe-session
 
 install: docker-build
-	$(GO) install ./cmd/codex-safe ./cmd/claude-safe ./cmd/cline-safe ./cmd/agents-safe
+	$(GO) install ./cmd/codex-safe ./cmd/claude-safe ./cmd/cline-safe ./cmd/omp-safe ./cmd/agents-safe
 
 docker-build:
 	$(DOCKER) build -t $(IMAGE) -f container/Dockerfile .
@@ -42,6 +46,9 @@ docker-build:
 	$(DOCKER) run --rm \
 		--mount type=volume,source=$(CLINE_VOLUME),target=$(CLINE_INSTALL_ROOT) \
 		--entrypoint /usr/local/bin/cline-safe-update $(IMAGE)
+	$(DOCKER) run --rm \
+		--mount type=volume,source=$(OMP_VOLUME),target=$(OMP_INSTALL_ROOT) \
+		--entrypoint /usr/local/bin/omp-safe-update $(IMAGE)
 
 install-tools: $(GOLANGCI_LINT_BINARY)
 
@@ -64,6 +71,7 @@ test:
 	sh -n container/codex-safe-update
 	bash -n container/claude-safe-update
 	bash -n container/cline-safe-update
+	bash -n container/omp-safe-update
 
 test-smoke-go: build docker-build
 	CODEX_SAFE_RUN_SYSBOX_SMOKE=1 $(GO) -C $(SMOKE_DIR) test . -run TestSysbox -count=1 -v
