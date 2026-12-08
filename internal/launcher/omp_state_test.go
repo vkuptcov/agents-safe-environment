@@ -97,6 +97,64 @@ func TestResolveHostEnvironmentOMPXDG(t *testing.T) {
 	})
 }
 
+// TestResolveHostEnvironmentOMPXDGFromDotEnv follows OMP, which also takes XDG_DATA_HOME and XDG_STATE_HOME from its
+// host-level .env files: a non-empty launcher value first, then ~/.omp/agent/.env, ~/.omp/.env, and ~/.env, the first
+// non-empty value winning.
+func TestResolveHostEnvironmentOMPXDGFromDotEnv(t *testing.T) {
+	t.Parallel()
+	tests := map[string]struct {
+		env   map[string]string
+		files map[string]string
+		xdg   bool
+	}{
+		"agent .env": {files: map[string]string{".omp/agent/.env": "XDG_DATA_HOME=@xdg\n"}, xdg: true},
+		"root .env":  {files: map[string]string{".omp/.env": "XDG_STATE_HOME=@xdg\n"}, xdg: true},
+		"home .env":  {files: map[string]string{".env": "XDG_DATA_HOME=@xdg\n"}, xdg: true},
+		"empty launcher value falls through": {
+			env: map[string]string{"XDG_DATA_HOME": ""}, files: map[string]string{".env": "XDG_DATA_HOME=@xdg\n"}, xdg: true,
+		},
+		"launcher value wins": {
+			env: map[string]string{"XDG_DATA_HOME": "@plain"}, files: map[string]string{".env": "XDG_DATA_HOME=@xdg\n"},
+		},
+		"earlier file wins": {files: map[string]string{
+			".omp/agent/.env": "XDG_DATA_HOME=@plain\n", ".env": "XDG_DATA_HOME=@xdg\n",
+		}},
+		"empty earlier value falls through": {
+			files: map[string]string{".omp/agent/.env": "XDG_DATA_HOME=\n", ".omp/.env": "XDG_DATA_HOME=@xdg\n"}, xdg: true,
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			home := t.TempDir()
+			base := t.TempDir()
+			xdg, plain := filepath.Join(base, "xdg"), filepath.Join(base, "plain")
+			for _, path := range []string{filepath.Join(home, ".omp", "agent"), filepath.Join(xdg, "omp"), plain} {
+				if err := os.MkdirAll(path, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			expand := strings.NewReplacer("@xdg", xdg, "@plain", plain).Replace
+			for file, content := range test.files {
+				if err := os.WriteFile(filepath.Join(home, file), []byte(expand(content)), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			env := map[string]string{}
+			for key, value := range test.env {
+				env[key] = expand(value)
+			}
+			host, err := resolveHostEnvironment(ompHostInputs(home, env))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := host.OMPStateUnavailable != ""; got != test.xdg || (host.OMPAgentDir == "") != test.xdg {
+				t.Fatalf("agent %q, cause %q; want XDG %v", host.OMPAgentDir, host.OMPStateUnavailable, test.xdg)
+			}
+		})
+	}
+}
+
 func ompTestProject(t *testing.T) (gitproject.Project, HostEnvironment) {
 	t.Helper()
 	project, host := clineTestProject(t)

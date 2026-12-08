@@ -146,12 +146,16 @@ Resolution:
   `common.mounts` snapshot in an existing `config.toml` that omits `omp_state` is not silently widened; it warns and
   runs ephemeral, exactly as for the Cline role.
 - A host that moved OMP's data or state to the XDG layout keeps its settings in `~/.omp/agent` but its credentials and
-  sessions elsewhere. The launcher applies OMP's own test: `XDG_DATA_HOME` or `XDG_STATE_HOME` is set in the
-  launcher's environment and `<value>/omp` exists. An unset variable never selects XDG, even when
-  `~/.local/share/omp` exists, because OMP does not use it then. On such a host the default resolver treats the role
-  as absent, with a warning that names the cause, so the session is never half-shared. A `config.toml` that lists
-  `omp_state` explicitly fails with the existing "mount role is unavailable" error, extended with the same cause. The
-  result depends on the terminal's environment, as OMP's own choice does.
+  sessions elsewhere. The launcher applies OMP's own test: `XDG_DATA_HOME` or `XDG_STATE_HOME` is set and `<value>/omp`
+  exists. The value is the one host OMP sees, taken in OMP's order: a non-empty value in the launcher's environment,
+  else the first non-empty value in `~/.omp/agent/.env`, `~/.omp/.env`, and `~/.env`; OMP applies a `.env` value only
+  while the variable is still empty. Host OMP also reads the `.env` of the directory it starts in. That file is
+  project-level and is not read: it depends on where host OMP starts, not on where the host keeps OMP's data. Only these
+  two keys are read from the three files. An unset variable never selects XDG, even when `~/.local/share/omp` exists,
+  because OMP does not use it then. On such a host the default resolver treats the role as absent, with a warning that
+  names the cause, so the session is never half-shared. A `config.toml` that lists `omp_state` explicitly fails with the
+  existing "mount role is unavailable" error, extended with the same cause. The result depends on the terminal's
+  environment and the host's OMP `.env` files, as OMP's own choice does.
 - Host `PI_CONFIG_DIR`, `PI_CODING_AGENT_DIR`, `PI_CODING_AGENT_SESSION_DIR`, and `OMP_PROFILE` are not honored.
 - The lease directory is derived from `~/.omp` itself, as host OMP derives it: its host source is
   `<canonical ~/.omp>/run/session-owners`, never a path beside the canonical agent directory. With `~/.omp` a real
@@ -187,7 +191,7 @@ made in the session would replace a sealed host row with a plaintext one. Contra
   only a YAML boolean counts. When the result is not `false` (unset, `true`, a non-boolean, or an absent or unparsable
   file), it prints one warning: credentials that OMP sealed in the OS keyring are not readable in the session; set
   `auth.encrypt: false` and start host OMP once. The launch continues. The check runs only when `omp_state` resolves,
-  and only in `omp-safe`; the other products never read OMP's files at launch. It uses the same YAML module as
+  and only in `omp-safe`; the other products never read OMP's `config.yml` at launch. It uses the same YAML module as
   section 6.
 - The launcher never forwards the host keyring or its D-Bus session into the container.
 - Keys supplied through environment variables or `~/.omp/agent/.env` are not stored in `agent.db` and are unaffected.
@@ -463,8 +467,9 @@ path.
 - Ollama itself, its models, and its bind address are host-owned. Forwarding a host loopback port is owned by
   [Host Port Forwarding](host-port-forwarding.md); this design only proposes entries for it at init time. Codex,
   Claude, and Cline model settings are not read.
-- A launch never reads OMP's model or `.env` configuration. A provider added after init reaches a session only after
-  the developer adds its port, by hand or from the block a new `agents-safe init` prints.
+- A launch never reads OMP's model configuration or its endpoint variables; from OMP's `.env` files it reads only the
+  two XDG keys of section 2. A provider added after init reaches a session only after the developer adds its port, by
+  hand or from the block a new `agents-safe init` prints.
 - Host OMP plugins, named profiles, the root `~/.omp/.env`, and worktrees under `~/.omp/wt` are not shared.
 - `omp gc` is a host-only operation. Its lock in the agent directory holds a process ID, and a container has its own
   process ID namespace, so a session `omp gc` would break a live host lock. It is not supported through `omp-safe`.
@@ -483,11 +488,12 @@ path.
   `auth.encrypt` warning for `false` (none), `true`, a missing key, a missing file, an unparsable file, a string
   value, the flat key `"auth.encrypt"`, `config.yaml` used only when `config.yml` is absent, and `OMP_AUTH_ENCRYPT`
   from the environment or `~/.omp/agent/.env` overriding the file; no check when `omp_state` is absent.
-- Resolver tests: `omp_state` present, absent, and omitted from a full mount snapshot; on an XDG host (variable set
-  and `<value>/omp` present) treated as absent by the default resolver, and an explicit snapshot entry failing with
-  the XDG cause; `~/.local/share/omp` with the variable unset not counted as XDG; one serialized entry; the lease bind
-  derived only with the role, from the canonical `~/.omp` when the whole directory or only `~/.omp/agent` is a
-  symlink; no other `~/.omp` path mounted.
+- Resolver tests: `omp_state` present, absent, and omitted from a full mount snapshot; on an XDG host (variable set and
+  `<value>/omp` present) treated as absent by the default resolver, and an explicit snapshot entry failing with the XDG
+  cause; `~/.local/share/omp` with the variable unset not counted as XDG; the variables taken from `~/.omp/agent/.env`,
+  `~/.omp/.env`, and `~/.env` in that order after a non-empty launcher value, an empty value falling through; one
+  serialized entry; the lease bind derived only with the role, from the canonical `~/.omp` when the whole directory or
+  only `~/.omp/agent` is a symlink; no other `~/.omp` path mounted.
 - Host-MCP tests: both user files; `disabledServers` and `enabledServers` read from `mcp.json` only and applied to
   the servers of both files; one name in both files (the `mcp.json` entry wins, a disabled or stdio one included);
   OMP's transport inference, including `command` with `url` and no `type`; an empty or blank file and a non-object
