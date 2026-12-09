@@ -1,6 +1,6 @@
 # Safe OMP Integration Execution Plan
 
-Status: in review
+Status: completed
 
 Created: 2026-12-08
 
@@ -474,3 +474,4 @@ documents" is updated.
   implementation host).
 - 2026-12-08: owner request: the init skip line is printed only when the skip hid an OMP port the worktree does not
   forward; silent without OMP state and when forwarding is turned off (61d3846; design §6 updated).
+- 2026-12-09: owner accepted after `make test-smoke-go` and a real host launch passed; moved to `completed/`.

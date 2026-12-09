@@ -1,6 +1,6 @@
 # Configuration Updates Execution Plan
 
-Status: review
+Status: completed
 
 Created: 2026-12-08
 
@@ -159,3 +159,4 @@ Done when: design section 7 behaviour holds; the old paste-ready block is gone; 
   OMP files are read; a config-less `--no-host-ports` launch skips OMP port discovery; `cmd/omp-safe` builds its
   dependencies in a tested `dependencies()`. Findings and responses:
   `.superpowers/sdd/2026-12-08-config-updates-exec-plan/final-all-fix-report.md`.
+- 2026-12-09: owner accepted after `make test-smoke-go` and a real host launch passed; moved to `completed/`.
