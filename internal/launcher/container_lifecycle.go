@@ -100,6 +100,9 @@ func (attempt *launchAttempt) acquireContainer(
 	if err := materializeOMPLeaseDir(attempt.plan.OMPLeaseDir); err != nil {
 		return "", err
 	}
+	if err := materializeOMPPluginsDir(attempt.plan.OMPPluginsDir); err != nil {
+		return "", err
+	}
 	if err := materializeTmpfsTargets(attempt.plan.TmpfsMounts); err != nil {
 		return "", err
 	}
@@ -152,8 +155,8 @@ func (attempt *launchAttempt) acquireContainer(
 // materializeHostDirectory creates one cold-create host path and fails closed on anything that is not
 // already a real directory. Lstat rather than Stat is deliberate: a symlink standing where the launcher
 // expects a directory would redirect the mount, so it must be rejected instead of followed.
-func materializeHostDirectory(label, path string) error {
-	if err := os.Mkdir(path, 0o755); err != nil && !errors.Is(err, fs.ErrExist) {
+func materializeHostDirectory(label, path string, mode fs.FileMode) error {
+	if err := os.Mkdir(path, mode); err != nil && !errors.Is(err, fs.ErrExist) {
 		return fmt.Errorf("create %s %q: %w", label, path, err)
 	}
 	info, err := os.Lstat(path)
@@ -173,7 +176,7 @@ func materializeWorktreeRegistry(registry string) error {
 	if registry == "" {
 		return nil
 	}
-	return materializeHostDirectory("protected worktree registry", registry)
+	return materializeHostDirectory("protected worktree registry", registry, 0o755)
 }
 
 // materializeLauncherConfigDir creates an absent .agents-safe directory on cold creation. Without it the
@@ -182,7 +185,7 @@ func materializeLauncherConfigDir(dir string) error {
 	if dir == "" {
 		return nil
 	}
-	return materializeHostDirectory("launcher configuration", dir)
+	return materializeHostDirectory("launcher configuration", dir, 0o755)
 }
 
 // materializeOMPLeaseDir creates the launcher-derived OMP session-lease directory and its parent with mode 0700,
@@ -194,18 +197,20 @@ func materializeOMPLeaseDir(dir string) error {
 		return nil
 	}
 	for _, path := range []string{filepath.Dir(dir), dir} {
-		if err := os.Mkdir(path, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
-			return fmt.Errorf("create OMP session lease directory %q: %w", path, err)
-		}
-		info, err := os.Lstat(path)
-		if err != nil {
-			return fmt.Errorf("inspect OMP session lease directory %q: %w", path, err)
-		}
-		if !info.IsDir() {
-			return fmt.Errorf("OMP session lease directory %q is not a directory", path)
+		if err := materializeHostDirectory("OMP session lease directory", path, 0o700); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+// materializeOMPPluginsDir creates a missing host ~/.omp/plugins with mode 0700, so an OMP host that never installed a
+// plugin still keeps the plugins a session installs.
+func materializeOMPPluginsDir(dir string) error {
+	if dir == "" {
+		return nil
+	}
+	return materializeHostDirectory("OMP plugins directory", dir, 0o700)
 }
 
 // materializeTmpfsTargets creates only heuristic-selected mountpoints and only on the cold-create path.
@@ -215,7 +220,7 @@ func materializeTmpfsTargets(mounts []launchplan.TmpfsMount) error {
 		if !mount.CreateTarget {
 			continue
 		}
-		if err := materializeHostDirectory("proactive tmpfs target", mount.Target); err != nil {
+		if err := materializeHostDirectory("proactive tmpfs target", mount.Target, 0o755); err != nil {
 			return err
 		}
 	}
@@ -426,6 +431,9 @@ func (attempt *launchAttempt) restartContainer(
 		return "", err
 	}
 	if err := materializeOMPLeaseDir(attempt.plan.OMPLeaseDir); err != nil {
+		return "", err
+	}
+	if err := materializeOMPPluginsDir(attempt.plan.OMPPluginsDir); err != nil {
 		return "", err
 	}
 	if err := attempt.cli.Start(ctx, attempt.containerName); err != nil {

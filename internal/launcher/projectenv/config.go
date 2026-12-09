@@ -29,6 +29,7 @@ const (
 	RoleClaudeConfig    MountRole = "claude_config"
 	RoleClineState      MountRole = "cline_state"
 	RoleOMPState        MountRole = "omp_state"
+	RoleOMPPlugins      MountRole = "omp_plugins"
 	RolePersonalSkills  MountRole = "personal_skills"
 	RoleHostMCPChannel  MountRole = "host_mcp_channel"
 	RoleAdditional      MountRole = "additional"
@@ -698,7 +699,7 @@ func validateMount(index int, mount MountConfig) error {
 func supportedRole(role MountRole) bool {
 	switch role {
 	case RoleHostGitConfig, RolePrimaryCheckout, RoleCommonGitDir, RoleWorktree, RoleCodexHome, RoleClaudeHome,
-		RoleClaudeConfig, RoleClineState, RoleOMPState,
+		RoleClaudeConfig, RoleClineState, RoleOMPState, RoleOMPPlugins,
 		RolePersonalSkills, RoleHostMCPChannel, RoleAdditional:
 		return true
 	default:

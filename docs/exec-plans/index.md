@@ -32,6 +32,7 @@ Use [README.md](README.md) for lifecycle rules, required sections, and the reusa
 
 ## Completed
 
+- [OMP Plugins Mount](completed/2026-12-09-omp-plugins-mount-exec-plan.md)
 - [Session Show and UDP Service Access](completed/2026-12-09-session-show-exec-plan.md)
 - [Launch Configuration-Gap Block](completed/2026-12-08-launch-gap-block-exec-plan.md)
 - [Configuration Updates](completed/2026-12-08-config-updates-exec-plan.md)

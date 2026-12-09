@@ -515,6 +515,10 @@ unaffected project's creation contract is unchanged.
 | --- | --- |
 | `tmpfs_mounts` | Ordered target/mode/owned entries from config, proactive root reservation, and `pyvenv.cfg` discovery. |
 
+Schema version 12 adds the optional `omp_plugins` role, which shares the host `~/.omp/plugins` directory
+with the session. Every session created by an earlier launcher mismatches once after the upgrade. See
+[Safe OMP Integration](omp-safe.md#2-omp-state).
+
 Schema version 11 adds the implicit read-only `agents-safe-omp` volume, the optional `omp_state` role, and the
 launcher-derived read-write bind of the OMP session-lease directory. Every session created by an earlier launcher
 mismatches once after the upgrade. See [Safe OMP Integration](omp-safe.md#7-shared-session-contract).
@@ -619,7 +623,8 @@ mounts without weakening their requested access mode. `role` makes validation in
 explains why access exists. Supported roles are:
 
 - `host_git_config`, `primary_checkout`, `common_git_dir`, `worktree`;
-- `codex_home`, `claude_home`, `claude_config`, `cline_state`, `omp_state`, `personal_skills`, `host_mcp_channel`;
+- `codex_home`, `claude_home`, `claude_config`, `cline_state`, `omp_state`, `omp_plugins`,
+  `personal_skills`, `host_mcp_channel`;
 - `additional` for an explicit user-added mount.
 
 Default roles have one fixed absence policy. `MountConfig.Comment` begins with `Required:` or `Optional:` so the
@@ -637,6 +642,7 @@ logical access modes; normalization may satisfy several logical roles with one p
 | `claude_config` | Default `~/.claude.json` exists with `~/.claude`. | `rw` | Warn and continue. | Preserve native global configuration. |
 | `cline_state` | Host `~/.cline` exists. | `rw` | Warn and continue. | Otherwise use ephemeral Cline state. |
 | `omp_state` | Host `~/.omp/agent` exists and host OMP does not use the XDG layout. | `rw` | Warn and continue. | Otherwise use ephemeral OMP state. |
+| `omp_plugins` | Host OMP does not use the XDG layout and either `~/.omp/plugins` or `~/.omp/agent` exists. | `rw` | Warn and continue. | Otherwise run without host OMP plugins. |
 | `personal_skills` | Skills directory exists. | `ro` | Warn and continue. | Otherwise omit personal skills. |
 | `host_mcp_channel` | Host MCP enabled. | `rw` | Warn and continue. | Project works without forwarded host services. |
 | `additional` | Never generated. | configured `ro` or `rw` | Ignore. | User-requested access only. |
@@ -677,6 +683,7 @@ mount role "claude_home" is omitted; host Claude Code state is unavailable; usin
 mount role "claude_config" is omitted; host Claude Code global configuration is unavailable
 mount role "cline_state" is omitted; host Cline state is unavailable; using ephemeral state
 mount role "omp_state" is omitted; host OMP state is unavailable; using ephemeral state
+mount role "omp_plugins" is omitted; host OMP plugins are unavailable
 mount role "personal_skills" is omitted; personal skills are unavailable
 mount role "host_mcp_channel" is omitted; host MCP forwarding is disabled
 ```
@@ -688,7 +695,8 @@ The form depends on the cause:
   every role above except a product-state role the host never had.
 - A product-state role that the host never had, so the default snapshot omitted it, is not a gap: only its product
   launcher prints it, as the warning line `<binary>: warning: <text>`, with a more specific cause appended when the
-  host has one (for example the XDG layout of OMP state).
+  host has one (for example the XDG layout of OMP state). The `omp_plugins` role is silent even here: a host without
+  OMP state gets no line from any launcher.
 - Other optional host state absent from the default snapshot is not reported.
 
 Ordinary warning lines print once per invocation. Gap items print in the block before the launch and again when it
@@ -734,9 +742,9 @@ creation-time fingerprint mismatch while the previous container is running.
 ### 7. Configuration Updates
 
 A `config.toml` is a snapshot of the host integrations that existed when init wrote it. A later launcher can offer
-more: a new product's state role (`cline_state`, `omp_state`, and any role added after them), or host ports that OMP
-configuration names. A snapshot is never widened silently. The launcher detects what it would add and tells the
-developer to run one command, `agents-safe init --update`, which adds it.
+more: a new product's state role (`cline_state`, `omp_state`, the `omp_plugins` role, and any role added
+after them), or host ports that OMP configuration names. A snapshot is never widened silently. The launcher detects
+what it would add and tells the developer to run one command, `agents-safe init --update`, which adds it.
 
 An update is available for an existing `config.toml` when:
 

@@ -221,12 +221,13 @@ omp-safe -- --model <name>
 ```
 
 Host `~/.omp/agent` is shared, including settings, `models.yml`, `mcp.json`, logins, skills, and session
-transcripts; session leases are shared too, so host and container OMP never write one session at once. Other host OMP
-state, such as the daemon, collaboration, and SSH control sockets, stays outside the container. OMP runs from a
-read-only managed installation, and `omp-safe update` refreshes it. OMP seals logins in the host keyring by
-default, which a session cannot read; set `auth.encrypt: false` in `~/.omp/agent/config.yml` and start host OMP
-once, or `omp-safe` warns about it. `agents-safe init` proposes the loopback ports found in your OMP model
-configuration as `[host_ports]` entries; see below.
+transcripts; session leases are shared too, so host and container OMP never write one session at once, and the
+host's installed plugins are shared read-write from `~/.omp/plugins`. Other host OMP state, such as the daemon,
+collaboration, and SSH control sockets, stays outside the container. OMP runs from a read-only managed
+installation, and `omp-safe update` refreshes it. OMP seals logins in the host keyring by default, which a session
+cannot read; set `auth.encrypt: false` in `~/.omp/agent/config.yml` and start host OMP once, or `omp-safe` warns
+about it. `agents-safe init` proposes the loopback ports found in your OMP model configuration as `[host_ports]`
+entries; see below.
 
 ### Host ports
 

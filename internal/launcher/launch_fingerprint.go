@@ -16,7 +16,9 @@ const (
 	// to carry "forwarding disabled": the switch or an omitted channel role.
 	//
 	// Version 11 adds the OMP installation volume, the omp_state role, and its launcher-derived session-lease bind.
-	launchConfigSchemaVersion = 11
+	//
+	// Version 12 adds the omp_plugins role, sharing the host plugin registry and cache with sessions.
+	launchConfigSchemaVersion = 12
 )
 
 // launchFingerprintInput is deliberately an ordered struct: maps and TOML bytes would make an

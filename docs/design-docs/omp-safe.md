@@ -65,9 +65,9 @@ OMP reaches host Ollama through the built-in `ollama` host port; see [Host Port 
   read-only into every session. `make docker-build` and `omp-safe update` install the latest release, exactly as
   `codex-safe update`, `claude-safe update`, and `cline-safe update` do for their products. A `manager.json` in the
   volume tells OMP that `omp-safe update` owns the installation.
-- State: only the host OMP agent directory `~/.omp/agent` and the session-lease directory are shared, read-write. The
-  rest of `~/.omp` stays container-local: every socket, token, and discovery file of a live host process is outside
-  the shared paths.
+- State: the host OMP agent directory `~/.omp/agent`, the session-lease directory, and the host plugin
+  directory `~/.omp/plugins` are shared read-write. The rest of `~/.omp` stays container-local:
+  every socket, token, and discovery file of a live host process is outside the shared paths.
 - MCP: OMP's global MCP config joins the existing host-MCP endpoint union.
 - Ports: `agents-safe init` reads OMP's model providers and endpoint variables and proposes the loopback ports it
   finds as `[host_ports]` entries.
@@ -106,8 +106,10 @@ OMP reaches host Ollama through the built-in `ollama` host port; see [Host Port 
 
 - The installation is one more daemon-local volume (about 300 MB) that every session mounts, whichever product
   created it. The fingerprint schema changes once.
-- Host OMP state outside the agent directory is not available in a session: installed plugins, named profiles, the
-  root `~/.omp/.env`, worktrees under `~/.omp/wt`, and caches. A session starts those empty.
+- Host OMP state outside the agent directory is not available in a session: named profiles, the root `~/.omp/.env`,
+  worktrees under `~/.omp/wt`, and caches. A session starts those empty. Installed plugins are shared read-write,
+  like the agent directory: a session loads the host's plugins and can install or change them, and the host OMP
+  loads what a session writes, at the accepted trust level of every product state mount.
 - Sharing logins needs plaintext credentials in the host `agent.db` (`auth.encrypt: false`), as Codex and Claude
   already keep theirs. A host that keeps OMP credentials sealed in the OS keyring gets them only on the host.
 
@@ -127,12 +129,13 @@ OMP arguments, never an arbitrary executable and never shell text.
 ### 2. OMP State
 
 OMP state is optional host state, separate from the installation volume. Two read-write binds at the same paths
-inside the container carry it:
+inside the container carry it, and one more read-write bind shares the host plugin directory:
 
 | Host source | Contents | How it is mounted |
 | --- | --- | --- |
 | `~/.omp/agent` | settings (`config.yml`), `models.yml`, `mcp.json`, `.env`, credentials (`agent.db`), history, sessions, skills, rules, hooks | the new optional mount role `omp_state`: one `[[common.mounts]]` entry, like every managed role |
 | `~/.omp/run/session-owners` | session lease lock files and draft markers | launcher-derived, with no TOML entry: added whenever `omp_state` resolves |
+| `~/.omp/plugins` | installed plugins and their cache | the optional mount role `omp_plugins`: one `[[common.mounts]]` entry, read-write |
 
 The leases are open-file-description locks on files in the lease directory. The kernel honors them across the bind
 mount, so a host OMP and a container OMP never write the same session file at once. The directory holds no socket.
@@ -145,6 +148,21 @@ Resolution:
 - Absent `~/.omp/agent` is degradable: the launcher warns and OMP uses ephemeral container state. A full
   `common.mounts` snapshot in an existing `config.toml` that omits `omp_state` is not silently widened; it warns and
   runs ephemeral, exactly as for the Cline role.
+- The `omp_plugins` role is present when `~/.omp/plugins` is a directory, canonicalized like every other optional
+  role. It is guarded by the same XDG test as `omp_state`: on a host that moved OMP's data to the XDG layout,
+  `~/.omp/plugins` is stale pre-move data, so the role stays absent, and a `config.toml` that lists `omp_plugins`
+  explicitly on such a host fails with the existing "mount role is unavailable" error, extended with the same
+  cause. When `omp_state` resolves but `~/.omp/plugins` does not exist, the role is still present at
+  `plugins` under the canonical `~/.omp`, as for the lease directory, so the source does not change once the
+  directory exists: cold creation materializes the directory with mode 0700, so a host that never installed a
+  plugin still gets a writable directory from the first launch. A host that never installed OMP at all has no
+  entry and no warning: like `host_git_config`, its absence is silent. A full `common.mounts` snapshot that omits
+  `omp_plugins` while the host default provides it is not silently widened: it warns that host OMP plugins are
+  unavailable.
+- The plugins bind is read-write, consistent with the other product state mounts: a session can already change
+  code the host OMP loads through `omp_state` hooks and extensions, so a read-only bind would close no escape
+  path while breaking in-session plugin installs. Install operations write the registry, cache, and lock files
+  in this directory, and the writable bind lets them round-trip to the host.
 - A host that moved OMP's data or state to the XDG layout keeps its settings in `~/.omp/agent` but its credentials and
   sessions elsewhere. The launcher applies OMP's own test: `XDG_DATA_HOME` or `XDG_STATE_HOME` is set and `<value>/omp`
   exists. The value is the one host OMP sees, taken in OMP's order: a non-empty value in the launcher's environment,
@@ -167,13 +185,15 @@ Resolution:
 Container-local, created empty in every container:
 
 - the rest of `<home>/.omp`: `run/daemon`, `run/tiny`, `run/collab-hosts`, `run/daemons`, `ssh-control`, `update`,
-  `plugins`, `profiles`, `cache`, `natives`, `wt`, `logs`, the root `.env`, and the install id. The native addon that
+  `profiles`, `cache`, `natives`, `wt`, `logs`, the root `.env`, and the install id. The native addon that
   the release binary extracts at startup lands in `<home>/.omp/natives`: OMP's addon loader takes that directory from
   `PI_NATIVES_DIR` or `XDG_DATA_HOME`, never from the cache category;
 - OMP's cache category. Every managed command sets `XDG_CACHE_HOME=<home>/.cache`, and the container
   `<home>/.cache/omp` exists, so container OMP resolves its cache there and not under `~/.omp/agent/cache`. Files that
   container OMP stages and installs, such as touch-hook scripts and eval runtimes, therefore never land in the host
   cache. `XDG_CACHE_HOME=<home>/.cache` is also the default location, so other tools in the session see no change.
+- `<home>/.omp/plugins` joins this list only when the `omp_plugins` role does not resolve; when it resolves, the
+  path is the host's read-write bind.
 
 Bootstrap creates `<home>/.omp`, `<home>/.omp/run`, `<home>/.cache`, and `<home>/.cache/omp` when missing, and gives
 each one that root owns to the host user, without recursion. Docker creates `<home>/.omp` and `<home>/.omp/run` as
@@ -490,7 +510,8 @@ determines whether another can join.
 
 The new implicit volume, the new `omp_state` role, and its launcher-derived lease bind increment the fingerprint
 `schema_version`. Every container created by an older launcher becomes incompatible once, through the normal mismatch
-path.
+path. The optional `omp_plugins` role joins the resolved state mounts the same way; it is absent only where `omp_state`
+is, so the shared-session invariant still holds.
 
 ## Boundaries and Non-Goals
 
@@ -515,7 +536,8 @@ path.
   that forwards nothing (`--no-host-ports`, `common.no_host_ports`, an omitted `host_mcp_channel` role) or does not
   share `omp_state` reads no OMP file for ports. `agents-safe init` reports why it does not add one;
   the launch's own diagnostics report what would fail the launch.
-- Host OMP plugins, named profiles, the root `~/.omp/.env`, and worktrees under `~/.omp/wt` are not shared.
+- Host OMP plugins are shared read-write. Named profiles, the root `~/.omp/.env`, and worktrees under `~/.omp/wt`
+  are not shared.
 - `omp gc` is a host-only operation. Its lock in the agent directory holds a process ID, and a container has its own
   process ID namespace, so a session `omp gc` would break a live host lock. It is not supported through `omp-safe`.
 - OMP's approval modes are OMP's business. The launcher adds no approval flags; the container is the boundary.
