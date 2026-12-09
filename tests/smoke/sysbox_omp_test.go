@@ -26,7 +26,7 @@ else
   report state_write denied
 fi
 if touch /opt/agents-safe/omp/write-probe 2>/dev/null; then report install_write writable; else report install_write readonly; fi
-report manager "$(tr -d ' \n' < /opt/agents-safe/omp/manager.json 2>/dev/null || echo missing)"
+report manager "$(tr -d '\n' < /opt/agents-safe/omp/manager.json 2>/dev/null || echo missing)"
 for name in run/daemon/host.token ssh-control/host.sock; do
   if [[ -e "$HOME/.omp/$name" ]]; then report "visible_$name" yes; else report "visible_$name" no; fi
 done
