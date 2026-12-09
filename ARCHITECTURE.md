@@ -124,6 +124,8 @@ both the module paths and document links.
   [Project-Specific Agent Environments](docs/design-docs/project-environments.md).
 - Container startup, daemon supervision, registration, command wrapping, and idle shutdown changes belong to
   [Go Session Manager](docs/design-docs/go-session-manager.md).
+- Host access to session TCP and UDP services and the `agents-safe show` report belong to
+  [Host Access to Session Services](docs/design-docs/session-service-access.md).
 - Reaching host MCP servers that listen on loopback belongs to
   [Host MCP Access](docs/design-docs/host-mcp-forwarding.md).
 - Runtime or security-boundary changes must update the owning design doc in the same change.

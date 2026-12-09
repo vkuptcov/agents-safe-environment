@@ -1,9 +1,13 @@
 package smoke_test
 
 import (
+	"archive/tar"
 	"archive/zip"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"errors"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -14,6 +18,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/docker/docker/api/types/container"
+	"github.com/docker/docker/api/types/image"
 	"github.com/stretchr/testify/require"
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher"
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher/projectenv"
@@ -80,9 +86,10 @@ func TestSysboxUVHostCacheReuse(t *testing.T) {
 	if os.Getenv(goSmokeEnv) != "1" {
 		t.Skipf("set %s=1 to run the real Sysbox uv cache test", goSmokeEnv)
 	}
-	requireHostUV(t)
+	requireHostPython(t)
 	fixture := newSmokeFixture(t)
 	sharedCache := filepath.Join(fixture.project.hostHome, ".cache", "uv-shared")
+	uv := approvedHostUV(t, fixture.docker)
 	firstEmptyCache := filepath.Join(fixture.project.hostHome, ".cache", "uv-empty-first")
 	secondEmptyCache := filepath.Join(fixture.project.hostHome, ".cache", "uv-empty-second")
 	for _, path := range []string{sharedCache, firstEmptyCache, secondEmptyCache} {
@@ -97,8 +104,8 @@ func TestSysboxUVHostCacheReuse(t *testing.T) {
 
 	hostServer := startLoopbackFileServer(t, indexRoot)
 	hostSeedVenv := filepath.Join(fixture.project.worktree, ".venv-host-seed")
-	createHostUVVenv(t, fixture.project.worktree, sharedCache, hostSeedVenv)
-	installHostUVPackage(t, fixture.project.worktree, sharedCache, hostSeedVenv, hostServer.URL, firstRequirement, false)
+	createHostUVVenv(t, uv, fixture.project.worktree, sharedCache, hostSeedVenv)
+	installHostUVPackage(t, uv, fixture.project.worktree, sharedCache, hostSeedVenv, hostServer.URL, firstRequirement, false)
 	requirePythonValue(t, filepath.Join(hostSeedVenv, "bin", "python"), "uvhostcachepkg", "host-to-container")
 	hostServer.Close(t)
 	require.NoError(t, os.RemoveAll(hostSeedVenv), "native seed environment must be removed before offline reuse")
@@ -137,13 +144,13 @@ func TestSysboxUVHostCacheReuse(t *testing.T) {
 	fixture.docker.waitForContainerRemoval()
 
 	secondControlVenv := filepath.Join(fixture.project.worktree, ".venv-host-empty")
-	createHostUVVenv(t, fixture.project.worktree, secondEmptyCache, secondControlVenv)
-	requireHostUVInstallFailure(t, fixture.project.worktree, secondEmptyCache, secondControlVenv, hostServer.URL, secondRequirement)
+	createHostUVVenv(t, uv, fixture.project.worktree, secondEmptyCache, secondControlVenv)
+	requireHostUVInstallFailure(t, uv, fixture.project.worktree, secondEmptyCache, secondControlVenv, hostServer.URL, secondRequirement)
 	require.NoError(t, os.RemoveAll(secondControlVenv), "native empty control environment must be removed")
 
 	hostReuseVenv := filepath.Join(fixture.project.worktree, ".venv-host-reuse")
-	createHostUVVenv(t, fixture.project.worktree, sharedCache, hostReuseVenv)
-	installHostUVPackage(t, fixture.project.worktree, sharedCache, hostReuseVenv, hostServer.URL, secondRequirement, true)
+	createHostUVVenv(t, uv, fixture.project.worktree, sharedCache, hostReuseVenv)
+	installHostUVPackage(t, uv, fixture.project.worktree, sharedCache, hostReuseVenv, hostServer.URL, secondRequirement, true)
 	requirePythonValue(t, filepath.Join(hostReuseVenv, "bin", "python"), "uvcontainercachepkg", "container-to-host")
 
 	containerColdVenv := filepath.Join(fixture.project.worktree, ".venv-container-cold")
@@ -264,29 +271,57 @@ func writeUVCacheProjectEnvironmentAt(t *testing.T, fixture *smokeFixture, workt
 		"uv-capable project Dockerfile must be written")
 }
 
-func requireHostUV(t *testing.T) {
+// approvedHostUV returns a host copy of the approved image's uv binary. uv versions its cache buckets, so
+// a host uv from another release misses the container's entries by design; reuse in both directions is a
+// property of one release, and the developer's own uv version must not decide the result. The image's uv
+// is a static executable, so it runs on the host as is (owner-approved in docs/dependencies.md).
+func approvedHostUV(t *testing.T, docker *dockerHarness) string {
 	t.Helper()
-	for _, command := range [][]string{{"uv", "--version"}, {"python3", "--version"}} {
-		output, err := exec.Command(command[0], command[1:]...).CombinedOutput()
-		if err != nil {
-			t.Skipf("real uv cache reuse requires host %s: %v\n%s", command[0], err, output)
-		}
-	}
+	pull, err := docker.client.ImagePull(docker.ctx, approvedUVSmokeImage, image.PullOptions{})
+	require.NoError(t, err, "approved uv image must be pullable")
+	_, err = io.Copy(io.Discard, pull)
+	require.NoError(t, errors.Join(err, pull.Close()), "approved uv image pull must complete")
+	created, err := docker.client.ContainerCreate(docker.ctx, &container.Config{
+		Image:  approvedUVSmokeImage,
+		Labels: map[string]string{"agents-safe.smoke": "go"},
+	}, nil, nil, nil, "")
+	require.NoError(t, err, "approved uv extraction container must be created")
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), cleanupTimeout)
+		defer cancel()
+		_ = docker.client.ContainerRemove(ctx, created.ID, container.RemoveOptions{Force: true})
+	})
+	archive, _, err := docker.client.CopyFromContainer(docker.ctx, created.ID, "/usr/local/bin/uv")
+	require.NoError(t, err, "Moby client must read the approved uv binary")
+	defer archive.Close()
+	entries := tar.NewReader(archive)
+	_, err = entries.Next()
+	require.NoError(t, err, "approved uv archive must hold the binary")
+	binary := filepath.Join(t.TempDir(), "uv")
+	file, err := os.OpenFile(binary, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o755)
+	require.NoError(t, err, "host uv copy must be creatable")
+	_, err = io.Copy(file, entries)
+	require.NoError(t, errors.Join(err, file.Close()), "approved uv binary must be copied to the host")
+	version, err := exec.Command(binary, "--version").CombinedOutput()
+	require.NoError(t, err, "approved uv must run on the host: %s", version)
+	fields := strings.Fields(string(version))
+	require.True(t, len(fields) >= 2 && fields[1] == "0.8.14", "host side must run the approved uv release: %s", version)
+	return binary
 }
 
-func createHostUVVenv(t *testing.T, directory, cache, venv string) {
+func createHostUVVenv(t *testing.T, uv, directory, cache, venv string) {
 	t.Helper()
-	runHostUV(t, directory, cache, "venv", "--no-project", "--no-config", "--no-python-downloads", "--python", "python3", venv)
+	runHostUV(t, uv, directory, cache, "venv", "--no-project", "--no-config", "--no-python-downloads", "--python", "python3", venv)
 }
 
-func installHostUVPackage(t *testing.T, directory, cache, venv, indexURL, requirement string, offline bool) {
+func installHostUVPackage(t *testing.T, uv, directory, cache, venv, indexURL, requirement string, offline bool) {
 	t.Helper()
-	runHostUV(t, directory, cache, hostUVInstallArgs(venv, indexURL, requirement, offline)...)
+	runHostUV(t, uv, directory, cache, hostUVInstallArgs(venv, indexURL, requirement, offline)...)
 }
 
-func requireHostUVInstallFailure(t *testing.T, directory, cache, venv, indexURL, requirement string) {
+func requireHostUVInstallFailure(t *testing.T, uv, directory, cache, venv, indexURL, requirement string) {
 	t.Helper()
-	command := exec.Command("uv", hostUVInstallArgs(venv, indexURL, requirement, true)...)
+	command := exec.Command(uv, hostUVInstallArgs(venv, indexURL, requirement, true)...)
 	command.Dir = directory
 	command.Env = uvEnvironment(cache)
 	output, err := command.CombinedOutput()
@@ -302,9 +337,9 @@ func hostUVInstallArgs(venv, indexURL, requirement string, offline bool) []strin
 	return append(args, requirement)
 }
 
-func runHostUV(t *testing.T, directory, cache string, args ...string) {
+func runHostUV(t *testing.T, uv, directory, cache string, args ...string) {
 	t.Helper()
-	command := exec.Command("uv", args...)
+	command := exec.Command(uv, args...)
 	command.Dir = directory
 	command.Env = uvEnvironment(cache)
 	output, err := command.CombinedOutput()
@@ -475,3 +510,10 @@ while [[ ! -e "$release" ]]; do sleep 0.1; done
 uv venv --no-project --no-config --no-python-downloads --python python "$venv"
 uv pip install --no-config --no-build --index-url "$index" --python "$venv/bin/python" "$requirement"
 "$venv/bin/python" -c "import ${requirement%%==*}; print(${requirement%%==*}.VALUE)" > "$report"`
+
+func requireHostPython(t *testing.T) {
+	t.Helper()
+	if output, err := exec.Command("python3", "--version").CombinedOutput(); err != nil {
+		t.Skipf("real uv cache reuse requires host python3: %v\n%s", err, output)
+	}
+}

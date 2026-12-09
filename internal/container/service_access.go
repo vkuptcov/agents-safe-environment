@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-// configureSessionServiceAccess exposes session-local TCP ports to the host without binding them.
+// configureSessionServiceAccess exposes session-local TCP and UDP ports to the host without binding them.
 // Docker is already ready when this runs, so its PREROUTING jump precedes the fallback DNAT rule.
 func configureSessionServiceAccess(
 	ctx context.Context,
@@ -41,10 +41,11 @@ func configureSessionServiceAccess(
 		return fmt.Errorf("route_localnet is not enabled on %q; Docker endpoint sysctl is required", device)
 	}
 
-	rules := []struct {
+	type iptablesRule struct {
 		name string
 		argv []string
-	}{
+	}
+	rules := []iptablesRule{
 		// route_localnet makes the kernel accept any frame arriving on this device for 127.0.0.0/8
 		// and deliver it to a loopback-only listener. That acceptance is independent of the NAT
 		// rules below, so without this guard any container sharing the host bridge can reach the
@@ -53,14 +54,18 @@ func configureSessionServiceAccess(
 		{"filter INPUT loopback guard", []string{
 			"-t", "filter", "-I", "INPUT", "1",
 			"-i", device, "!", "-s", source, "-d", "127.0.0.0/8", "-j", "DROP"}},
-		{"nat INPUT source translation", []string{
-			"-t", "nat", "-A", "INPUT",
-			"-i", device, "-s", source, "-d", "127.0.0.1/32", "-p", "tcp",
-			"-m", "conntrack", "--ctstate", "DNAT", "-j", "SNAT", "--to-source", "127.0.0.1"}},
-		{"nat PREROUTING destination translation", []string{
-			"-t", "nat", "-A", "PREROUTING",
-			"-i", device, "-s", source, "-m", "addrtype", "--dst-type", "LOCAL", "-p", "tcp",
-			"-j", "DNAT", "--to-destination", "127.0.0.1"}},
+	}
+	for _, protocol := range []string{"tcp", "udp"} {
+		rules = append(rules,
+			iptablesRule{"nat INPUT " + protocol + " source translation", []string{
+				"-t", "nat", "-A", "INPUT",
+				"-i", device, "-s", source, "-d", "127.0.0.1/32", "-p", protocol,
+				"-m", "conntrack", "--ctstate", "DNAT", "-j", "SNAT", "--to-source", "127.0.0.1"}},
+			iptablesRule{"nat PREROUTING " + protocol + " destination translation", []string{
+				"-t", "nat", "-A", "PREROUTING",
+				"-i", device, "-s", source, "-m", "addrtype", "--dst-type", "LOCAL", "-p", protocol,
+				"-j", "DNAT", "--to-destination", "127.0.0.1"}},
+		)
 	}
 	for _, rule := range rules {
 		arguments := append([]string{"-w", "2"}, rule.argv...)

@@ -50,6 +50,8 @@ func TestServiceAccessInstallsHostScopedRules(t *testing.T) {
 		"iptables -w 2 -t filter -I INPUT 1 -i eth0 ! -s 172.17.0.1/32 -d 127.0.0.0/8 -j DROP",
 		"iptables -w 2 -t nat -A INPUT -i eth0 -s 172.17.0.1/32 -d 127.0.0.1/32 -p tcp -m conntrack --ctstate DNAT -j SNAT --to-source 127.0.0.1",
 		"iptables -w 2 -t nat -A PREROUTING -i eth0 -s 172.17.0.1/32 -m addrtype --dst-type LOCAL -p tcp -j DNAT --to-destination 127.0.0.1",
+		"iptables -w 2 -t nat -A INPUT -i eth0 -s 172.17.0.1/32 -d 127.0.0.1/32 -p udp -m conntrack --ctstate DNAT -j SNAT --to-source 127.0.0.1",
+		"iptables -w 2 -t nat -A PREROUTING -i eth0 -s 172.17.0.1/32 -m addrtype --dst-type LOCAL -p udp -j DNAT --to-destination 127.0.0.1",
 	}
 	if !reflect.DeepEqual(runner.calls, want) {
 		t.Fatalf("calls =\n%q\nwant\n%q", runner.calls, want)

@@ -592,7 +592,7 @@ func (docker *DockerLauncher) buildSidecarRequest(
 		// A role marker distinct from agents-safe.managed, which stays reserved for session
 		// containers and their discovery filters.
 		[]dockercli.KeyValue{{Key: hostMCPSidecarLabel, Value: "true"}},
-		docker.ownershipLabels(projectRoot),
+		ownershipLabels(docker.HostUID, projectRoot),
 		[]dockercli.KeyValue{
 			{Key: hostMCPLabel, Value: set.Label()},
 			{Key: hostMCPChannelLabel, Value: channel.Generation},
