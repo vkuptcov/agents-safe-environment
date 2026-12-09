@@ -10,7 +10,7 @@ code change complete when practical.
 - Cross-package, launcher, container, or lifecycle changes: run `make test`.
 - Go tooling or lint-configuration changes: run `make lint` and `make test`.
 - Docker image changes: run `make docker-build` in addition to the relevant Go checks. This target also updates the
-  daemon-local Codex, Claude Code, and Cline volumes through their installers.
+  daemon-local Codex, Claude Code, Cline, and OMP volumes through their installers.
 - Product update-path changes: run the matching updater shell syntax check and an ordinary-Docker disposable-volume
   install/read proof in addition to the image build.
 - Documentation-only changes: run `make check-docs`; Go tests are not required unless the task asks for them.
@@ -22,7 +22,7 @@ code change complete when practical.
 go test ./internal/launcher
 go test ./internal/session
 go test ./internal/container
-go test ./cmd/codex-safe ./cmd/claude-safe ./cmd/cline-safe ./cmd/agents-safe-session
+go test ./cmd/codex-safe ./cmd/claude-safe ./cmd/cline-safe ./cmd/omp-safe ./cmd/agents-safe-session
 ```
 
 ## Completion Rules

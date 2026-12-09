@@ -4,7 +4,7 @@ Status: Implemented
 
 Scope:
 
-- the common `codex-safe`, `claude-safe`, `cline-safe`, and `agents-safe` runtime contract on a Linux host;
+- the common `codex-safe`, `claude-safe`, `cline-safe`, `omp-safe`, and `agents-safe` runtime contract on a Linux host;
 - discovery and mounting of the active Git project, linked worktrees, host `.gitconfig`, the resolved Codex home,
   and personal Codex skills;
 - the Codex CLI executable, process environment, argument forwarding, and authentication handoff;
@@ -59,9 +59,9 @@ rewriting repository metadata.
 
 ### Chosen Shape
 
-`codex-safe`, `claude-safe`, `cline-safe`, and `agents-safe` are trusted Go programs running on the host. They validate
-the environment, compute one common bind-mount set, start an ephemeral system container through `sysbox-runc`, and hand
-control to managed foreground processes inside that container.
+`codex-safe`, `claude-safe`, `cline-safe`, `omp-safe`, and `agents-safe` are trusted Go programs running on the host.
+They validate the environment, compute one common bind-mount set, start an ephemeral system container through
+`sysbox-runc`, and hand control to managed foreground processes inside that container.
 
 The launcher resolves the optional Codex state directory from the host's `CODEX_HOME` or operating-system user-home
 API. It does not assume `/home/<user>`, `/Users/<user>`, or a Windows profile path. An existing resolved directory is
@@ -808,6 +808,9 @@ mode.
   container-local `CODEX_HOME` only when the corresponding host mount is present.
 - `claude-safe` executes the independent Claude Code installation from its launcher-managed read-only volume and uses
   either the native split state paths or the validated explicit `CLAUDE_CONFIG_DIR`.
+- `omp-safe` executes the OMP installation from the launcher-managed read-only `agents-safe-omp` volume, shares only
+  the host `~/.omp/agent` state and the session lease directory, and keeps every host OMP runtime endpoint out of the
+  container; see [Safe OMP Integration](omp-safe.md).
 - `agents-safe` executes the requested command only inside the managed container and never through a host shell.
 - Arguments and paths are separate argv elements and are never passed through `eval` or shell reinterpretation.
 - After the final managed command finishes normally, the session does not intentionally leave nested containers
@@ -820,7 +823,7 @@ It also reduces the impact of root access inside the agent environment through t
 
 The trusted computing base includes:
 
-- the host-side Go `codex-safe`, `claude-safe`, `cline-safe`, and `agents-safe` programs;
+- the host-side Go `codex-safe`, `claude-safe`, `cline-safe`, `omp-safe`, and `agents-safe` programs;
 - the container-side Go session manager and its registration protocol;
 - the local Docker Engine and its configuration;
 - Sysbox and the Linux kernel;

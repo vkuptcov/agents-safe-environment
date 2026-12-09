@@ -6,6 +6,7 @@ package launchcli
 
 import (
 	"context"
+	"os"
 
 	"github.com/vkuptcov/agents-safe-environment/internal/cli"
 	"github.com/vkuptcov/agents-safe-environment/internal/gitproject"
@@ -16,9 +17,28 @@ import (
 
 // Dependencies returns the production operations a launcher binary hands to cli.Run.
 func Dependencies() cli.Dependencies {
+	return DependenciesWithGaps(nil)
+}
+
+// ProductGaps returns a product's own configuration gaps of a resolved launch, things `agents-safe init --update`
+// can add. It receives the full host and resolution, which the view cli.Run consumes does not carry: the update
+// extends the configuration before the invocation's overrides, so a gap is judged on that one.
+type ProductGaps func(
+	project gitproject.Project,
+	host launcher.HostEnvironment,
+	resolved launcher.ResolvedProjectConfig,
+) []string
+
+// DependenciesWithGaps is Dependencies for a product whose launch reports its own configuration gaps; nil gaps
+// reports none.
+func DependenciesWithGaps(gaps ProductGaps) cli.Dependencies {
 	return cli.Dependencies{
-		Discover:      gitproject.Discover,
-		ResolveConfig: ResolveConfig,
+		Discover: gitproject.Discover,
+		ResolveConfig: func(
+			project gitproject.Project, defaultImage string, overrides launchplan.Overrides,
+		) (cli.ResolvedConfig, error) {
+			return resolveConfig(project, defaultImage, overrides, gaps)
+		},
 		NewLauncher: func(hostHome string) (cli.Launcher, error) {
 			return launcher.NewDockerLauncher(hostHome)
 		},
@@ -31,6 +51,16 @@ func ResolveConfig(
 	project gitproject.Project,
 	defaultImage string,
 	overrides launchplan.Overrides,
+) (cli.ResolvedConfig, error) {
+	return resolveConfig(project, defaultImage, overrides, nil)
+}
+
+// resolveConfig is ResolveConfig with the product's gaps, when gaps is set, in the view's Gaps.
+func resolveConfig(
+	project gitproject.Project,
+	defaultImage string,
+	overrides launchplan.Overrides,
+	gaps ProductGaps,
 ) (cli.ResolvedConfig, error) {
 	host, err := launcher.ResolveHostEnvironment()
 	if err != nil {
@@ -48,12 +78,25 @@ func ResolveConfig(
 				return projectenv.ProjectConfig{}, err
 			}
 			warnings = resolution.Warnings
+			if overrides.NoHostPortsOverride && overrides.NoHostPorts {
+				// --no-host-ports reads no product file, and the ports would not be forwarded.
+				return config, nil
+			}
+			// The in-memory config is what agents-safe init would write, OMP host ports included, so a config-less
+			// launch forwards them as it forwards product MCP endpoints.
+			ports, err := ProposeGeneratedHostPorts(project, host, config, os.LookupEnv)
+			if err != nil {
+				return projectenv.ProjectConfig{}, err
+			}
+			if ports.Section != nil {
+				config.HostPorts = ports.Section
+			}
 			return config, nil
 		})
 	if err != nil {
 		return cli.ResolvedConfig{}, err
 	}
-	return cli.ResolvedConfig{
+	view := cli.ResolvedConfig{
 		Plan:          resolved.Resolution.Plan,
 		Image:         resolved.Config.Common.Image,
 		Options:       resolved.Options,
@@ -62,7 +105,14 @@ func ResolveConfig(
 		Warnings:      append(warnings, resolved.Warnings...),
 		DefaultRoles:  defaultRoles(resolved.Defaults),
 		HostHome:      host.HomeDir,
-	}, nil
+	}
+	if host.OMPStateUnavailable != "" {
+		view.AbsentRoleCauses = map[projectenv.MountRole]string{projectenv.RoleOMPState: host.OMPStateUnavailable}
+	}
+	if gaps != nil {
+		view.Gaps = gaps(project, host, resolved)
+	}
+	return view, nil
 }
 
 // defaultRoles lists the mount roles this host's default configuration provides.

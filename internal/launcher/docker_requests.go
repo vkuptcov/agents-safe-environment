@@ -85,6 +85,7 @@ func (docker *DockerLauncher) buildCreateRequest(
 			{Key: claudeHomeLabel, Value: mountRoleLabel(plan, projectenv.RoleClaudeHome)},
 			{Key: claudeConfigLabel, Value: mountRoleLabel(plan, projectenv.RoleClaudeConfig)},
 			{Key: clineHomeLabel, Value: mountRoleLabel(plan, projectenv.RoleClineState)},
+			{Key: ompStateLabel, Value: mountRoleLabel(plan, projectenv.RoleOMPState)},
 			{Key: personalSkillsLabel, Value: mountRoleLabel(plan, projectenv.RolePersonalSkills)},
 			// The creation set is recorded. A restart rebuilds the relay from it, reduced to the entries the restarting
 			// launch still resolves, and a join grows from the running relay's own label.
@@ -149,6 +150,11 @@ func (docker *DockerLauncher) buildCreateRequest(
 				Target:   ClineInstallationRoot,
 				ReadOnly: true,
 			},
+			{
+				Source:   OMPInstallationVolume,
+				Target:   OMPInstallationRoot,
+				ReadOnly: true,
+			},
 			{Source: plan.DockerStorage.Volume, Target: launchplan.DockerDataRoot},
 		},
 		Tmpfs:         dockerTmpfsMounts(plan.TmpfsMounts),
@@ -203,6 +209,9 @@ func (docker *DockerLauncher) buildExecRequest(
 			})
 		}
 	}
+	environment = append(environment, dockercli.KeyValue{
+		Key: "XDG_CACHE_HOME", Value: containerXDGCacheHome(docker.HostHome),
+	})
 	environment = append(environment, clineSessionEnvironment(docker.HostHome, ProjectKey(docker.HostUID, plan.ProjectRoot))...)
 	for _, cache := range plan.DependencyCaches {
 		key, err := cache.EnvironmentKey()

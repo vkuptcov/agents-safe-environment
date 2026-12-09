@@ -28,6 +28,7 @@ const (
 	RoleClaudeHome      MountRole = "claude_home"
 	RoleClaudeConfig    MountRole = "claude_config"
 	RoleClineState      MountRole = "cline_state"
+	RoleOMPState        MountRole = "omp_state"
 	RolePersonalSkills  MountRole = "personal_skills"
 	RoleHostMCPChannel  MountRole = "host_mcp_channel"
 	RoleAdditional      MountRole = "additional"
@@ -43,6 +44,7 @@ type ProjectConfig struct {
 	Codex  ProductConfig `toml:"codex"`
 	Claude ProductConfig `toml:"claude"`
 	Cline  ProductConfig `toml:"cline"`
+	OMP    ProductConfig `toml:"omp"`
 	Agents AgentsConfig  `toml:"agents"`
 	// HostPorts maps a name to a host loopback port. A nil map means no layer had the section, so the built-in
 	// default applies; a non-nil map, empty or not, means a section was present.
@@ -139,6 +141,7 @@ const (
 	ProductCodex  Product = "codex"
 	ProductClaude Product = "claude"
 	ProductCline  Product = "cline"
+	ProductOMP    Product = "omp"
 )
 
 // HostPort is one resolved host loopback port and the name that says what it is for.
@@ -159,18 +162,23 @@ func ResolveHostPorts(config ProjectConfig) (ports []HostPort, builtin bool) {
 	if config.HostPorts == nil {
 		return []HostPort{{Name: BuiltinHostPortName, Port: BuiltinHostPort}}, true
 	}
-	ports = make([]HostPort, 0, len(config.HostPorts))
-	for _, name := range slices.Sorted(maps.Keys(config.HostPorts)) {
-		ports = append(ports, HostPort{Name: name, Port: config.HostPorts[name]})
-	}
-	return ports, false
+	return hostPortEntries(config.HostPorts), false
 }
 
-// validateHostPorts checks names, ports, and port uniqueness of a [host_ports] section.
-func validateHostPorts(hostPorts map[string]int) error {
-	owners := make(map[int]string, len(hostPorts))
+// hostPortEntries lists a [host_ports] section as entries sorted by name.
+func hostPortEntries(hostPorts map[string]int) []HostPort {
+	ports := make([]HostPort, 0, len(hostPorts))
 	for _, name := range slices.Sorted(maps.Keys(hostPorts)) {
-		port := hostPorts[name]
+		ports = append(ports, HostPort{Name: name, Port: hostPorts[name]})
+	}
+	return ports
+}
+
+// validateHostPorts checks names, ports, and port uniqueness of [host_ports] entries, in their order.
+func validateHostPorts(ports []HostPort) error {
+	owners := make(map[int]string, len(ports))
+	for _, entry := range ports {
+		name, port := entry.Name, entry.Port
 		if name == "" || strings.IndexFunc(name, nonCanonicalKeyRune) >= 0 {
 			return fmt.Errorf("host_ports name %q must use lowercase letters, digits, and _", name)
 		}
@@ -185,6 +193,15 @@ func validateHostPorts(hostPorts map[string]int) error {
 	return nil
 }
 
+// MountForRole returns the mount entry of role, when config has one.
+func (config ProjectConfig) MountForRole(role MountRole) (MountConfig, bool) {
+	index := slices.IndexFunc(config.Common.Mounts, func(mount MountConfig) bool { return mount.Role == role })
+	if index < 0 {
+		return MountConfig{}, false
+	}
+	return config.Common.Mounts[index], true
+}
+
 // Product returns the launcher section of product. agents-safe has no configured argv.
 func (config ProjectConfig) Product(product Product) ProductConfig {
 	switch product {
@@ -194,6 +211,8 @@ func (config ProjectConfig) Product(product Product) ProductConfig {
 		return config.Claude
 	case ProductCline:
 		return config.Cline
+	case ProductOMP:
+		return config.OMP
 	default:
 		return ProductConfig{}
 	}
@@ -213,6 +232,7 @@ type configOverlay struct {
 	Codex  *productOverlay `toml:"codex"`
 	Claude *productOverlay `toml:"claude"`
 	Cline  *productOverlay `toml:"cline"`
+	OMP    *productOverlay `toml:"omp"`
 	Agents *agentsOverlay  `toml:"agents"`
 	// HostPorts is non-nil when the layer has the section, even an empty one.
 	HostPorts *map[string]int `toml:"host_ports"`
@@ -289,6 +309,18 @@ var configLayers = []configLayer{
 // layer's value while a present list replaces the full list. It also returns one sorted warning per key whose
 // value in a higher layer differs from the value a lower layer set.
 func LoadLayers(projectRoot string, base ProjectConfig) (ProjectConfig, []string, error) {
+	return loadLayers(projectRoot, base, nil)
+}
+
+// LoadLayersWithLocal is LoadLayers with the config.toml content supplied in memory instead of read from disk, so
+// a proposed edit can be checked before it is written. The other layer is still read from projectRoot.
+func LoadLayersWithLocal(projectRoot string, base ProjectConfig, local []byte) (ProjectConfig, []string, error) {
+	return loadLayers(projectRoot, base, map[string][]byte{ConfigName: local})
+}
+
+// loadLayers implements LoadLayers. overrides holds the content of layers supplied in memory, keyed by layer file
+// name; a layer without a key is read from disk.
+func loadLayers(projectRoot string, base ProjectConfig, overrides map[string][]byte) (ProjectConfig, []string, error) {
 	config := cloneConfig(base)
 	if err := Validate(config); err != nil {
 		return ProjectConfig{}, nil, fmt.Errorf("validate project configuration defaults: %w", err)
@@ -296,7 +328,7 @@ func LoadLayers(projectRoot string, base ProjectConfig) (ProjectConfig, []string
 
 	values := make([]map[string]any, len(configLayers))
 	for index, layer := range configLayers {
-		layerValues, err := decodeLayer(projectRoot, layer, &config)
+		layerValues, err := decodeLayer(projectRoot, layer, &config, overrides)
 		if err != nil {
 			return ProjectConfig{}, nil, err
 		}
@@ -315,8 +347,14 @@ func LoadLayers(projectRoot string, base ProjectConfig) (ProjectConfig, []string
 }
 
 // decodeLayer overlays one optional config file on config, validates the result, and returns the file's
-// values keyed by dotted TOML key. An absent file returns no values and leaves config unchanged.
-func decodeLayer(projectRoot string, layer configLayer, config *ProjectConfig) (map[string]any, error) {
+// values keyed by dotted TOML key. An absent file returns no values and leaves config unchanged. Content in
+// overrides stands in for the file.
+func decodeLayer(
+	projectRoot string, layer configLayer, config *ProjectConfig, overrides map[string][]byte,
+) (map[string]any, error) {
+	if data, found := overrides[layer.name]; found {
+		return decodeLayerData(filepath.Join(projectRoot, Directory, layer.name), data, layer, config)
+	}
 	path, exists, err := locateConfigFile(projectRoot, layer.name)
 	if err != nil || !exists {
 		return nil, err
@@ -325,7 +363,11 @@ func decodeLayer(projectRoot string, layer configLayer, config *ProjectConfig) (
 	if err != nil {
 		return nil, fmt.Errorf("read project launcher config %q: %w", path, err)
 	}
+	return decodeLayerData(path, data, layer, config)
+}
 
+// decodeLayerData overlays the content of one config file, named by path in errors, on config.
+func decodeLayerData(path string, data []byte, layer configLayer, config *ProjectConfig) (map[string]any, error) {
 	var overlay configOverlay
 	metadata, err := toml.Decode(string(data), &overlay)
 	if err != nil {
@@ -433,18 +475,61 @@ func EncodeCommon(config ProjectConfig, writer io.Writer) error {
 		Codex  ProductConfig        `toml:"codex"`
 		Claude ProductConfig        `toml:"claude"`
 		Cline  ProductConfig        `toml:"cline"`
+		OMP    ProductConfig        `toml:"omp"`
 		Agents AgentsConfig         `toml:"agents"`
 	}{
-		config.Common.PortableCommonConfig, config.Codex, config.Claude, config.Cline, config.Agents,
+		config.Common.PortableCommonConfig, config.Codex, config.Claude, config.Cline, config.OMP, config.Agents,
 	}, writer)
 }
 
 // EncodeLocal writes the host-specific lists of config in the config.toml shape produced by init, so a new
-// worktree never shadows the shared portable values.
+// worktree never shadows the shared portable values. A [host_ports] section is written only when config has one:
+// init discovers it on this host, so it belongs in config.toml and never in common.toml.
 func EncodeLocal(config ProjectConfig, writer io.Writer) error {
 	return encodeValidated(config, struct {
-		Common HostCommonConfig `toml:"common"`
-	}{config.Common.HostCommonConfig}, writer)
+		Common    HostCommonConfig `toml:"common"`
+		HostPorts map[string]int   `toml:"host_ports,omitempty"`
+	}{config.Common.HostCommonConfig, config.HostPorts}, writer)
+}
+
+// EncodeHostPorts writes a [host_ports] section on its own, in the shape init writes into config.toml.
+func EncodeHostPorts(hostPorts map[string]int, writer io.Writer) error {
+	if err := validateHostPorts(hostPortEntries(hostPorts)); err != nil {
+		return err
+	}
+	if err := toml.NewEncoder(writer).Encode(struct {
+		HostPorts map[string]int `toml:"host_ports"`
+	}{hostPorts}); err != nil {
+		return fmt.Errorf("encode host_ports section: %w", err)
+	}
+	return nil
+}
+
+// HostPortsOrigin names the layer whose [host_ports] section a launch in projectRoot uses: ConfigName,
+// CommonConfigName, or "" when neither layer has one and the built-in port applies. An empty section counts, as it
+// does for LoadLayers.
+func HostPortsOrigin(projectRoot string) (string, error) {
+	for _, layer := range slices.Backward(configLayers) {
+		path, exists, err := locateConfigFile(projectRoot, layer.name)
+		if err != nil {
+			return "", err
+		}
+		if !exists {
+			continue
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return "", fmt.Errorf("read project launcher config %q: %w", path, err)
+		}
+		var tables map[string]any
+		if _, err := toml.Decode(string(data), &tables); err != nil {
+			return "", fmt.Errorf("parse project launcher config %q: %w", path, err)
+		}
+		if _, found := tables["host_ports"]; found {
+			return layer.name, nil
+		}
+	}
+	return "", nil
 }
 
 func encodeValidated(config ProjectConfig, value any, writer io.Writer) error {
@@ -466,14 +551,14 @@ func Validate(config ProjectConfig) error {
 	if config.Common.Image == "" || strings.TrimSpace(config.Common.Image) != config.Common.Image {
 		return errors.New("common.image must be a non-empty trimmed image reference")
 	}
-	for _, product := range []Product{ProductCodex, ProductClaude, ProductCline} {
+	for _, product := range []Product{ProductCodex, ProductClaude, ProductCline, ProductOMP} {
 		for index, arg := range config.Product(product).Arguments {
 			if arg == "" || strings.TrimSpace(arg) != arg || strings.ContainsAny(arg, "\x00\n\r") {
 				return fmt.Errorf("%s.arguments[%d] is not a safe argv element", product, index)
 			}
 		}
 	}
-	if err := validateHostPorts(config.HostPorts); err != nil {
+	if err := validateHostPorts(hostPortEntries(config.HostPorts)); err != nil {
 		return err
 	}
 	for index, mount := range config.Common.Mounts {
@@ -542,6 +627,7 @@ func applyOverlay(config *ProjectConfig, overlay configOverlay) {
 	applyProductOverlay(&config.Codex, overlay.Codex)
 	applyProductOverlay(&config.Claude, overlay.Claude)
 	applyProductOverlay(&config.Cline, overlay.Cline)
+	applyProductOverlay(&config.OMP, overlay.OMP)
 }
 
 func applyProductOverlay(config *ProductConfig, overlay *productOverlay) {
@@ -560,6 +646,7 @@ func cloneConfig(config ProjectConfig) ProjectConfig {
 	config.Codex.Arguments = append([]string(nil), config.Codex.Arguments...)
 	config.Claude.Arguments = append([]string(nil), config.Claude.Arguments...)
 	config.Cline.Arguments = append([]string(nil), config.Cline.Arguments...)
+	config.OMP.Arguments = append([]string(nil), config.OMP.Arguments...)
 	if config.HostPorts != nil {
 		config.HostPorts = maps.Clone(config.HostPorts)
 	}
@@ -611,7 +698,7 @@ func validateMount(index int, mount MountConfig) error {
 func supportedRole(role MountRole) bool {
 	switch role {
 	case RoleHostGitConfig, RolePrimaryCheckout, RoleCommonGitDir, RoleWorktree, RoleCodexHome, RoleClaudeHome,
-		RoleClaudeConfig, RoleClineState,
+		RoleClaudeConfig, RoleClineState, RoleOMPState,
 		RolePersonalSkills, RoleHostMCPChannel, RoleAdditional:
 		return true
 	default:

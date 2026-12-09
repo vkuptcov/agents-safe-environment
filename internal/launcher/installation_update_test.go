@@ -23,6 +23,10 @@ var installationUpdates = map[string]struct {
 		claudeInstallation, "type=volume,source=agents-safe-claude,target=/opt/agents-safe/claude",
 		"/usr/local/bin/claude-safe-update",
 	},
+	"omp": {
+		ompInstallation, "type=volume,source=agents-safe-omp,target=/opt/agents-safe/omp",
+		"/usr/local/bin/omp-safe-update",
+	},
 	"cline": {
 		clineInstallation, "type=volume,source=agents-safe-cline,target=/opt/agents-safe/cline",
 		"/usr/local/bin/cline-safe-update",

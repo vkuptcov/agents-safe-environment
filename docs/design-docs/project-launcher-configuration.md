@@ -6,7 +6,7 @@ Scope:
 
 - the generated `.agents-safe/config.toml` schema;
 - the tracked, portable `.agents-safe/common.toml` layer;
-- project-config and CLI precedence for `codex-safe`, `claude-safe`, `cline-safe`, and `agents-safe`;
+- project-config and CLI precedence for `codex-safe`, `claude-safe`, `cline-safe`, `omp-safe`, and `agents-safe`;
 - `.agents-safe/.gitignore` creation.
 
 Image builds remain owned by [Project-Specific Agent Environments](project-environments.md). Mount topology and
@@ -53,6 +53,7 @@ resolution begins.
 | Codex | `arguments = ['--sandbox', 'danger-full-access']` | Use the Sysbox container as the sandbox boundary. |
 | Claude | `arguments = ['--permission-mode', 'auto']` | Delegate permission decisions to Claude Code's automatic mode. |
 | Cline | `arguments = []` | Run Cline as is. |
+| OMP | `arguments = []` | Run OMP as is; its default approval mode is already `yolo`. |
 | Agents | no default argv | Require a command on every `agents-safe` invocation. |
 | Host ports | no section: `ollama = 11434` | Forward host Ollama; see [the design](host-port-forwarding.md). |
 
@@ -118,6 +119,9 @@ arguments = ["--sandbox", "danger-full-access"]
 arguments = ["--permission-mode", "auto"]
 
 [cline]
+arguments = []
+
+[omp]
 arguments = []
 
 [agents]
@@ -225,15 +229,18 @@ but a host-path change requires the user to update the file rather than silently
 ```
 
 `Dockerfile.sample` is an embedded text resource. `common.toml` is the TOML serialization of the portable typed
-defaults: every `[common]` scalar plus the `[codex]`, `[claude]`, `[cline]`, and `[agents]` sections.
-It never contains `[host_ports]`. `config.toml` is the TOML
-serialization of only the host-specific lists: `common.mounts`, the discovered `common.dependency_caches`, and
-`common.tmpfs_mounts` when set; init never writes portable keys into it, so a new worktree cannot shadow the shared values by default. Each file is created only when missing; an
+defaults: every `[common]` scalar plus the `[codex]`, `[claude]`, `[cline]`, `[omp]`, and `[agents]` sections.
+It never contains `[host_ports]`. `config.toml` is the TOML serialization of the host-specific lists:
+`common.mounts`, the discovered `common.dependency_caches`, and `common.tmpfs_mounts` when set, plus, when init finds
+loopback ports in host OMP configuration, a `[host_ports]` section; init never writes portable keys into it, so a new
+worktree cannot shadow the shared values by default. Each file is created only when missing; an
 existing `common.toml` (for example one checked out from Git) is never rewritten. The two files are handled
 independently: a missing `common.toml` in an already initialized worktree is created from the portable defaults
-without cache discovery, and cache discovery runs only when `config.toml` itself is missing. Init reports each
-created file separately. Initialization reads project and host filesystem state but does not contact Docker or start
-a container.
+without cache discovery. Cache discovery runs only when `config.toml` itself is missing, while OMP port discovery
+also runs when it exists: init then loads the layered configuration, reads the MCP and OMP files, and reports
+available updates without rewriting the file; `agents-safe init --update` applies them (section 7). See
+[Safe OMP Integration](omp-safe.md#6-omp-ports-in-agents-safe-init). Init reports each created file separately.
+Initialization reads project and host filesystem state but does not contact Docker or start a container.
 
 `.agents-safe/.gitignore` contains:
 
@@ -256,6 +263,7 @@ type ProjectConfig struct {
 	Codex  ProductConfig `toml:"codex"`
 	Claude ProductConfig `toml:"claude"`
 	Cline  ProductConfig `toml:"cline"`
+	OMP    ProductConfig `toml:"omp"`
 	Agents AgentsConfig  `toml:"agents"`
 	// HostPorts maps a name to a host loopback port. A nil map means no layer had the section.
 	HostPorts map[string]int `toml:"host_ports"`
@@ -303,7 +311,9 @@ stratallm = 4000
 - Absent section: with no section in either file, the built-in set is `ollama = 11434`.
 - Layering: a section in `config.toml` replaces the section of `common.toml` completely. Entries are not merged by
   name, and a present section replaces the built-in set.
-- Generated files: `agents-safe init` writes the section into neither file.
+- Generated files: `agents-safe init` writes the section into a new `config.toml` only, from the ports it finds in
+  host OMP configuration; it never writes `common.toml`. Plain init never rewrites an existing `config.toml`;
+  `agents-safe init --update` adds entries to it (section 7).
 - Validation: names use lowercase letters, digits, and `_`; ports run from 1 to 65535; two names for one port fail.
 - Fingerprint: the ports are not a fingerprint input. A launch adds a changed list to a live session; see
   [Growing the Forwarded Set](host-port-growth.md).
@@ -392,6 +402,11 @@ override the file for one invocation. Reusable Python downloads remain a separat
 ### 3. File Layering
 
 The base is the complete default `ProjectConfig`, or the config-less generator output when `config.toml` is absent.
+That output is what `agents-safe init` would write, OMP host ports included: a launch without `config.toml` runs OMP
+port discovery ([Safe OMP Integration](omp-safe.md#6-omp-ports-in-agents-safe-init)) and forwards the ports it finds
+with the built-in port, as it forwards product MCP endpoints. A `common.toml` `[host_ports]` section still replaces
+the generated one; a port that leaves out is reported as a configuration gap (section 7). A config-less launch given
+`--no-host-ports` skips the discovery and reads no OMP file.
 Only local `config.toml` presence selects the base: a worktree with just `common.toml` still uses the generator and
 keeps its auto-discovered dependency caches, while an existing `config.toml` suppresses discovery even when it omits
 `dependency_caches`.
@@ -404,8 +419,9 @@ Both files must be regular, non-symlink files, reject unknown keys and keys not 
 form (the TOML decoder otherwise matches names case-insensitively, which would let `[[Common.Mounts]]` slip past
 the rule below and hide overrides from the warnings), and are validated after their overlay; errors name the file. `common.toml` accepts every key except the path-bearing `common.mounts`, `common.tmpfs_mounts`, and
 `common.dependency_caches`, which fail with an error pointing to `config.toml`. The embedded `HostCommonConfig` half
-of `CommonConfig` is the single source of that rule and of the `config.toml` shape `init` writes. `config.toml` accepts every key and may
-override any value set by `common.toml`.
+of `CommonConfig` is the single source of that rule and of the host-specific lists of the `config.toml` shape `init`
+writes; the optional `[host_ports]` table is written beside them from the discovered proposal. `config.toml`
+accepts every key and may override any value set by `common.toml`.
 
 When `config.toml` sets a key to a value different from the one `common.toml` sets, the launcher emits one warning per
 key on `stderr`, in the same pre-Docker diagnostic phase as mount-role warnings. The warnings are part of the
@@ -451,7 +467,7 @@ The creation-time fingerprint is the SHA-256 digest of one versioned canonical s
 
 | Field | Canonical value |
 | --- | --- |
-| `schema_version` | Integer `10`; incremented whenever encoding or implicit creation behavior changes. |
+| `schema_version` | Integer `11`; incremented whenever encoding or implicit creation behavior changes. |
 | `image_reference` | Resolved requested image reference, before resolving or building an immutable image ID. |
 | `image_override` | Explicit `--image` bypasses the project Dockerfile, even when its reference is unchanged. |
 | `mounts` | Ordered physical binds with validated `source`, absolute `target`, and `read_only`. |
@@ -498,6 +514,10 @@ unaffected project's creation contract is unchanged.
 | Field | Canonical value |
 | --- | --- |
 | `tmpfs_mounts` | Ordered target/mode/owned entries from config, proactive root reservation, and `pyvenv.cfg` discovery. |
+
+Schema version 11 adds the implicit read-only `agents-safe-omp` volume, the optional `omp_state` role, and the
+launcher-derived read-write bind of the OMP session-lease directory. Every session created by an earlier launcher
+mismatches once after the upgrade. See [Safe OMP Integration](omp-safe.md#7-shared-session-contract).
 
 Schema version 10 stops hashing the forwarded endpoint set, which a launch can grow after creation, and lets
 `no_host_ports` carry "forwarding disabled": the switch, `common.no_host_ports`, or an omitted `host_mcp_channel` role.
@@ -599,7 +619,7 @@ mounts without weakening their requested access mode. `role` makes validation in
 explains why access exists. Supported roles are:
 
 - `host_git_config`, `primary_checkout`, `common_git_dir`, `worktree`;
-- `codex_home`, `claude_home`, `claude_config`, `personal_skills`, `host_mcp_channel`;
+- `codex_home`, `claude_home`, `claude_config`, `cline_state`, `omp_state`, `personal_skills`, `host_mcp_channel`;
 - `additional` for an explicit user-added mount.
 
 Default roles have one fixed absence policy. `MountConfig.Comment` begins with `Required:` or `Optional:` so the
@@ -615,6 +635,8 @@ logical access modes; normalization may satisfy several logical roles with one p
 | `codex_home` | Host directory exists. | `rw` | Warn and continue. | Otherwise use ephemeral state. |
 | `claude_home` | Complete default state or explicit config directory exists. | `rw` | Warn and continue. | Otherwise use ephemeral Claude state. |
 | `claude_config` | Default `~/.claude.json` exists with `~/.claude`. | `rw` | Warn and continue. | Preserve native global configuration. |
+| `cline_state` | Host `~/.cline` exists. | `rw` | Warn and continue. | Otherwise use ephemeral Cline state. |
+| `omp_state` | Host `~/.omp/agent` exists and host OMP does not use the XDG layout. | `rw` | Warn and continue. | Otherwise use ephemeral OMP state. |
 | `personal_skills` | Skills directory exists. | `ro` | Warn and continue. | Otherwise omit personal skills. |
 | `host_mcp_channel` | Host MCP enabled. | `rw` | Warn and continue. | Project works without forwarded host services. |
 | `additional` | Never generated. | configured `ro` or `rw` | Ignore. | User-requested access only. |
@@ -635,28 +657,42 @@ registry guard remains. For a linked worktree, none of the three serialized role
 `docker inspect` therefore shows the normalized physical result, not necessarily one entry per serialized logical
 role; derived guards intentionally have no TOML role.
 
+One more bind is launcher-derived and has no TOML role: when `omp_state` resolves, the host OMP session-lease
+directory `<canonical ~/.omp>/run/session-owners` is bound `rw` at `<home>/.omp/run/session-owners`, so host and
+session OMP share session leases without sharing the rest of `~/.omp`. See
+[Safe OMP Integration](omp-safe.md#2-omp-state).
+
 The launcher stops when any of the three required project/Git roles is missing because the authoritative file no
 longer describes a complete topology that can be validated and normalized safely. It does not reconstruct a deleted
 role from host discovery. It continues when the loss is limited to an optional host integration; the warning keeps
 that degradation visible rather than silently changing behavior.
 
-Warnings are deterministic one-line diagnostics on `stderr`, emitted after config validation and before any Docker
-inspection, build, or create operation:
+An omitted role is reported on `stderr` with a deterministic one-line text, after config validation and before any
+Docker inspection, build, or create operation. The texts, in this role order:
 
 ```text
-<binary>: warning: mount role "host_git_config" is omitted; host Git identity and includes are unavailable
-<binary>: warning: mount role "codex_home" is omitted; host Codex state is unavailable; using ephemeral state
-<binary>: warning: mount role "claude_home" is omitted; host Claude Code state is unavailable; using ephemeral state
-<binary>: warning: mount role "claude_config" is omitted; host Claude Code global configuration is unavailable
-<binary>: warning: mount role "personal_skills" is omitted; personal skills are unavailable
-<binary>: warning: mount role "host_mcp_channel" is omitted; host MCP forwarding is disabled
+mount role "host_git_config" is omitted; host Git identity and includes are unavailable
+mount role "codex_home" is omitted; host Codex state is unavailable; using ephemeral state
+mount role "claude_home" is omitted; host Claude Code state is unavailable; using ephemeral state
+mount role "claude_config" is omitted; host Claude Code global configuration is unavailable
+mount role "cline_state" is omitted; host Cline state is unavailable; using ephemeral state
+mount role "omp_state" is omitted; host OMP state is unavailable; using ephemeral state
+mount role "personal_skills" is omitted; personal skills are unavailable
+mount role "host_mcp_channel" is omitted; host MCP forwarding is disabled
 ```
 
-Warnings use this role order and print at most once per invocation. If config removes a product-state role present in
-the current default snapshot, all launchers emit its warning because the shared container loses that creation-time
-mount. If the host product state never existed and the default snapshot therefore omitted the role, only its product
-launcher emits the product-specific ephemeral-state warning. Other optional host state absent from the default
-snapshot does not produce a deletion warning.
+The form depends on the cause:
+
+- A role that the current default snapshot holds and the configuration omits is an item of the configuration-gap
+  block of section 7, in every launcher, because the shared container loses that creation-time mount. This covers
+  every role above except a product-state role the host never had.
+- A product-state role that the host never had, so the default snapshot omitted it, is not a gap: only its product
+  launcher prints it, as the warning line `<binary>: warning: <text>`, with a more specific cause appended when the
+  host has one (for example the XDG layout of OMP state).
+- Other optional host state absent from the default snapshot is not reported.
+
+Ordinary warning lines print once per invocation. Gap items print in the block before the launch and again when it
+returns (section 7).
 
 A present mount whose source is stale or invalid is not treated as an omission. It fails closed so a typo or host-path
 change cannot silently broaden or redirect access. Optionality authorizes deletion of the entry, not invalid content.
@@ -695,7 +731,146 @@ read-only as a whole, so it needs no mount of its own. See
 Mount changes apply only when a container is created. A different normalized physical mount plan causes a
 creation-time fingerprint mismatch while the previous container is running.
 
-### 7. Validation and Failure Behavior
+### 7. Configuration Updates
+
+A `config.toml` is a snapshot of the host integrations that existed when init wrote it. A later launcher can offer
+more: a new product's state role (`cline_state`, `omp_state`, and any role added after them), or host ports that OMP
+configuration names. A snapshot is never widened silently. The launcher detects what it would add and tells the
+developer to run one command, `agents-safe init --update`, which adds it.
+
+An update is available for an existing `config.toml` when:
+
+- **mount roles:** an optional managed role is in this host's default snapshot but not in the resolved
+  configuration. These are exactly the roles the launcher reports as omitted in section 6. Required roles are not
+  updates: their absence fails the launch. A role whose present entry is stale or invalid is not an update either: it
+  fails closed as before. A role is offered only when a launch accepts the configuration with it added (see the
+  checks below). All missing roles are tried together first; when that fails, each role is tried in canonical order
+  on top of the roles already kept, and a role that fails is dropped. A configuration a launch already rejects offers
+  no roles;
+- **host ports:** OMP port discovery ([Safe OMP Integration](omp-safe.md#6-omp-ports-in-agents-safe-init)), run over
+  the configuration as it would be with those roles added, proposes ports the worktree does not forward. With
+  `omp_state` among the added roles, its ports are found in the same run.
+
+Where the developer learns about it:
+
+- A product launch reports configuration gaps in one block, printed on standard error after every warning of
+  configuration resolution and immediately before the launcher contacts Docker. The launcher's host-forwarding
+  preflight (MCP discovery, the built-in port) runs after the block and prints its own diagnostics there. A gap is
+  something `agents-safe init --update` can add: an omitted role the host default offers (the `Degradations` of
+  section 6) and, for `omp-safe`, the host ports the update would add from OMP configuration, computed by the same
+  proposal over the configuration the update extends: the layered configuration before the invocation's overrides
+  (see [Safe OMP Integration](omp-safe.md#boundaries-and-non-goals)). There is no port item when forwarding is off
+  for the invocation (`--no-host-ports`, which reads no OMP file) or in that configuration (`common.no_host_ports`,
+  an omitted `host_mcp_channel` role), even when `--no-host-ports=false` turns it on for one invocation: the update
+  adds no port to such a file. These items are not also printed as separate warning lines. The product's own state
+  role that the host never had is not a gap: it keeps its ordinary warning line.
+
+  ```text
+  omp-safe: host configuration is not fully connected:
+    - mount role "omp_state" is omitted; host OMP state is unavailable; using ephemeral state
+    - OMP configuration names host ports this worktree does not forward: strata = 47831 (~/.omp/agent/models.yml)
+  Fix: run "agents-safe init --update" on the host, then start a new session.
+  Press Enter to start anyway, Ctrl-C to cancel.
+  ```
+
+  - When standard input and standard error are both terminals, the launch waits for Enter. Input typed before the
+    block, such as a pasted line or a second Enter, is discarded first (Linux amd64 and arm64; elsewhere it is kept),
+    so only an Enter typed after the prompt confirms. A newline or a carriage return counts as Enter; input after it
+    stays for the agent. Ctrl-C at the prompt ends the launcher before any Docker work, with exit status 130. End of
+    input or a read error cancels, with exit status 1 and the line `<binary>: launch cancelled`.
+  - On such a terminal the header line is bold yellow, before and after the launch, unless `NO_COLOR` is set (to any
+    value) or `TERM` is `dumb` or empty.
+  - Otherwise the block is printed without the last line and without colour, and the launch does not wait.
+  - When the launch returns, after the session ends or fails, the block is printed again without the last line, so it
+    is the last thing on the screen. A launcher that cannot be constructed never reached Docker, and its error line
+    follows the first block without a repeat.
+  - With no gap there is no block, no wait, and no repeat.
+
+  A launch given `--project` names the worktree, so the command updates the worktree that was launched:
+
+  ```text
+  Fix: run "agents-safe init --update --project /work/project" on the host, then start a new session.
+  ```
+
+  The worktree root is one POSIX shell word, so the command can be pasted: it stays bare when it holds only letters,
+  digits, and `_./+-:@%,=`; otherwise it is single-quoted, with each `'` written as `'\''`
+  (`--project '/work/my repo'`). A root that holds `"` is printed without the outer double quotes.
+
+  The block runs no extra check, so it can name a role that `--update` then drops. The Fix line clears a port item
+  unless `config.toml` writes `host_ports` as an inline table or dotted keys: `--update` then refuses and prints
+  the entries to add by hand. A role the developer removed on
+  purpose is a gap on every launch and makes an interactive launch wait each time.
+- `agents-safe init` on a worktree whose `config.toml` exists prints the available updates and the command, and does
+  not change the file:
+
+  ```text
+  Updates available for .agents-safe/config.toml:
+    mount roles: cline_state, omp_state
+    host_ports: strata = 47831
+  Run "agents-safe init --update" to apply them.
+  ```
+
+  When the ports would replace a `common.toml` `[host_ports]` section, the `host_ports` line says so. Nothing is
+  printed when nothing is available.
+- `agents-safe init`, with or without `--update`, prints one line on standard output for each dropped role, because
+  it explains why the role is not offered:
+
+  ```text
+  mount role "cline_state" cannot be added: conflicting mounts for target "~/.cline"
+  ```
+
+  Paths below the home directory are written in the `~/` form.
+
+The checks a launch applies, used for the roles offered and for the result of `--update`: the configuration resolves
+to a launch plan, and it passes the read-only part of a new session's host-forwarding preflight. That part reads the
+MCP sources the plan enables, as a launch does, and validates the creation set they form with `[host_ports]`. When
+that set needs the host MCP channel, as a cold launch decides it (discovered MCP endpoints, or `[host_ports]` entries
+other than the built-in port alone), the channel must be available to the terminal that runs init; otherwise the
+check fails with the launch's own error, for example `XDG_RUNTIME_DIR is not set ...`. A role whose addition makes
+the channel required is then dropped with that cause, and `--update` on a configuration that already needs it fails.
+An empty set or the built-in port alone does not need the channel: a cold launch only warns, and the check passes.
+
+`agents-safe init --update`:
+
+- creates missing files exactly as `agents-safe init` does. A `config.toml` it creates holds everything already, so
+  the flag changes only an existing file;
+- appends each missing role as a `[[common.mounts]]` block at the end of `config.toml`, in the same shape init writes,
+  in the canonical role order. Existing entries, other sections, comments, and formatting are not changed;
+- for host ports: when `config.toml` has no `[host_ports]` table, appends the complete proposed section, built-in
+  `ollama` included as an explicit entry; when it has one, inserts the new `name = port` lines directly after its
+  header and keeps the existing lines. The header may quote the key (`["host_ports"]`, `['host_ports']`) and carry a
+  comment. Inserted lines copy the indentation of the table's first key line, or init's two spaces when the table
+  has no key; appended blocks and sections use init's encoder shape. New lines end in CRLF when the file's first
+  line does;
+- checks before writing, in two steps. The configuration with the update merged in memory must pass the checks a
+  launch applies. When it does not, nothing is written and the command fails with the cause alone: adding the blocks
+  by hand would fail the same way. The edited text must then load with the other layer to that configuration. A file
+  whose text cannot be extended, for example one that writes `mounts` or `host_ports` as an inline value or dotted
+  keys, is not changed; the command fails and prints the blocks to add by hand. For a `host_ports` value without a
+  header line the port entries are introduced as entries to add to the existing `host_ports` value;
+- writes `config.toml` atomically, keeping its mode. A symlink or non-regular file is refused, as for loading;
+- prints what it added, and, when it added mount roles:
+
+  ```text
+  The added mounts need a new container: a launch fails on the old one while its sessions run, and a kept container must be removed after they end.
+  ```
+
+  Mounts are a creation-fingerprint input, so a launch into a running session of the worktree fails the fingerprint
+  check, and a container kept with `keep_container` must be removed with `docker rm`;
+- with nothing to add, prints that `config.toml` is up to date, but only when the file passes the checks a launch
+  applies: a configuration a launch rejects fails the command with the same cause, also when port discovery was
+  skipped because of it. "Up to date" is not printed after a dropped role, or after a port discovery skip that hid a
+  port for another reason (for example no usable `XDG_RUNTIME_DIR`): the drop line or the skip line is the result;
+- inside a session, where `.agents-safe` is mounted read-only, any write fails with `EROFS`, including creating a
+  missing auxiliary file such as `Dockerfile.sample`. The error is
+  `cannot update .agents-safe/<file>: <cause>; run "agents-safe init --update" on the host`. A permission error
+  (`EACCES`) on the host is reported as the plain cause, without the hint.
+
+`--host-caches` keeps its meaning for a created `config.toml`; dependency caches of an existing file are not updated.
+A role the developer removed on purpose is offered again by every launch and every init; there is no list of declined
+roles.
+
+### 8. Validation and Failure Behavior
 
 The config must be a regular, non-symlink TOML file. Unknown or non-lowercase keys, invalid types, an empty image, unsafe product argv,
 missing required mount roles, and invalid present mounts fail before Docker launch. Missing degradable roles emit
@@ -740,6 +915,18 @@ code.
 - Derived guard tests cover an absent registry, invalid linked GitDir topology, nearest-ancestor mode transitions,
   symlink-aware configured-source checks, and cache/tmpfs overlap rejection.
 - An invalid or stale mount snapshot fails before Docker creation.
+- Configuration gaps at launch: the block lists only omitted roles the host default offers and product gaps, after
+  every other warning and before Docker; it waits for Enter only with terminal stdin and stderr; Ctrl-C and end of
+  input cancel before Docker; it repeats after the launch returns; no gap prints nothing; the `Fix:` command carries
+  `--project` when the launch had it, shell-quoted when the root needs it.
+- Configuration updates: init on an existing `config.toml` lists
+  available roles and ports, prints a line for each role whose addition fails resolution, the MCP preflight, or a
+  required channel this terminal cannot make (not for the built-in port alone), and leaves the file unchanged;
+  `--update` appends roles in canonical order, appends or extends `[host_ports]` (bare and quoted headers,
+  indentation, CRLF), preserves existing text byte for byte, refuses inline values with hand-add blocks (also over a
+  `common.toml` section), refuses symlinks and a result a launch rejects without blocks, fails on a current
+  configuration a launch rejects, does not say "up to date" after a hiding skip, keeps the file mode, is idempotent,
+  and names the host only for `EROFS` from either writer.
 - Creation-time fingerprints are stable, exclude comments and command argv, and cover every immutable config field.
 - Schema version 4 fingerprints include canonical cache entries and both implicit product volumes; since schema 10
   the host-MCP endpoint set is not hashed. Product argv and executable versions remain excluded.
@@ -759,8 +946,10 @@ host with Sysbox.
 
 The authoritative ownership map is in [Architecture](../../ARCHITECTURE.md#core-modules). This design changes:
 
-- `cmd/agents-safe/`, `cmd/codex-safe/`, and `cmd/claude-safe/`: launcher-specific typed defaults;
-- `internal/cli/`: config and explicit-CLI precedence;
+- `cmd/agents-safe/`, `cmd/codex-safe/`, and `cmd/claude-safe/`: launcher-specific typed defaults; `agents-safe init
+  --update`;
+- `internal/launchcli/`: configuration update detection and application;
+- `internal/cli/`: config and explicit-CLI precedence; the launch configuration-gap block;
 - `internal/launcher/projectenv/`: initialization, TOML loading, and project-config validation;
 - `internal/launcher/launchplan/`: required mount-role validation;
 - `internal/launcher/`: image, mount, host-MCP, and command application.

@@ -1,12 +1,13 @@
 # Save Development Environment for Agents
 
-Run Codex, Claude Code, Cline, or ordinary development commands in an isolated Docker environment for the Git project
-you are already in. Install once; normal projects need no configuration.
+Run Codex, Claude Code, Cline, OMP, or ordinary development commands in an isolated Docker environment for the Git
+project you are already in. Install once; normal projects need no configuration.
 
 ```bash
 codex-safe                 # open Codex
 claude-safe                # open Claude Code
 cline-safe                 # open Cline; host Ollama is reachable through the default host port
+omp-safe                   # open OMP
 agents-safe bash           # open a shell
 agents-safe make test      # run a project command
 ```
@@ -204,6 +205,23 @@ Host `~/.cline` is shared, including providers, MCP settings, rules, and session
 index, tasks, schedules, hub state) are kept per project under `~/.cline/data/agents-safe/`, so a container Cline
 never interferes with host Cline. `cline-safe update` refreshes the shared Linux Cline installation.
 
+### OMP
+
+Start OMP:
+
+```bash
+omp-safe
+omp-safe -- --model <name>
+```
+
+Host `~/.omp/agent` is shared, including settings, `models.yml`, `mcp.json`, logins, skills, and session
+transcripts; session leases are shared too, so host and container OMP never write one session at once. Other host OMP
+state, such as the daemon, collaboration, and SSH control sockets, stays outside the container. OMP runs from a
+read-only managed installation, and `omp-safe update` refreshes it. OMP seals logins in the host keyring by
+default, which a session cannot read; set `auth.encrypt: false` in `~/.omp/agent/config.yml` and start host OMP
+once, or `omp-safe` warns about it. `agents-safe init` proposes the loopback ports found in your OMP model
+configuration as `[host_ports]` entries; see below.
+
 ### Host ports
 
 To forward other host services, such as a model gateway, list them by name in `.agents-safe/common.toml` (shared with
@@ -256,6 +274,13 @@ agents-safe init
 
 The command does not start Docker or overwrite existing content. Its default `--host-caches=auto` mode records any
 existing Go and uv caches; use `--host-caches=none` when you want no host dependency caches.
+
+Run `agents-safe init` again to check an existing `config.toml`. It lists the mount roles this host now offers
+that the file lacks, for example after you install Cline or OMP, and new host ports from OMP configuration, without
+changing the file. `agents-safe init --update` appends them and keeps the existing text. A launch lists such gaps
+(omitted roles, and for `omp-safe` the OMP ports this worktree does not forward) in one block with the command; on a
+terminal it then waits for Enter, and Ctrl-C cancels. See
+[Configuration Updates](docs/design-docs/project-launcher-configuration.md#7-configuration-updates).
 
 | Generated file | Purpose | Commit it? |
 | --- | --- | --- |

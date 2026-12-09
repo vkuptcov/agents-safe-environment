@@ -11,8 +11,6 @@ import (
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher/projectenv"
 )
 
-const defaultImage = "agents-safe-mvp:local"
-
 const usage = `Usage: claude-safe update
        claude-safe [--project PATH] [--image REF] [--no-host-ports] [--use-host-python-venv] [--keep-container] [--docker-storage MODE] [--force-exec] [-- CLAUDE ARG...]
 
@@ -37,7 +35,7 @@ func config() cli.Config {
 	return cli.Config{
 		Name:         "claude-safe",
 		Product:      projectenv.ProductClaude,
-		DefaultImage: defaultImage,
+		DefaultImage: launcher.DefaultImage,
 		Usage:        usage,
 		UpdateUsage:  updateUsage,
 		BuildCommand: launcher.ClaudeCommand,

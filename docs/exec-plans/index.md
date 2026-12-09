@@ -32,6 +32,9 @@ Use [README.md](README.md) for lifecycle rules, required sections, and the reusa
 
 ## Completed
 
+- [Launch Configuration-Gap Block](completed/2026-12-08-launch-gap-block-exec-plan.md)
+- [Configuration Updates](completed/2026-12-08-config-updates-exec-plan.md)
+- [Safe OMP Integration](completed/2026-12-08-omp-safe-exec-plan.md)
 - [Host Port Forwarding](completed/2026-12-04-host-port-forwarding-exec-plan.md)
 - [cline-safe with Host Ollama](completed/2026-10-28-cline-safe-ollama-exec-plan.md)
 - [Shared Project Config (`common.toml`)](completed/2026-10-07-shared-common-config-exec-plan.md)

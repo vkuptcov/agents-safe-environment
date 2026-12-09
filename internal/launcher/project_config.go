@@ -1,6 +1,7 @@
 package launcher
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
 
@@ -17,12 +18,20 @@ type HostEnvironment struct {
 	ClaudeConfigDir  string
 	ClaudeConfigFile string
 	ClineHome        string
-	PersonalSkills   string
+	// OMPAgentDir is the canonical host ~/.omp/agent; empty when absent or when the host uses the XDG layout.
+	OMPAgentDir string
+	// OMPStateUnavailable names why OMPAgentDir is empty on an XDG host; it is empty otherwise.
+	OMPStateUnavailable string
+	PersonalSkills      string
 }
 
 // ResolvedProjectConfig is the complete configuration and physical mount contract for one invocation.
 type ResolvedProjectConfig struct {
-	Config     projectenv.ProjectConfig
+	// Config is the layered configuration with the invocation's overrides applied: what this launch runs with.
+	Config projectenv.ProjectConfig
+	// Layered is the layered configuration before the invocation's overrides: what the configuration files (or the
+	// config-less default) say, and what `agents-safe init --update` extends.
+	Layered    projectenv.ProjectConfig
 	Defaults   projectenv.ProjectConfig
 	Resolution launchplan.Resolution
 	Options    launchplan.Options
@@ -71,6 +80,7 @@ func ResolveProjectConfig(
 	if err != nil {
 		return ResolvedProjectConfig{}, err
 	}
+	layered := config
 	if overrides.ImageOverride {
 		config.Common.Image = overrides.Image
 	}
@@ -89,10 +99,11 @@ func ResolveProjectConfig(
 	hostPorts, hostPortsBuiltin := projectenv.ResolveHostPorts(config)
 	resolution, err := launchplan.ResolveWithHostHome(project, defaults, config, host.HomeDir)
 	if err != nil {
-		return ResolvedProjectConfig{}, err
+		return ResolvedProjectConfig{}, WithOMPStateCause(err, host)
 	}
 	return ResolvedProjectConfig{
 		Config:     config,
+		Layered:    layered,
 		Defaults:   defaults,
 		Resolution: resolution,
 		Options: launchplan.Options{
@@ -106,6 +117,20 @@ func ResolveProjectConfig(
 		Warnings: warnings,
 	}, nil
 }
+
+// WithOMPStateCause adds the host's reason to a resolution error for an explicit omp_state role the host default
+// lacks, so the developer learns why the role is unavailable rather than only that it is. Other errors are returned
+// unchanged.
+func WithOMPStateCause(err error, host HostEnvironment) error {
+	var unavailable *launchplan.UnavailableRoleError
+	if errors.As(err, &unavailable) && unavailable.Role == projectenv.RoleOMPState && host.OMPStateUnavailable != "" {
+		return fmt.Errorf("%w: %s", err, host.OMPStateUnavailable)
+	}
+	return err
+}
+
+// DefaultImage is the container image the launcher binaries use when neither --image nor configuration selects one.
+const DefaultImage = "agents-safe-mvp:local"
 
 // DefaultProjectConfig returns the full typed snapshot generated for one project and host environment.
 func DefaultProjectConfig(
@@ -183,6 +208,14 @@ func DefaultProjectConfig(
 			Comment: "Optional: persist host Cline state.",
 		})
 	}
+	if host.OMPAgentDir != "" {
+		mounts = append(mounts, projectenv.MountConfig{
+			Role:    projectenv.RoleOMPState,
+			Source:  host.OMPAgentDir,
+			Target:  containerOMPAgentDir(host.HomeDir),
+			Comment: "Optional: persist host OMP agent state.",
+		})
+	}
 	if host.PersonalSkills != "" {
 		mounts = append(mounts, projectenv.MountConfig{
 			Role:     projectenv.RolePersonalSkills,
@@ -231,6 +264,7 @@ func validateHostEnvironment(host HostEnvironment) error {
 		{"host Claude config directory", host.ClaudeConfigDir},
 		{"host Claude global config", host.ClaudeConfigFile},
 		{"host Cline state", host.ClineHome},
+		{"host OMP agent state", host.OMPAgentDir},
 		{"personal skills", host.PersonalSkills},
 	} {
 		if value.path == "" {

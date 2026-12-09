@@ -12,6 +12,8 @@ Use [README.md](README.md) for design-doc format and maintenance rules.
   and coexistence with Codex in one project container.
 - [Safe Cline Integration](cline-safe.md): Cline product launcher, hub isolation, managed installation and updates,
   and Cline MCP endpoints in the shared session.
+- [Safe OMP Integration](omp-safe.md): OMP product launcher, isolation of its daemon and runtime files, managed
+  installation and updates, and OMP MCP endpoints and provider ports in the shared session.
 - [Go Session Manager for Shared Agent Containers](go-session-manager.md): container-local registration,
   supervision, command execution, and idle shutdown.
 - [Host MCP Access from Shared Agent Containers](host-mcp-forwarding.md): Codex-plus-Claude discovery of loopback MCP

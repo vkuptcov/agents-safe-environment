@@ -29,3 +29,13 @@ func IsTerminal(reader io.Reader) bool {
 	)
 	return errno == 0
 }
+
+// DiscardInput drops the input queued on reader when it is a terminal, so a prompt that follows is answered only by
+// what is typed after it. Input of any other reader is left alone. A failed flush is ignored: the prompt then reads
+// queued input, as it would without the call.
+func DiscardInput(reader io.Reader) {
+	if !IsTerminal(reader) {
+		return
+	}
+	discardInput(reader.(*os.File).Fd())
+}

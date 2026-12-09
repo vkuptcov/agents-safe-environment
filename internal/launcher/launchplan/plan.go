@@ -116,6 +116,10 @@ type Plan struct {
 	// an agent working in the writable worktree cannot edit what the next host launch reads. Cold creation
 	// materializes it when absent; it is already represented in Mounts.
 	LauncherConfigDir string
+	// OMPLeaseDir is the host directory behind the read-write session-lease bind that exists only with omp_state.
+	// OMP keeps its live session leases there, beside the agent directory rather than inside it. Cold creation and
+	// restart materialize it with mode 0700; it is already represented in Mounts.
+	OMPLeaseDir string
 }
 
 // DependencyCache is the ordered, validated dependency-cache routing contract.
@@ -150,21 +154,31 @@ type Degradation struct {
 	Role projectenv.MountRole
 }
 
+// UnavailableRoleError reports a configured role that the host default does not provide. It is a type so a
+// caller can append the host-specific cause without parsing the message.
+type UnavailableRoleError struct {
+	Role projectenv.MountRole
+}
+
+func (err *UnavailableRoleError) Error() string {
+	return fmt.Sprintf("mount role %q is unavailable in this host default", err.Role)
+}
+
 // Resolution is the role-validated physical launch plan and its optional-role degradations.
 type Resolution struct {
 	Plan         Plan
 	Degradations []Degradation
 }
 
-// degradableRoleOrder is the canonical warning order for the optional roles the resolver may report
-// as omitted. It is the single source of truth for both the Resolve degradation list and the CLI's
-// output ordering, so the two cannot drift.
+// degradableRoleOrder is the canonical order of the optional roles the resolver may report as omitted. Resolve
+// lists Degradations in this order, and the CLI prints them as gap items in the order it receives them.
 var degradableRoleOrder = []projectenv.MountRole{
 	projectenv.RoleHostGitConfig,
 	projectenv.RoleCodexHome,
 	projectenv.RoleClaudeHome,
 	projectenv.RoleClaudeConfig,
 	projectenv.RoleClineState,
+	projectenv.RoleOMPState,
 	projectenv.RolePersonalSkills,
 	projectenv.RoleHostMCPChannel,
 }
@@ -183,6 +197,8 @@ func DegradationMessage(role projectenv.MountRole) string {
 		return "mount role \"claude_config\" is omitted; host Claude Code global configuration is unavailable"
 	case projectenv.RoleClineState:
 		return "mount role \"cline_state\" is omitted; host Cline state is unavailable; using ephemeral state"
+	case projectenv.RoleOMPState:
+		return "mount role \"omp_state\" is omitted; host OMP state is unavailable; using ephemeral state"
 	case projectenv.RolePersonalSkills:
 		return "mount role \"personal_skills\" is omitted; personal skills are unavailable"
 	case projectenv.RoleHostMCPChannel:
@@ -190,35 +206,6 @@ func DegradationMessage(role projectenv.MountRole) string {
 	default:
 		return fmt.Sprintf("mount role %q is omitted", role)
 	}
-}
-
-// AppendAbsentDegradation inserts a synthetic degradation for role into an already-ordered degradation list at
-// its canonical position. A product launcher reports its own state role this way when the host never had that
-// state, a condition Resolve does not treat as a degradation because no default role was omitted.
-func AppendAbsentDegradation(degradations []Degradation, role projectenv.MountRole) []Degradation {
-	rank := degradableRank(role)
-	result := make([]Degradation, 0, len(degradations)+1)
-	inserted := false
-	for _, degradation := range degradations {
-		if !inserted && degradableRank(degradation.Role) > rank {
-			result = append(result, Degradation{Role: role})
-			inserted = true
-		}
-		result = append(result, degradation)
-	}
-	if !inserted {
-		result = append(result, Degradation{Role: role})
-	}
-	return result
-}
-
-func degradableRank(role projectenv.MountRole) int {
-	for index, candidate := range degradableRoleOrder {
-		if candidate == role {
-			return index
-		}
-	}
-	return len(degradableRoleOrder)
 }
 
 // MountForRole returns the physical bind that satisfies one retained filesystem role.
@@ -231,6 +218,22 @@ func (plan Plan) MountForRole(role projectenv.MountRole) (BindMount, bool) {
 		}
 	}
 	return BindMount{}, false
+}
+
+// HostPathForRole maps a fixed container path to its host path through the bind that carries the role.
+// Normalization may absorb a role into an ancestor bind, so the bind's source is not the role's own directory;
+// the container path is made relative to the bind's target and joined to its source. It reports false when the
+// role is absent or the path lies outside the carrying bind.
+func (plan Plan) HostPathForRole(role projectenv.MountRole, containerPath string) (string, bool) {
+	mount, found := plan.MountForRole(role)
+	if !found {
+		return "", false
+	}
+	relative, err := filepath.Rel(mount.Target, containerPath)
+	if err != nil || !filepath.IsLocal(relative) {
+		return "", false
+	}
+	return filepath.Join(mount.Source, relative), true
 }
 
 type rolePolicy struct {
@@ -246,8 +249,21 @@ var managedRolePolicies = map[projectenv.MountRole]rolePolicy{
 	projectenv.RoleClaudeHome:      {},
 	projectenv.RoleClaudeConfig:    {},
 	projectenv.RoleClineState:      {},
+	projectenv.RoleOMPState:        {},
 	projectenv.RolePersonalSkills:  {},
 	projectenv.RoleHostMCPChannel:  {},
+}
+
+// hostOMPLeaseDir returns the session-lease directory host OMP uses. The role target is the host path
+// <home>/.omp/agent, because the container home is the host home path. Host OMP derives the directory from ~/.omp
+// itself, never from the agent directory, so a symlinked ~/.omp/agent must not move it beside the link target.
+func hostOMPLeaseDir(agentTarget string) (string, error) {
+	root := filepath.Dir(agentTarget)
+	canonical, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", fmt.Errorf("resolve host OMP directory %q: %w", root, err)
+	}
+	return filepath.Join(canonical, "run", "session-owners"), nil
 }
 
 // Resolve validates the typed logical mount snapshot and converts it into an ordered physical plan. Defaults define
@@ -298,7 +314,7 @@ func ResolveWithHostHome(
 			continue
 		}
 		if !defaultPresent {
-			return Resolution{}, fmt.Errorf("mount role %q is unavailable in this host default", role)
+			return Resolution{}, &UnavailableRoleError{Role: role}
 		}
 		if !sameManagedMount(defaultMount, mount) {
 			return Resolution{}, fmt.Errorf("mount role %q differs from the host-specific default", role)
@@ -336,6 +352,19 @@ func ResolveWithHostHome(
 	logical = append(logical, logicalMount{mount: BindMount{
 		Source: launcherConfig, Target: launcherConfig, ReadOnly: true,
 	}})
+	// The lease directory is the one host OMP uses, so OMP can write its session leases without any other part of
+	// ~/.omp being mounted.
+	ompLeaseDir := ""
+	if ompState, present := configRoles[projectenv.RoleOMPState]; present {
+		ompLeaseDir, err = hostOMPLeaseDir(ompState.Target)
+		if err != nil {
+			return Resolution{}, err
+		}
+		logical = append(logical, logicalMount{mount: BindMount{
+			Source: ompLeaseDir,
+			Target: filepath.Join(filepath.Dir(ompState.Target), "run", "session-owners"),
+		}})
+	}
 	if project.Linked {
 		logical = append(logical, logicalMount{mount: BindMount{
 			Source: project.GitDir, Target: project.GitDir,
@@ -389,6 +418,7 @@ func ResolveWithHostHome(
 			TmpfsMounts:         tmpfsMounts,
 			WorktreeRegistryDir: worktreeRegistry,
 			LauncherConfigDir:   launcherConfig,
+			OMPLeaseDir:         ompLeaseDir,
 		},
 		Degradations: degradations,
 	}, nil

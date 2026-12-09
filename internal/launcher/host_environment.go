@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher/launchplan"
+	"github.com/vkuptcov/agents-safe-environment/internal/launcher/ompconfig"
 )
 
 // HostEnvironmentInputs supplies the Docker-free host lookups used to resolve project configuration and initialization.
@@ -57,6 +58,12 @@ func resolveHostEnvironment(inputs HostEnvironmentInputs) (HostEnvironment, erro
 		return HostEnvironment{}, err
 	}
 	environment.ClineHome = clineHome
+	ompAgentDir, ompUnavailable, err := resolveOptionalOMPState(environment.HomeDir, inputs.LookupEnv)
+	if err != nil {
+		return HostEnvironment{}, err
+	}
+	environment.OMPAgentDir = ompAgentDir
+	environment.OMPStateUnavailable = ompUnavailable
 	personalSkills, err := resolveOptionalPersonalSkills(environment.HomeDir)
 	if err != nil {
 		return HostEnvironment{}, err
@@ -65,6 +72,42 @@ func resolveHostEnvironment(inputs HostEnvironmentInputs) (HostEnvironment, erro
 		environment.PersonalSkills = personalSkills
 	}
 	return environment, nil
+}
+
+// resolveOptionalOMPState returns the canonical ~/.omp/agent directory, or a cause when the host keeps OMP data in
+// the XDG layout. OMP applies the same test: XDG_DATA_HOME or XDG_STATE_HOME is set and <value>/omp exists. Then its
+// credentials and sessions live outside ~/.omp/agent, so sharing that directory alone would half-share the state.
+// Host PI_* variables and OMP_PROFILE are deliberately not honored; only the default directory is shared.
+func resolveOptionalOMPState(home string, lookupEnv func(string) (string, bool)) (string, string, error) {
+	for _, name := range []string{"XDG_DATA_HOME", "XDG_STATE_HOME"} {
+		value := strings.TrimSpace(ompHostEnvironmentValue(home, name, lookupEnv))
+		if value == "" {
+			continue
+		}
+		if info, err := os.Stat(filepath.Join(value, "omp")); err == nil && info.IsDir() {
+			return "", fmt.Sprintf("host OMP keeps its data in the XDG layout (%s/omp exists)", value), nil
+		}
+	}
+	path, _, err := canonicalOptionalDirectory("OMP agent state", filepath.Join(home, ".omp", "agent"))
+	return path, "", err
+}
+
+// ompHostEnvironmentValue returns the value host OMP sees for a variable: a non-empty launcher value, else the first
+// non-empty value in OMP's host-level .env files, in OMP's order. OMP applies a file value only while the variable
+// is still empty, and an unreadable file contributes nothing. The project .env is left out: host OMP reads the one
+// of whatever directory it starts in, so it cannot decide where the host keeps OMP's data.
+func ompHostEnvironmentValue(home, name string, lookupEnv func(string) (string, bool)) string {
+	if value, _ := lookupEnv(name); value != "" {
+		return value
+	}
+	for _, path := range []string{
+		filepath.Join(home, ".omp", "agent", ".env"), filepath.Join(home, ".omp", ".env"), filepath.Join(home, ".env"),
+	} {
+		if values, err := ompconfig.ReadDotEnv(path); err == nil && values[name] != "" {
+			return values[name]
+		}
+	}
+	return ""
 }
 
 // resolveOptionalClaudeState returns either one explicit CLAUDE_CONFIG_DIR or the complete pair of

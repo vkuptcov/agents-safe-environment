@@ -11,8 +11,6 @@ import (
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher/projectenv"
 )
 
-const defaultImage = "agents-safe-mvp:local"
-
 const usage = `Usage: cline-safe update
        cline-safe [--project PATH] [--image REF] [--no-host-ports] [--use-host-python-venv] [--keep-container] [--docker-storage MODE] [--force-exec] [-- CLINE ARG...]
 
@@ -37,7 +35,7 @@ func config() cli.Config {
 	return cli.Config{
 		Name:         "cline-safe",
 		Product:      projectenv.ProductCline,
-		DefaultImage: defaultImage,
+		DefaultImage: launcher.DefaultImage,
 		Usage:        usage,
 		UpdateUsage:  updateUsage,
 		BuildCommand: launcher.ClineCommand,

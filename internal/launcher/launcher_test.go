@@ -641,6 +641,8 @@ type fakeCommandRunner struct {
 	combinedCalls [][]string
 	runCalls      [][]string
 	runErrors     []error
+	// beforeCombined, when set, observes each combined-output call before it is answered.
+	beforeCombined func(arguments []string)
 }
 
 func (runner *fakeCommandRunner) CombinedOutput(_ context.Context, name string, arguments ...string) ([]byte, error) {
@@ -653,6 +655,9 @@ func (runner *fakeCommandRunner) CombinedOutput(_ context.Context, name string, 
 		return []byte(runner.psOutput), runner.psError
 	}
 	runner.combinedCalls = append(runner.combinedCalls, append([]string{name}, arguments...))
+	if runner.beforeCombined != nil {
+		runner.beforeCombined(arguments)
+	}
 	if len(runner.outputs) == 0 {
 		return nil, errors.New("unexpected CombinedOutput call")
 	}
@@ -675,3 +680,96 @@ type fakeExitError struct{ code int }
 
 func (err fakeExitError) Error() string { return "exit failure" }
 func (err fakeExitError) ExitCode() int { return err.code }
+
+func TestColdCreateMaterializesOMPLeaseDir(t *testing.T) {
+	containerID := strings.Repeat("6", 64)
+	ompDir := t.TempDir()
+	lease := filepath.Join(ompDir, "run", "session-owners")
+	plan := projectOnlyPlan(t.TempDir())
+	plan.OMPLeaseDir = lease
+	runner := &fakeCommandRunner{outputs: []commandResult{
+		containerNotFound(),
+		{output: []byte(`{"runc":{},"sysbox-runc":{}}`)},
+		{output: []byte(`[]`)},
+		{output: []byte(containerID + "\n")},
+	}}
+	if err := testDocker(runner).Launch(
+		context.Background(), plan, "image", []string{"true"}, launchplan.Options{},
+	); err != nil {
+		t.Fatalf("Launch() error = %v", err)
+	}
+	for _, dir := range []string{filepath.Dir(lease), lease} {
+		if info, err := os.Lstat(dir); err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
+			t.Fatalf("%q = %v, %v, want a 0700 directory", dir, info, err)
+		}
+	}
+}
+
+func TestMaterializeOMPLeaseDir(t *testing.T) {
+	t.Parallel()
+	t.Run("creates both components 0700", func(t *testing.T) {
+		t.Parallel()
+		dir := filepath.Join(t.TempDir(), "run", "session-owners")
+		if err := materializeOMPLeaseDir(dir); err != nil {
+			t.Fatal(err)
+		}
+		for _, path := range []string{filepath.Dir(dir), dir} {
+			if info, err := os.Lstat(path); err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
+				t.Fatalf("%q = %v, %v, want 0700 directory", path, info, err)
+			}
+		}
+	})
+	t.Run("keeps existing parent mode and siblings", func(t *testing.T) {
+		t.Parallel()
+		run := filepath.Join(t.TempDir(), "run")
+		if err := os.Mkdir(run, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(run, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		sibling := filepath.Join(run, "daemon.sock")
+		if err := os.WriteFile(sibling, []byte("live"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := materializeOMPLeaseDir(filepath.Join(run, "session-owners")); err != nil {
+			t.Fatal(err)
+		}
+		if info, err := os.Lstat(run); err != nil || info.Mode().Perm() != 0o755 {
+			t.Fatalf("run = %v, %v, want mode 0755 kept", info, err)
+		}
+		if data, err := os.ReadFile(sibling); err != nil || string(data) != "live" {
+			t.Fatalf("sibling = %q, %v, want untouched", data, err)
+		}
+	})
+	for _, component := range []string{"run", "session-owners"} {
+		for _, kind := range []string{"symlink", "file"} {
+			t.Run(kind+" at "+component, func(t *testing.T) {
+				t.Parallel()
+				base := t.TempDir()
+				dir := filepath.Join(base, "run", "session-owners")
+				path := filepath.Join(base, "run")
+				if component == "session-owners" {
+					if err := os.Mkdir(path, 0o700); err != nil {
+						t.Fatal(err)
+					}
+					path = dir
+				}
+				if kind == "symlink" {
+					target := filepath.Join(base, "elsewhere")
+					if err := os.Mkdir(target, 0o700); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Symlink(target, path); err != nil {
+						t.Fatal(err)
+					}
+				} else if err := os.WriteFile(path, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := materializeOMPLeaseDir(dir); err == nil {
+					t.Fatal("materializeOMPLeaseDir() succeeded, want an error")
+				}
+			})
+		}
+	}
+}

@@ -7,21 +7,21 @@ container-local command lifetime protocol.
 
 ## Runtime Topology
 
-`codex-safe`, `claude-safe`, `cline-safe`, and `agents-safe` discover the requested Git worktree, derive the same mount
-and identity plan, and create or reuse one deterministically named container. Codex, Claude Code, and Cline can
-therefore run concurrently against one worktree and private Docker daemon. The container runs under Sysbox and never
-receives the host Docker socket.
+`codex-safe`, `claude-safe`, `cline-safe`, `omp-safe`, and `agents-safe` discover the requested Git worktree, derive
+the same mount and identity plan, and create or reuse one deterministically named container. Codex, Claude Code,
+Cline, and OMP can therefore run concurrently against one worktree and private Docker daemon. The container runs
+under Sysbox and never receives the host Docker socket.
 
 ```mermaid
 flowchart LR
-    CLI["Host codex-safe / claude-safe / cline-safe / agents-safe CLI"] --> HostDocker["Host Docker daemon"]
+    CLI["Host codex-safe / claude-safe / cline-safe / omp-safe / agents-safe CLI"] --> HostDocker["Host Docker daemon"]
     HostDocker --> Container["Sysbox container"]
     Container --> Supervisor["agents-safe-session serve"]
     Supervisor --> InnerDocker["Private dockerd"]
     Supervisor --> Manager["Session manager socket"]
     CLI --> Wrapper["docker exec agents-safe-session run"]
     Wrapper --> Manager
-    Wrapper --> Command["Codex, Claude Code, Cline, or requested command"]
+    Wrapper --> Command["Codex, Claude Code, Cline, OMP, or requested command"]
     Command --> InnerDocker
 ```
 
@@ -30,12 +30,12 @@ home, starts the private daemon, and owns the session manager. Each unprivileged
 starts a command and keeps that registration until the child exits. The manager shuts down the container only
 after the last registered command disconnects and the idle timeout expires.
 
-Every session mounts the daemon-local `agents-safe-codex`, `agents-safe-claude`, and `agents-safe-cline` volumes
-read-only. The image contains no product executable. `make docker-build` initializes all three volumes after building
-the local image, while each `<product>-safe update` refreshes its own volume without a rebuild. Each updater uses an
-ordinary maintenance container with only its installation volume read-write. Host Codex, Claude, and Cline state
-remain separate writable binds; sharing is limited to the project/runtime resources exposed by the common creation
-plan. Host-loopback ports from the launcher configuration ride the same relay as host MCP endpoints.
+Every session mounts the daemon-local `agents-safe-codex`, `agents-safe-claude`, `agents-safe-cline`, and
+`agents-safe-omp` volumes read-only. The image contains no product executable. `make docker-build` initializes all four
+volumes after building the local image, while each `<product>-safe update` refreshes its own volume without a rebuild.
+Each updater uses an ordinary maintenance container with only its installation volume read-write. Host Codex, Claude,
+Cline, and OMP state remain separate writable binds; sharing is limited to the project/runtime resources exposed by
+the common creation plan. Host-loopback ports from the launcher configuration ride the same relay as host MCP endpoints.
 
 ## Core Modules
 
@@ -47,13 +47,15 @@ both the module paths and document links.
 | `cmd/codex-safe/` | Host CLI. | [Safe environment](docs/design-docs/agents-safe.md) |
 | `cmd/claude-safe/` | Claude Code host CLI and update dispatch. | [Claude Code integration](docs/design-docs/claude-safe.md) |
 | `cmd/cline-safe/` | Cline host CLI and update dispatch. | [Cline integration](docs/design-docs/cline-safe.md) |
+| `cmd/omp-safe/` | OMP host CLI and update dispatch. | [OMP integration](docs/design-docs/omp-safe.md) |
 | `cmd/agents-safe/` | Host CLI for arbitrary container commands. | [Safe environment](docs/design-docs/agents-safe.md) |
 | `internal/cli/` | Shared launcher CLI. | [Safe environment](docs/design-docs/agents-safe.md) |
-| `internal/launchcli/` | Composes host and project resolution into the CLI's resolved config. | [Launcher configuration][launcher-config] |
+| `internal/launchcli/` | Composes host and project resolution into the CLI's resolved config; detects and applies `config.toml` updates. | [Launcher configuration][launcher-config] |
 | `internal/launchcli/dependencies/` | Resolves host dependency-cache locations without Docker. | [Host-backed dependency caches](docs/design-docs/host-backed-dependency-caches.md) |
 | `internal/gitproject/` | Git discovery. | [Safe environment](docs/design-docs/agents-safe.md) |
 | `internal/launcher/` | Managed-container lifecycle and host launch orchestration. | [Safe environment](docs/design-docs/agents-safe.md) |
 | `internal/launcher/launchplan/` | Validated worktree and bind-mount launch contract. | [Safe environment](docs/design-docs/agents-safe.md) |
+| `internal/launcher/ompconfig/` | Host OMP configuration reads. | [OMP integration](docs/design-docs/omp-safe.md) |
 | `internal/launcher/projectenv/` | Local config and image definitions. | [Launcher configuration][launcher-config] |
 | `internal/launcher/dockercli/` | Typed adapter for the host Docker CLI. | [Safe environment](docs/design-docs/agents-safe.md) |
 | `cmd/agents-safe-session/` | Container CLI. | [Session manager](docs/design-docs/go-session-manager.md) |
@@ -110,6 +112,9 @@ both the module paths and document links.
   [Safe Claude Code Integration](docs/design-docs/claude-safe.md).
 - Cline state, hub isolation, and executable volume belong to
   [Safe Cline Integration](docs/design-docs/cline-safe.md).
+- OMP state and lease sharing, isolation from host OMP processes, the executable volume, OMP MCP endpoints, and the
+  ports `agents-safe init` proposes from OMP configuration belong to
+  [Safe OMP Integration](docs/design-docs/omp-safe.md).
 - The `[host_ports]` section, the built-in Ollama port, and the `--no-host-ports` switch belong to
   [Host Port Forwarding](docs/design-docs/host-port-forwarding.md); adding ports to a live session belongs to
   [Growing the Forwarded Set](docs/design-docs/host-port-growth.md).

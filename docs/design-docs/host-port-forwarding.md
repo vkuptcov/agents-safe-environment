@@ -118,8 +118,11 @@ stratallm = 4000
 - Replacement: a section in either file replaces the built-in default completely. It is not merged with it.
 - Empty section: `[host_ports]` with no entries forwards no port. In `config.toml` it also cancels the ports of
   `common.toml` for that worktree.
-- Generated files: `agents-safe init` writes the section into neither file. A `[host_ports]` section is always
-  something the developer wrote.
+- Generated files: `agents-safe init` writes the section into `config.toml` only, and only when it finds ports in
+  host OMP configuration; see [Safe OMP Integration](omp-safe.md#6-omp-ports-in-agents-safe-init). It never writes
+  `common.toml`. For an existing `config.toml` plain init lists the new ports as an available update and leaves the
+  file alone; `agents-safe init --update` adds them; see
+  [Configuration Updates](project-launcher-configuration.md#7-configuration-updates).
 
 No CLI flag adds a port. The section is the only source.
 
@@ -148,6 +151,8 @@ then closed, and a later connection succeeds once the service starts.
 `--no-host-ports` and `common.no_host_ports` disable every host forward for the session:
 
 - no product MCP configuration is read;
+- no OMP configuration is read for ports: a config-less launch skips OMP port discovery, and `omp-safe` reports no
+  port gap;
 - `[host_ports]` contributes no endpoint;
 - no channel, relay sidecar, container listener, or channel mount is created.
 
@@ -229,7 +234,9 @@ An omitted `host_mcp_channel` mount role disables ports together with MCP server
 
 ## Invariants
 
-- Product and repository configuration other than the launcher's own two files never selects a host port.
+- Only the launcher's own two files select a host port. `agents-safe init` may propose entries for them from host OMP
+  configuration. A launch never forwards a port from that configuration; `omp-safe` reads it only to report the
+  ports `agents-safe init --update` would add ([Safe OMP Integration](omp-safe.md#boundaries-and-non-goals)).
 - Every product launcher resolves the same forwarded set for one worktree and one terminal environment.
 - The forwarded set of a session only grows after the container is created, and only by a launch that prints the
   added entries.
@@ -248,7 +255,10 @@ An omitted `host_mcp_channel` mount role disables ports together with MCP server
 - No non-loopback destinations. A LAN or public address already works through ordinary container egress.
 - No choice of loopback address per port. A service that must be reached at a specific loopback IP literal is out of
   scope until someone needs it.
-- No discovery of ports from product configuration. Cline's, Codex's, and Claude's own model settings are not read.
+- Port discovery reads only host OMP configuration
+  ([Safe OMP Integration](omp-safe.md#6-omp-ports-in-agents-safe-init)). It feeds `agents-safe init` and a launch
+  without `config.toml`, which forwards what init would write; with a `config.toml` only the file selects ports, and
+  `omp-safe` reports the missing ones as a gap. Cline's, Codex's, and Claude's own model settings are not read.
 - The launcher neither starts nor configures the services behind the ports.
 - Internal names keep the `host-mcp` spelling: the `hostmcp` package, the `agents-safe.host-mcp*` labels, the
   `AGENTS_SAFE_HOST_MCP` variable, the `host_mcp_channel` role, and the sidecar name. Renaming them is not part of
