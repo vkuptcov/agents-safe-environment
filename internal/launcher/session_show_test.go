@@ -3,8 +3,6 @@ package launcher
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"io"
 	"reflect"
 	"strings"
 	"testing"
@@ -115,31 +113,6 @@ func TestParseSessionServicesRejectsBadOutput(t *testing.T) {
 	}
 }
 
-type showRunner struct {
-	inspectOutput string
-	inspectError  error
-	execOutput    string
-	execError     error
-	execArgs      []string
-}
-
-func (runner *showRunner) CombinedOutput(_ context.Context, _ string, arguments ...string) ([]byte, error) {
-	if len(arguments) > 0 && arguments[0] == "exec" {
-		runner.execArgs = arguments
-		return []byte(runner.execOutput), runner.execError
-	}
-	return []byte(runner.inspectOutput), runner.inspectError
-}
-
-func (*showRunner) Run(context.Context, string, []string, io.Reader, io.Writer, io.Writer) error {
-	return errors.New("unexpected Run")
-}
-
-type exitCodeError int
-
-func (err exitCodeError) Error() string { return "exit status" }
-func (err exitCodeError) ExitCode() int { return int(err) }
-
 func ownedLabels(root string) map[string]string {
 	return map[string]string{
 		managedLabel:     managedLabelValue,
@@ -169,42 +142,40 @@ func showInspection(
 	return string(encoded)
 }
 
+func inspected(output string) commandResult { return commandResult{output: []byte(output)} }
+
 func TestShowSession(t *testing.T) {
 	const root = "/work/project"
 	name := ProjectContainerName(1000, root)
+	bridge := map[string]string{"bridge": "172.17.0.2"}
 	ssOutput := "tcp LISTEN 0 1 127.0.0.1:3000 0.0.0.0:* users:((\"node\",pid=1,fd=3))\n" + nestedMarker
 	tests := []struct {
 		name    string
-		runner  *showRunner
+		results []commandResult
 		want    SessionReport
 		wantErr string
 		execed  bool
 	}{
-		{"absent", &showRunner{
-			inspectOutput: "Error: No such container: x", inspectError: exitCodeError(1),
-		}, SessionReport{Container: name, State: "absent"}, "", false},
-		{"exited", &showRunner{
-			inspectOutput: showInspection(t, false, "exited", nil, ownedLabels(root)),
-		}, SessionReport{Container: name, State: "exited"}, "", false},
-		{"paused is not listed", &showRunner{
-			inspectOutput: showInspection(t, true, "paused", map[string]string{"bridge": "172.17.0.2"}, ownedLabels(root)),
-		}, SessionReport{Container: name, State: "paused"}, "", false},
-		{"foreign container", &showRunner{
-			inspectOutput: showInspection(t, true, "running", map[string]string{"bridge": "172.17.0.2"}, ownedLabels("/other")),
-		}, SessionReport{}, "not this worktree's agents-safe session", false},
-		{"unlabelled stopped container", &showRunner{
-			inspectOutput: showInspection(t, false, "exited", nil, nil),
-		}, SessionReport{}, "not this worktree's agents-safe session", false},
-		{"running without bridge address", &showRunner{
-			inspectOutput: showInspection(t, true, "running", map[string]string{"other": "10.1.1.1"}, ownedLabels(root)),
-		}, SessionReport{}, name, false},
-		{"failed listing escapes control characters", &showRunner{
-			inspectOutput: showInspection(t, true, "running", map[string]string{"bridge": "172.17.0.2"}, ownedLabels(root)),
-			execOutput:    "bad\x1b[2Jline\nnext", execError: exitCodeError(1),
+		{"absent", []commandResult{containerNotFound()},
+			SessionReport{Container: name, State: "absent"}, "", false},
+		{"exited", []commandResult{inspected(showInspection(t, false, "exited", nil, ownedLabels(root)))},
+			SessionReport{Container: name, State: "exited"}, "", false},
+		{"paused is not listed", []commandResult{inspected(showInspection(t, true, "paused", bridge, ownedLabels(root)))},
+			SessionReport{Container: name, State: "paused"}, "", false},
+		{"foreign container", []commandResult{inspected(showInspection(t, true, "running", bridge, ownedLabels("/other")))},
+			SessionReport{}, "not this worktree's agents-safe session", false},
+		{"unlabelled stopped container", []commandResult{inspected(showInspection(t, false, "exited", nil, nil))},
+			SessionReport{}, "not this worktree's agents-safe session", false},
+		{"running without bridge address",
+			[]commandResult{inspected(showInspection(t, true, "running", map[string]string{"other": "10.1.1.1"}, ownedLabels(root)))},
+			SessionReport{}, name, false},
+		{"failed listing escapes control characters", []commandResult{
+			inspected(showInspection(t, true, "running", bridge, ownedLabels(root))),
+			{output: []byte("bad\x1b[2Jline\nnext"), err: fakeExitError{code: 1}},
 		}, SessionReport{}, "bad?[2Jline\nnext", true},
-		{"running", &showRunner{
-			inspectOutput: showInspection(t, true, "running", map[string]string{"bridge": "172.17.0.2"}, ownedLabels(root)),
-			execOutput:    ssOutput,
+		{"running", []commandResult{
+			inspected(showInspection(t, true, "running", bridge, ownedLabels(root))),
+			inspected(ssOutput),
 		}, SessionReport{
 			Container: name, State: "running", Address: "172.17.0.2",
 			Services: []SessionService{{Protocol: "tcp", Port: 3000, Owner: "node"}},
@@ -212,14 +183,15 @@ func TestShowSession(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			client := dockercli.New("docker", test.runner)
+			runner := &fakeCommandRunner{outputs: test.results}
+			client := dockercli.New("docker", runner)
 			got, err := ShowSession(context.Background(), client, 1000, root)
+			if (len(runner.combinedCalls) == 2) != test.execed {
+				t.Fatalf("calls = %v, want exec %v", runner.combinedCalls, test.execed)
+			}
 			if test.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), test.wantErr) {
 					t.Fatalf("error = %v, want containing %q", err, test.wantErr)
-				}
-				if (test.runner.execArgs != nil) != test.execed {
-					t.Fatalf("exec args = %v, want exec %v", test.runner.execArgs, test.execed)
 				}
 				return
 			}
@@ -229,23 +201,20 @@ func TestShowSession(t *testing.T) {
 			if !reflect.DeepEqual(got, test.want) {
 				t.Fatalf("report = %+v, want %+v", got, test.want)
 			}
-			if (test.runner.execArgs != nil) != test.execed {
-				t.Fatalf("exec args = %v, want exec %v", test.runner.execArgs, test.execed)
-			}
 		})
 	}
 }
 
 func TestShowSessionExecArguments(t *testing.T) {
-	runner := &showRunner{
-		inspectOutput: showInspection(t, true, "running", map[string]string{"bridge": "172.17.0.2"}, ownedLabels("/p")),
-		execOutput:    nestedMarker,
-	}
+	runner := &fakeCommandRunner{outputs: []commandResult{
+		inspected(showInspection(t, true, "running", map[string]string{"bridge": "172.17.0.2"}, ownedLabels("/p"))),
+		inspected(nestedMarker),
+	}}
 	if _, err := ShowSession(context.Background(), dockercli.New("docker", runner), 1000, "/p"); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"exec", "--user", "0", "--workdir", "/", strings.Repeat("a", 64), "bash", "-c", sessionShowScript}
-	if !reflect.DeepEqual(runner.execArgs, want) {
-		t.Fatalf("exec args = %q, want %q", runner.execArgs, want)
+	want := []string{"docker", "exec", "--user", "0", "--workdir", "/", strings.Repeat("a", 64), "bash", "-c", sessionShowScript}
+	if len(runner.combinedCalls) != 2 || !reflect.DeepEqual(runner.combinedCalls[1], want) {
+		t.Fatalf("calls = %q, want exec %q", runner.combinedCalls, want)
 	}
 }

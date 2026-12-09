@@ -14,28 +14,29 @@ import (
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher/dockercli"
 )
 
-// SessionRunningState is the SessionReport.State of a session whose container runs.
-const SessionRunningState = "running"
-
 const (
+	// SessionRunningState is the SessionReport.State of a session whose container runs.
+	SessionRunningState  = "running"
 	sessionAbsentState   = "absent"
 	sessionBridgeNetwork = "bridge"
 	// sessionSupervisorProcess is the in-session supervisor that forwards host endpoints
 	// into the session; its sockets are not session services. ss truncates names to 15 bytes.
 	sessionSupervisorProcess = "agents-safe-ses"
 	sessionNestedMarker      = "#agents-safe-nested"
-)
+	// sessionNestedProxy is the process that holds a nested container's published port in the session.
+	sessionNestedProxy = "docker-proxy"
 
-// sessionShowScript prints ss output, a marker line, then one JSON object per running nested
-// container, limited to its name and port bindings so no nested configuration leaves the session.
-// One exec keeps the command to a single read-only round trip; a failing ss is fatal, while a missing
-// or failing nested Docker only means there are no nested containers to label. -e adds the v6only flag;
-// ss warnings stay out of the listing, since the exec merges stderr into the parsed output.
-const sessionShowScript = `ss -H -l -t -u -n -p -e 2>/dev/null || { echo 'ss could not list session sockets' >&2; exit 1; }
+	// sessionShowScript prints ss output, a marker line, then one JSON object per running nested
+	// container, limited to its name and port bindings so no nested configuration leaves the session.
+	// One exec keeps the command to a single read-only round trip; a failing ss is fatal, while a missing
+	// or failing nested Docker only means there are no nested containers to label. -e adds the v6only flag;
+	// ss warnings stay out of the listing, since the exec merges stderr into the parsed output.
+	sessionShowScript = `ss -H -l -t -u -n -p -e 2>/dev/null || { echo 'ss could not list session sockets' >&2; exit 1; }
 echo '` + sessionNestedMarker + `'
 ids=$(docker ps -q 2>/dev/null) || exit 0
 if [ -n "$ids" ]; then docker inspect --format '{"Name":{{json .Name}},"NetworkSettings":{"Ports":{{json .NetworkSettings.Ports}}}}' $ids 2>/dev/null || true; fi
 `
+)
 
 // SessionService is one host-reachable listening socket in a session. Nested is true when Owner
 // names a nested container that publishes the port instead of a process.
@@ -89,7 +90,7 @@ func ShowSession(
 	})
 	if err != nil {
 		// The diagnostic carries output written inside the sandbox; it reaches the host terminal.
-		return SessionReport{}, fmt.Errorf("list services of session %q: %s", name, printableDiagnostic(err.Error()))
+		return SessionReport{}, fmt.Errorf("list services of session %q: %s", name, printable(err.Error()))
 	}
 	services, err := parseSessionServices(output)
 	if err != nil {
@@ -105,9 +106,6 @@ var reachableSessionHosts = []string{"127.0.0.1", "0.0.0.0", "*", "[::]"}
 // publishedHostIPs are the host addresses of a nested port binding that the session's own
 // sockets can answer for; a binding on any other address is not the owner of a session socket.
 var publishedHostIPs = []string{"", "0.0.0.0", "127.0.0.1", "::"}
-
-// sessionNestedProxy is the process that holds a nested container's published port in the session.
-const sessionNestedProxy = "docker-proxy"
 
 type sessionPortKey struct {
 	protocol string
@@ -147,12 +145,13 @@ func parseSessionServices(output []byte) ([]SessionService, error) {
 			continue
 		}
 		seen[key] = true
-		service := SessionService{Protocol: key.protocol, Port: port, Owner: owner}
-		if nested, ok := published[key]; ok && owner == sessionNestedProxy {
-			service.Owner, service.Nested = nested, true
+		nested := false
+		if publisher, ok := published[key]; ok && owner == sessionNestedProxy {
+			owner, nested = publisher, true
 		}
-		service.Owner = printableOwner(service.Owner)
-		services = append(services, service)
+		services = append(services, SessionService{
+			Protocol: key.protocol, Port: port, Owner: printable(owner), Nested: nested,
+		})
 	}
 	slices.SortFunc(services, func(a, b SessionService) int {
 		if a.Port != b.Port {
@@ -163,21 +162,11 @@ func parseSessionServices(output []byte) ([]SessionService, error) {
 	return services, nil
 }
 
-// printableOwner replaces non-printable runes: names come from inside the sandbox and reach the
-// host terminal.
-func printableOwner(owner string) string {
+// printable replaces every rune except newlines and printable ones: sandbox text (socket owners,
+// exec diagnostics) reaches the host terminal, so it must not carry control sequences.
+func printable(text string) string {
 	return strings.Map(func(r rune) rune {
-		if unicode.IsPrint(r) {
-			return r
-		}
-		return '?'
-	}, owner)
-}
-
-// printableDiagnostic is printableOwner for multi-line text: line breaks and tabs survive.
-func printableDiagnostic(text string) string {
-	return strings.Map(func(r rune) rune {
-		if r == '\n' || r == '\t' || unicode.IsPrint(r) {
+		if r == '\n' || unicode.IsPrint(r) {
 			return r
 		}
 		return '?'
@@ -248,15 +237,13 @@ func parseNestedPublishers(text string) (map[sessionPortKey]string, error) {
 func validateSessionLabels(inspection dockercli.ContainerInspection, hostUID int, projectRoot string) error {
 	expected := slices.Concat(
 		[]dockercli.KeyValue{{Key: managedLabel, Value: managedLabelValue}},
-		(&DockerLauncher{HostUID: hostUID}).ownershipLabels(projectRoot),
+		ownershipLabels(hostUID, projectRoot),
 	)
-	for _, label := range expected {
-		if got := inspection.Config.Labels[label.Key]; got != label.Value {
-			return fmt.Errorf(
-				"container %q is not this worktree's agents-safe session: label %s=%q, expected %q",
-				ProjectContainerName(hostUID, projectRoot), label.Key, got, label.Value,
-			)
-		}
+	if label, got, mismatch := labelMismatch(inspection.Config.Labels, expected); mismatch {
+		return fmt.Errorf(
+			"container %q is not this worktree's agents-safe session: label %s=%q, expected %q",
+			ProjectContainerName(hostUID, projectRoot), label.Key, got, label.Value,
+		)
 	}
 	return nil
 }

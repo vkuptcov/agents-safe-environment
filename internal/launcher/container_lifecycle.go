@@ -276,21 +276,29 @@ func (attempt *launchAttempt) inspectOwnedContainer(
 func (attempt *launchAttempt) validateOwnership(inspection dockercli.ContainerInspection) error {
 	ownership := slices.Concat(
 		[]dockercli.KeyValue{{Key: managedLabel, Value: managedLabelValue}},
-		attempt.docker.ownershipLabels(attempt.plan.ProjectRoot),
+		ownershipLabels(attempt.docker.HostUID, attempt.plan.ProjectRoot),
 		[]dockercli.KeyValue{{Key: managerProtocolLabel, Value: session.ProtocolVersion}},
 	)
-	for _, label := range ownership {
-		if got := inspection.Config.Labels[label.Key]; got != label.Value {
-			return fmt.Errorf(
-				"container %s has label %s=%q, expected %q; refusing deterministic-name reuse",
-				inspection.ID,
-				label.Key,
-				got,
-				label.Value,
-			)
-		}
+	if label, got, mismatch := labelMismatch(inspection.Config.Labels, ownership); mismatch {
+		return fmt.Errorf(
+			"container %s has label %s=%q, expected %q; refusing deterministic-name reuse",
+			inspection.ID,
+			label.Key,
+			got,
+			label.Value,
+		)
 	}
 	return nil
+}
+
+// labelMismatch returns the first expected label whose value differs in labels, with its actual value.
+func labelMismatch(labels map[string]string, expected []dockercli.KeyValue) (dockercli.KeyValue, string, bool) {
+	for _, label := range expected {
+		if got := labels[label.Key]; got != label.Value {
+			return label, got, true
+		}
+	}
+	return dockercli.KeyValue{}, "", false
 }
 
 // validateRunningFingerprint is the sole creation-time reuse predicate after ownership and protocol checks.
@@ -480,7 +488,7 @@ func (attempt *launchAttempt) storageVolumeLabels() []dockercli.KeyValue {
 	}
 	// Host-wide storage has no project or user identity, so it is deliberately left unattributed.
 	if storage.ProjectRoot != "" {
-		labels = append(labels, attempt.docker.ownershipLabels(storage.ProjectRoot)...)
+		labels = append(labels, ownershipLabels(attempt.docker.HostUID, storage.ProjectRoot)...)
 	}
 	if storage.Branch != "" {
 		labels = append(labels, dockercli.KeyValue{Key: gitBranchLabel, Value: storage.Branch})

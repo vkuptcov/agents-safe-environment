@@ -38,10 +38,10 @@ type bootstrapTmpfsMount struct {
 // ownershipLabels marks a created resource as belonging to this user and project. Session containers,
 // the relay sidecar, persistent storage, and the reuse ownership check all read this one definition, so
 // ownership cannot be written one way and verified another.
-func (docker *DockerLauncher) ownershipLabels(projectRoot string) []dockercli.KeyValue {
+func ownershipLabels(hostUID int, projectRoot string) []dockercli.KeyValue {
 	return []dockercli.KeyValue{
 		{Key: projectPathLabel, Value: projectRoot},
-		{Key: hostUIDLabel, Value: strconv.Itoa(docker.HostUID)},
+		{Key: hostUIDLabel, Value: strconv.Itoa(hostUID)},
 	}
 }
 
@@ -75,7 +75,7 @@ func (docker *DockerLauncher) buildCreateRequest(
 
 	labels := slices.Concat(
 		[]dockercli.KeyValue{{Key: managedLabel, Value: managedLabelValue}},
-		docker.ownershipLabels(plan.ProjectRoot),
+		ownershipLabels(docker.HostUID, plan.ProjectRoot),
 		[]dockercli.KeyValue{
 			{Key: managerProtocolLabel, Value: session.ProtocolVersion},
 			{Key: launchConfigLabel, Value: launchFingerprint},
