@@ -8,7 +8,6 @@ Use [README.md](README.md) for lifecycle rules, required sections, and the reusa
 
 ## Review
 
-- [Session Show and UDP Service Access](review/2026-12-09-session-show-exec-plan.md)
 - [Growing the Forwarded Set of a Live Session](review/2026-12-06-host-port-growth-exec-plan.md)
 - [Host Access to Session Services](review/2026-09-25-session-service-access-exec-plan.md)
 - [Config-less Launch Cache Parity](review/2026-07-24-config-less-launch-cache-parity-exec-plan.md)
@@ -33,6 +32,7 @@ Use [README.md](README.md) for lifecycle rules, required sections, and the reusa
 
 ## Completed
 
+- [Session Show and UDP Service Access](completed/2026-12-09-session-show-exec-plan.md)
 - [Launch Configuration-Gap Block](completed/2026-12-08-launch-gap-block-exec-plan.md)
 - [Configuration Updates](completed/2026-12-08-config-updates-exec-plan.md)
 - [Safe OMP Integration](completed/2026-12-08-omp-safe-exec-plan.md)

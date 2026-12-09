@@ -1,6 +1,6 @@
 # Session Show and UDP Service Access
 
-Status: in review
+Status: completed
 Created: 2026-12-09
 Design: [Host Access to Session Services](../../design-docs/session-service-access.md)
 Scope:
@@ -180,3 +180,5 @@ Done when: required gates pass and the plan is in `review/`.
 - 2026-12-09: Verified live inside an agents-safe session (no Sysbox): UDP translation through a runc container
   carrying the session rules, and the show script plus parser against real sockets.
 - 2026-12-09: `make test-smoke-go` on the developer's Sysbox host: `TestSysboxSessionServiceAccess` passes.
+- 2026-12-09: Third Codex pass on the whole branch after `/simplify` (F-016..F-018) addressed; accepted by the owner
+  and moved to `completed/`.
