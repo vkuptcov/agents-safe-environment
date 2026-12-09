@@ -3,6 +3,7 @@
 package launchplan
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -120,6 +121,9 @@ type Plan struct {
 	// OMP keeps its live session leases there, beside the agent directory rather than inside it. Cold creation and
 	// restart materialize it with mode 0700; it is already represented in Mounts.
 	OMPLeaseDir string
+	// OMPPluginsDir is the host source of the omp_plugins bind, which may not exist yet; cold creation and restart
+	// create it. It is already represented in Mounts.
+	OMPPluginsDir string
 }
 
 // DependencyCache is the ordered, validated dependency-cache routing contract.
@@ -179,6 +183,7 @@ var degradableRoleOrder = []projectenv.MountRole{
 	projectenv.RoleClaudeConfig,
 	projectenv.RoleClineState,
 	projectenv.RoleOMPState,
+	projectenv.RoleOMPPlugins,
 	projectenv.RolePersonalSkills,
 	projectenv.RoleHostMCPChannel,
 }
@@ -199,6 +204,8 @@ func DegradationMessage(role projectenv.MountRole) string {
 		return "mount role \"cline_state\" is omitted; host Cline state is unavailable; using ephemeral state"
 	case projectenv.RoleOMPState:
 		return "mount role \"omp_state\" is omitted; host OMP state is unavailable; using ephemeral state"
+	case projectenv.RoleOMPPlugins:
+		return "mount role \"omp_plugins\" is omitted; host OMP plugins are unavailable"
 	case projectenv.RolePersonalSkills:
 		return "mount role \"personal_skills\" is omitted; personal skills are unavailable"
 	case projectenv.RoleHostMCPChannel:
@@ -238,6 +245,9 @@ func (plan Plan) HostPathForRole(role projectenv.MountRole, containerPath string
 
 type rolePolicy struct {
 	required bool
+	// createdOnLaunch marks a role whose host source may not exist at resolution: cold creation and restart create
+	// it, so validation takes the absent source as its own physical path.
+	createdOnLaunch bool
 }
 
 var managedRolePolicies = map[projectenv.MountRole]rolePolicy{
@@ -250,6 +260,7 @@ var managedRolePolicies = map[projectenv.MountRole]rolePolicy{
 	projectenv.RoleClaudeConfig:    {},
 	projectenv.RoleClineState:      {},
 	projectenv.RoleOMPState:        {},
+	projectenv.RoleOMPPlugins:      {createdOnLaunch: true},
 	projectenv.RolePersonalSkills:  {},
 	projectenv.RoleHostMCPChannel:  {},
 }
@@ -258,12 +269,21 @@ var managedRolePolicies = map[projectenv.MountRole]rolePolicy{
 // <home>/.omp/agent, because the container home is the host home path. Host OMP derives the directory from ~/.omp
 // itself, never from the agent directory, so a symlinked ~/.omp/agent must not move it beside the link target.
 func hostOMPLeaseDir(agentTarget string) (string, error) {
-	root := filepath.Dir(agentTarget)
+	canonical, err := HostOMPRoot(filepath.Dir(agentTarget))
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(canonical, "run", "session-owners"), nil
+}
+
+// HostOMPRoot canonicalizes the host ~/.omp. Host OMP derives its lease and plugin directories from it, never from a
+// symlinked agent directory, so every derived host source must start here.
+func HostOMPRoot(root string) (string, error) {
 	canonical, err := filepath.EvalSymlinks(root)
 	if err != nil {
 		return "", fmt.Errorf("resolve host OMP directory %q: %w", root, err)
 	}
-	return filepath.Join(canonical, "run", "session-owners"), nil
+	return canonical, nil
 }
 
 // Resolve validates the typed logical mount snapshot and converts it into an ordered physical plan. Defaults define
@@ -365,6 +385,7 @@ func ResolveWithHostHome(
 			Target: filepath.Join(filepath.Dir(ompState.Target), "run", "session-owners"),
 		}})
 	}
+	ompPluginsDir := configRoles[projectenv.RoleOMPPlugins].Source
 	if project.Linked {
 		logical = append(logical, logicalMount{mount: BindMount{
 			Source: project.GitDir, Target: project.GitDir,
@@ -419,6 +440,7 @@ func ResolveWithHostHome(
 			WorktreeRegistryDir: worktreeRegistry,
 			LauncherConfigDir:   launcherConfig,
 			OMPLeaseDir:         ompLeaseDir,
+			OMPPluginsDir:       ompPluginsDir,
 		},
 		Degradations: degradations,
 	}, nil
@@ -570,7 +592,7 @@ func validateDependencyCache(
 		if mount.role == "" || mount.role == projectenv.RoleHostMCPChannel {
 			continue
 		}
-		mountPhysical, evalErr := filepath.EvalSymlinks(mount.mount.Source)
+		mountPhysical, evalErr := physicalMountSource(mount.role, mount.mount.Source)
 		if evalErr != nil {
 			return "", fmt.Errorf("resolve mount source %q while checking dependency cache: %w", mount.mount.Source, evalErr)
 		}
@@ -669,7 +691,7 @@ func validateConfiguredMountProtection(mount projectenv.MountConfig, worktreeReg
 	case projectenv.RolePrimaryCheckout, projectenv.RoleCommonGitDir, projectenv.RoleWorktree:
 		return nil
 	}
-	physicalSource, err := filepath.EvalSymlinks(mount.Source)
+	physicalSource, err := physicalMountSource(mount.Role, mount.Source)
 	if err != nil {
 		return fmt.Errorf("resolve mount source %q while protecting worktree metadata: %w", mount.Source, err)
 	}
@@ -689,6 +711,7 @@ type logicalMount struct {
 	// role is empty exactly for launcher-derived mounts. That is load-bearing beyond provenance:
 	// a derived source may not exist on the host yet at resolution time, so callers that canonicalize
 	// sources must skip these entries and cover them by a path check against the derived path itself.
+	// A role whose policy is createdOnLaunch may also lack its source; physicalMountSource covers it.
 	role projectenv.MountRole
 }
 
@@ -704,6 +727,9 @@ func validateExistingMount(mount projectenv.MountConfig) error {
 	}
 	info, err := os.Stat(mount.Source)
 	if err != nil {
+		if sourceCreatedOnLaunch(mount.Role, err) {
+			return nil
+		}
 		return fmt.Errorf("inspect mount source %q: %w", mount.Source, err)
 	}
 	if mount.Role == projectenv.RoleHostGitConfig || mount.Role == projectenv.RoleClaudeConfig {
@@ -859,4 +885,19 @@ func ValidateMountPath(label string, path string) error {
 		return fmt.Errorf("%s %q cannot be represented safely with Docker --mount", label, path)
 	}
 	return nil
+}
+
+// sourceCreatedOnLaunch reports whether err says a source is absent that the launch itself creates for role.
+func sourceCreatedOnLaunch(role projectenv.MountRole, err error) bool {
+	return managedRolePolicies[role].createdOnLaunch && errors.Is(err, os.ErrNotExist)
+}
+
+// physicalMountSource canonicalizes a configured mount source. A source the launch creates is still absent here; its
+// configured path is already canonical, so it stands for itself in overlap checks.
+func physicalMountSource(role projectenv.MountRole, source string) (string, error) {
+	physical, err := filepath.EvalSymlinks(source)
+	if sourceCreatedOnLaunch(role, err) {
+		return source, nil
+	}
+	return physical, err
 }

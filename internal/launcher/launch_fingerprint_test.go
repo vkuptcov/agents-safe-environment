@@ -65,7 +65,7 @@ func TestCreationFingerprintCoversOnlyCreationTimeFields(t *testing.T) {
 func TestLaunchFingerprintSchemaVersion(t *testing.T) {
 	plan := testPlan()
 	got := mustCreationFingerprint(t, plan, "image", false, false, false)
-	if launchConfigSchemaVersion != 11 || got == "" {
+	if launchConfigSchemaVersion != 12 || got == "" {
 		t.Fatalf("schema/fingerprint = %d/%q", launchConfigSchemaVersion, got)
 	}
 }
@@ -153,20 +153,20 @@ func TestCreationFingerprintIgnoresWorktreeRegistryHostState(t *testing.T) {
 	assertFingerprint("host-pruned")
 }
 
-func TestCreationFingerprintKeepsVersionElevenBaselines(t *testing.T) {
+func TestCreationFingerprintKeepsVersionTwelveBaselines(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		name string
 		plan launchplan.Plan
 		want string
 	}{
-		{name: "empty", plan: testPlan(), want: "308522b73e860b658f4f1f600873919f6861350de8c3ead3b1684d702ba8dde9"},
-		{name: "go only", plan: planWithCache(testPlan()), want: "a6c886348407577ff90c0a2925edd088e4348e113ec8fdbc58a3089d9f9f3ba2"},
+		{name: "empty", plan: testPlan(), want: "343858a3a0c834578120c1cb12292efc9ae8853481e91378ca3c1c4c8a032381"},
+		{name: "go only", plan: planWithCache(testPlan()), want: "d8bc9769f00b50d280e2440ae203826564e0ce80f938f3158ec7d75f05c88120"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			if got := mustCreationFingerprint(t, test.plan, "image", false, false, false); got != test.want {
-				t.Fatalf("fingerprint = %q, want version-11 baseline %q", got, test.want)
+				t.Fatalf("fingerprint = %q, want version-12 baseline %q", got, test.want)
 			}
 		})
 	}

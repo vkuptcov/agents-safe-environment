@@ -54,7 +54,7 @@ func ProposeOMPHostPorts(in OMPPortInput) (OMPPortProposal, error) {
 	effectiveNow := EffectivePortSet(in.Config)
 	resolution, err := launchplan.ResolveWithHostHome(in.Project, in.Defaults, in.Config, in.Host.HomeDir)
 	if err != nil {
-		reason := launcher.WithOMPStateCause(err, in.Host).Error()
+		reason := launcher.WithOMPHostCause(err, in.Host).Error()
 		return SkippedOMPPorts(reason, in.Host.HomeDir, in.Host.OMPAgentDir, in.Project.WorktreeRoot, effectiveNow), nil
 	}
 	plan := resolution.Plan

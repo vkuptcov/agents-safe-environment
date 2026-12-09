@@ -19,6 +19,11 @@ func containerOMPAgentDir(hostHome string) string {
 	return filepath.Join(hostHome, ".omp", "agent")
 }
 
+// containerOMPPluginsDir is the container-local target for host ~/.omp/plugins.
+func containerOMPPluginsDir(hostHome string) string {
+	return filepath.Join(hostHome, ".omp", "plugins")
+}
+
 // containerXDGCacheHome keeps tool caches out of the shared OMP agent directory.
 func containerXDGCacheHome(hostHome string) string {
 	return filepath.Join(hostHome, ".cache")

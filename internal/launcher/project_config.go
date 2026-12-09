@@ -22,7 +22,10 @@ type HostEnvironment struct {
 	OMPAgentDir string
 	// OMPStateUnavailable names why OMPAgentDir is empty on an XDG host; it is empty otherwise.
 	OMPStateUnavailable string
-	PersonalSkills      string
+	// OMPPluginsDir is the host ~/.omp/plugins, which may not exist yet; empty on an XDG-layout host or a host without
+	// OMP state.
+	OMPPluginsDir  string
+	PersonalSkills string
 }
 
 // ResolvedProjectConfig is the complete configuration and physical mount contract for one invocation.
@@ -99,7 +102,7 @@ func ResolveProjectConfig(
 	hostPorts, hostPortsBuiltin := projectenv.ResolveHostPorts(config)
 	resolution, err := launchplan.ResolveWithHostHome(project, defaults, config, host.HomeDir)
 	if err != nil {
-		return ResolvedProjectConfig{}, WithOMPStateCause(err, host)
+		return ResolvedProjectConfig{}, WithOMPHostCause(err, host)
 	}
 	return ResolvedProjectConfig{
 		Config:     config,
@@ -118,12 +121,13 @@ func ResolveProjectConfig(
 	}, nil
 }
 
-// WithOMPStateCause adds the host's reason to a resolution error for an explicit omp_state role the host default
-// lacks, so the developer learns why the role is unavailable rather than only that it is. Other errors are returned
-// unchanged.
-func WithOMPStateCause(err error, host HostEnvironment) error {
+// WithOMPHostCause adds the host's reason to a resolution error for an explicit omp_state or omp_plugins role the
+// host default lacks, so the developer learns why the role is unavailable rather than only that it is. Other errors
+// are returned unchanged.
+func WithOMPHostCause(err error, host HostEnvironment) error {
 	var unavailable *launchplan.UnavailableRoleError
-	if errors.As(err, &unavailable) && unavailable.Role == projectenv.RoleOMPState && host.OMPStateUnavailable != "" {
+	if errors.As(err, &unavailable) && host.OMPStateUnavailable != "" &&
+		(unavailable.Role == projectenv.RoleOMPState || unavailable.Role == projectenv.RoleOMPPlugins) {
 		return fmt.Errorf("%w: %s", err, host.OMPStateUnavailable)
 	}
 	return err
@@ -216,6 +220,14 @@ func DefaultProjectConfig(
 			Comment: "Optional: persist host OMP agent state.",
 		})
 	}
+	if host.OMPPluginsDir != "" {
+		mounts = append(mounts, projectenv.MountConfig{
+			Role:    projectenv.RoleOMPPlugins,
+			Source:  host.OMPPluginsDir,
+			Target:  containerOMPPluginsDir(host.HomeDir),
+			Comment: "Optional: persist host OMP plugins.",
+		})
+	}
 	if host.PersonalSkills != "" {
 		mounts = append(mounts, projectenv.MountConfig{
 			Role:     projectenv.RolePersonalSkills,
@@ -265,6 +277,7 @@ func validateHostEnvironment(host HostEnvironment) error {
 		{"host Claude global config", host.ClaudeConfigFile},
 		{"host Cline state", host.ClineHome},
 		{"host OMP agent state", host.OMPAgentDir},
+		{"host OMP plugins", host.OMPPluginsDir},
 		{"personal skills", host.PersonalSkills},
 	} {
 		if value.path == "" {

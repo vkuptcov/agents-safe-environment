@@ -155,7 +155,7 @@ type launchCheck struct {
 func (check launchCheck) accepts(config projectenv.ProjectConfig) (launchplan.Resolution, error) {
 	resolution, err := launchplan.ResolveWithHostHome(check.project, check.defaults, config, check.host.HomeDir)
 	if err != nil {
-		return launchplan.Resolution{}, launcher.WithOMPStateCause(err, check.host)
+		return launchplan.Resolution{}, launcher.WithOMPHostCause(err, check.host)
 	}
 	return resolution, launcher.CheckHostMCP(resolution.Plan, check.host.HomeDir, config, check.lookupEnv)
 }

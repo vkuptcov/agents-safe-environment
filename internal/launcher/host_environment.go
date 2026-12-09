@@ -64,6 +64,11 @@ func resolveHostEnvironment(inputs HostEnvironmentInputs) (HostEnvironment, erro
 	}
 	environment.OMPAgentDir = ompAgentDir
 	environment.OMPStateUnavailable = ompUnavailable
+	ompPlugins, err := resolveOptionalOMPPlugins(environment.HomeDir, ompAgentDir, ompUnavailable)
+	if err != nil {
+		return HostEnvironment{}, err
+	}
+	environment.OMPPluginsDir = ompPlugins
 	personalSkills, err := resolveOptionalPersonalSkills(environment.HomeDir)
 	if err != nil {
 		return HostEnvironment{}, err
@@ -72,6 +77,25 @@ func resolveHostEnvironment(inputs HostEnvironmentInputs) (HostEnvironment, erro
 		environment.PersonalSkills = personalSkills
 	}
 	return environment, nil
+}
+
+// resolveOptionalOMPPlugins returns the host plugins directory to share. An XDG-layout host keeps a stale
+// ~/.omp/plugins, so it follows the omp_state guard. When OMP state resolves but no plugin was ever installed, it
+// returns the path under the canonical ~/.omp, as for the lease directory, so the source does not change once the
+// launch creates it.
+func resolveOptionalOMPPlugins(home, ompAgentDir, ompUnavailable string) (string, error) {
+	if ompUnavailable != "" {
+		return "", nil
+	}
+	plugins, _, err := canonicalOptionalDirectory("OMP plugins", filepath.Join(home, ".omp", "plugins"))
+	if err != nil || plugins != "" || ompAgentDir == "" {
+		return plugins, err
+	}
+	root, err := launchplan.HostOMPRoot(filepath.Join(home, ".omp"))
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(root, "plugins"), nil
 }
 
 // resolveOptionalOMPState returns the canonical ~/.omp/agent directory, or a cause when the host keeps OMP data in

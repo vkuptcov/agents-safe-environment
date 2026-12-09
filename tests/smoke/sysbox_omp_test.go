@@ -13,9 +13,9 @@ import (
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher"
 )
 
-// ompProbeScript records what a session sees of OMP state, the managed installation, host runtime endpoints, and
-// session leases. Arguments: report, ready marker, release marker. It runs before any OMP process, so every
-// runtime directory it finds missing is one the host's files never reached.
+// ompProbeScript records what a session sees of OMP state and the host plugins share, the managed installation,
+// host runtime endpoints, and session leases. Arguments: report, ready marker, release marker. It runs before any
+// OMP process, so every runtime directory it finds missing is one the host's files never reached.
 const ompProbeScript = `: > "$1"
 report() { printf '%s=%s\n' "$1" "$2" >> "$REPORT"; }
 REPORT="$1"
@@ -24,6 +24,12 @@ if printf 'from-container' > "$HOME/.omp/agent/container-marker.txt" 2>/dev/null
   report state_write ok
 else
   report state_write denied
+fi
+report plugins_read "$(cat "$HOME/.omp/plugins/host-plugin-marker.txt" 2>/dev/null || echo unreadable)"
+if printf 'from-container' > "$HOME/.omp/plugins/container-marker.txt" 2>/dev/null; then
+  report plugins_write ok
+else
+  report plugins_write denied
 fi
 if touch /opt/agents-safe/omp/write-probe 2>/dev/null; then report install_write writable; else report install_write readonly; fi
 report manager "$(tr -d '\n' < /opt/agents-safe/omp/manager.json 2>/dev/null || echo missing)"
@@ -77,9 +83,10 @@ func holdHostLock(t *testing.T, path string) {
 }
 
 // TestSysboxOMPStateInstallationAndIsolation proves the OMP product boundary on a real Sysbox host: host
-// ~/.omp/agent round-trips through the session, the managed installation is read-only and answers `omp update`
-// with the manager message, no host OMP runtime endpoint is visible, a lease a host process holds is seen as held,
-// a container OMP daemon starts container-locally, and the session writes nothing but its own state under host ~/.omp.
+// ~/.omp/agent round-trips through the session, host ~/.omp/plugins is shared read-write, the managed installation
+// is read-only and answers `omp update` with the manager message, no host OMP runtime endpoint is visible, a lease
+// a host process holds is seen as held, a container OMP daemon starts container-locally, and the session writes
+// only its own state and installed plugins under host ~/.omp.
 func TestSysboxOMPStateInstallationAndIsolation(t *testing.T) {
 	if os.Getenv(goSmokeEnv) != "1" {
 		t.Skipf("set %s=1 to run the real Sysbox OMP test", goSmokeEnv)
@@ -89,6 +96,7 @@ func TestSysboxOMPStateInstallationAndIsolation(t *testing.T) {
 	requireOMPSmoke(t, fixture)
 	ompHome := filepath.Join(fixture.project.hostHome, ".omp")
 	agentDir := filepath.Join(ompHome, "agent")
+	pluginsDir := filepath.Join(ompHome, "plugins")
 	leaseDir := filepath.Join(ompHome, "run", "session-owners")
 	// A host OMP's runtime endpoints, which must stay outside the session.
 	hostDaemon := filepath.Join(ompHome, "run", "daemon", "host.token")
@@ -96,6 +104,7 @@ func TestSysboxOMPStateInstallationAndIsolation(t *testing.T) {
 	// auth.encrypt: false keeps omp-safe's keyring warning out of the way.
 	writeFile(t, filepath.Join(agentDir, "config.yml"), "auth.encrypt: false\n")
 	writeFile(t, filepath.Join(agentDir, "host-marker.txt"), "from-host")
+	writeFile(t, filepath.Join(pluginsDir, "host-plugin-marker.txt"), "from-host")
 	writeFile(t, hostDaemon, "secret-token")
 	writeFile(t, hostSSH, "")
 	require.NoError(t, os.MkdirAll(leaseDir, 0o700), "host lease directory must be created")
@@ -113,6 +122,8 @@ func TestSysboxOMPStateInstallationAndIsolation(t *testing.T) {
 	observed := parseReport(t, probe.report)
 	require.Equal(t, "from-host", observed["state_read"], "the session must read host ~/.omp/agent")
 	require.Equal(t, "ok", observed["state_write"], "the session must write host ~/.omp/agent")
+	require.Equal(t, "from-host", observed["plugins_read"], "the session must read host ~/.omp/plugins")
+	require.Equal(t, "ok", observed["plugins_write"], "the session must write host ~/.omp/plugins")
 	require.Equal(t, "readonly", observed["install_write"], "the OMP installation must be read-only")
 	require.Equal(t, `{"manager":"agents-safe","name":"omp-safe update"}`, observed["manager"],
 		"the installation must carry the manager marker")
@@ -122,10 +133,13 @@ func TestSysboxOMPStateInstallationAndIsolation(t *testing.T) {
 	require.Equal(t, "free", observed["lease_idle"], "an unheld lease must be lockable in the session")
 	require.Equal(t, "from-container", readFile(t, filepath.Join(agentDir, "container-marker.txt")),
 		"state written in the session must reach the host")
+	require.Equal(t, "from-container", readFile(t, filepath.Join(pluginsDir, "container-marker.txt")),
+		"plugins written in the session must reach the host")
 
 	inspection := fixture.docker.inspectContainer()
 	requireMount(t, inspection, agentDir, agentDir, true)
 	requireMount(t, inspection, leaseDir, leaseDir, true)
+	requireMount(t, inspection, pluginsDir, pluginsDir, true)
 	requireVolumeMount(t, inspection, launcher.OMPInstallationVolume, launcher.OMPInstallationRoot, false)
 
 	version := fixture.launcher.startBinary(fixture.launcher.ompBinary, fixture.project.worktree, true, nil, "--version")
@@ -159,7 +173,7 @@ func TestSysboxOMPStateInstallationAndIsolation(t *testing.T) {
 	requireDirEntries(t, filepath.Join(ompHome, "run", "daemon"), "host.token")
 	requireDirEntries(t, filepath.Join(ompHome, "ssh-control"), "host.sock")
 	requireDirEntries(t, filepath.Join(ompHome, "run"), "daemon", "session-owners")
-	requireDirEntries(t, ompHome, "agent", "run", "ssh-control")
+	requireDirEntries(t, ompHome, "agent", "plugins", "run", "ssh-control")
 	// No credential-free OMP command stages a cache file in v19.4.9: touch-hook files are staged only for tool runs
 	// in an agent session. This check therefore guards only against a cache write at startup; it does not prove that
 	// container OMP resolves its cache under <home>/.cache/omp.
