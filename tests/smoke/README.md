@@ -155,7 +155,9 @@ is a same-path writable bind, the managed command receives `UV_CACHE_DIR`, the d
 and a container write remains host-owned. It also proves a project-image build receives no cache variable and nested
 Docker receives no `UV_CACHE_DIR`. It deliberately does not put uv or Python in the base image.
 
-`TestSysboxUVHostCacheReuse` uses the approved digest-pinned uv/Python image only in a temporary project image. It
+`TestSysboxUVHostCacheReuse` uses the approved digest-pinned uv/Python image only in a temporary project image. Its
+host side runs the static uv binary copied from that image, not the host's own uv: uv versions its cache buckets, so
+another uv release would miss the container's entries by design. The host needs only `python3`. It
 proves native-to-container and container-to-native offline reuse at one exact loopback index URL, empty-cache control
 failures, cold-session reuse, and host ownership. `TestSysboxConcurrentUVCacheWorktrees` proves two worktrees can
 write one cache concurrently without a launcher lock; `TestSysboxUVCacheConfigMismatch` proves a live session is left
