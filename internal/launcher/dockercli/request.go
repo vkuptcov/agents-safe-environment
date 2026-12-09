@@ -132,4 +132,9 @@ type ContainerInspection struct {
 		Running bool   `json:"Running"`
 		Status  string `json:"Status"`
 	} `json:"State"`
+	NetworkSettings struct {
+		Networks map[string]struct {
+			IPAddress string `json:"IPAddress"`
+		} `json:"Networks"`
+	} `json:"NetworkSettings"`
 }

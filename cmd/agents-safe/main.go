@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"text/tabwriter"
 
 	"github.com/spf13/pflag"
 
@@ -16,11 +17,13 @@ import (
 	"github.com/vkuptcov/agents-safe-environment/internal/gitproject"
 	"github.com/vkuptcov/agents-safe-environment/internal/launchcli"
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher"
+	"github.com/vkuptcov/agents-safe-environment/internal/launcher/dockercli"
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher/launchplan"
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher/projectenv"
 )
 
 const usage = `Usage: agents-safe init [--project PATH] [--update]
+       agents-safe show [--project PATH]
        agents-safe [--project PATH] [--image REF] [--no-host-ports] [--use-host-python-venv] [--keep-container] [--docker-storage MODE] [--force-exec] [--] COMMAND [ARG...]
 
 Run a command for the current Git project inside an ephemeral Sysbox container.
@@ -28,6 +31,9 @@ Options must appear before COMMAND; COMMAND is executed directly without a shell
 
 The init command creates local .agents-safe templates without modifying the root .gitignore.
 Use agents-safe -- init to execute a container command named init.
+
+The show command prints the session container state, its bridge IP, and the TCP and UDP services reachable from the host.
+Use agents-safe -- show to execute a container command named show.
 
   --no-host-ports  Disable host forwarding: no product config read, no ports, no relay, no mount.
   --use-host-python-venv Expose project-local host Python virtual environments instead of masking them.
@@ -46,6 +52,11 @@ Init may also propose [host_ports] entries from loopback addresses in host OMP c
 newly created config.toml. For an existing config.toml, init lists the mount roles this host offers that the file
 lacks and the new OMP host ports, and never rewrites it; --update appends them to the file instead.
 Initialization does not construct a Docker launcher or modify the root .gitignore.`
+
+const showUsage = `Usage: agents-safe show [--project PATH]
+
+Print the state of the session container for the selected Git worktree. For a running session, also print its bridge IP
+and the TCP and UDP services reachable from the host at <session-IP>:<port>.`
 
 type initializationResult struct {
 	projectenv.Initialization
@@ -70,6 +81,7 @@ type commandDependencies struct {
 	resolveConfig func(gitproject.Project, string, launchplan.Overrides) (cli.ResolvedConfig, error)
 	initialize    func(context.Context, gitproject.Project, initOptions) (initializationResult, error)
 	newLauncher   func(string) (cli.Launcher, error)
+	showSession   func(context.Context, gitproject.Project) (launcher.SessionReport, error)
 }
 
 // config returns the agents-safe launcher configuration. It is a function so tests can drive the
@@ -102,6 +114,10 @@ func productionDependencies() commandDependencies {
 		initialize:    initializer(launcher.ResolveHostEnvironment, os.LookupEnv),
 		newLauncher: func(hostHome string) (cli.Launcher, error) {
 			return launcher.NewDockerLauncher(hostHome)
+		},
+		showSession: func(ctx context.Context, project gitproject.Project) (launcher.SessionReport, error) {
+			client := dockercli.New("docker", dockercli.NewProcessRunner())
+			return launcher.ShowSession(ctx, client, os.Getuid(), project.WorktreeRoot)
 		},
 	}
 }
@@ -203,6 +219,10 @@ func run(
 ) int {
 	if len(args) > 0 && args[0] == "init" {
 		return runInit(ctx, args[1:], stdout, stderr, dependencies)
+	}
+
+	if len(args) > 0 && args[0] == "show" {
+		return runShow(ctx, args[1:], stdout, stderr, dependencies)
 	}
 
 	return cli.Run(
@@ -307,6 +327,75 @@ func runInit(
 		}
 	}
 	return 0
+}
+
+func runShow(
+	ctx context.Context,
+	args []string,
+	stdout io.Writer,
+	stderr io.Writer,
+	dependencies commandDependencies,
+) int {
+	flags := pflag.NewFlagSet("agents-safe show", pflag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	flags.SetInterspersed(false)
+	projectPath := flags.String("project", ".", "Git project path")
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, pflag.ErrHelp) {
+			fmt.Fprintln(stdout, showUsage)
+			return 0
+		}
+		fmt.Fprintf(stderr, "agents-safe show: %v\n", err)
+		fmt.Fprintln(stderr, showUsage)
+		return 2
+	}
+	if flags.NArg() != 0 {
+		fmt.Fprintln(stderr, "agents-safe show: positional arguments are not supported")
+		fmt.Fprintln(stderr, showUsage)
+		return 2
+	}
+	project, err := dependencies.discover(ctx, *projectPath)
+	if err != nil {
+		fmt.Fprintf(stderr, "agents-safe show: %v\n", err)
+		return 1
+	}
+	report, err := dependencies.showSession(ctx, project)
+	if err != nil {
+		fmt.Fprintf(stderr, "agents-safe show: %v\n", err)
+		return 1
+	}
+	printSessionReport(stdout, report)
+	return 0
+}
+
+// printSessionReport prints the session line and, for a running session, its address and reachable services.
+func printSessionReport(stdout io.Writer, report launcher.SessionReport) {
+	table := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', 0)
+	fmt.Fprintf(table, "Session:\t%s\t%s\n", report.Container, report.State)
+	if report.State != launcher.SessionRunningState {
+		table.Flush()
+		return
+	}
+	fmt.Fprintf(table, "Address:\t%s\n", report.Address)
+	table.Flush()
+	fmt.Fprintln(stdout)
+	if len(report.Services) == 0 {
+		fmt.Fprintln(stdout, "Services: none")
+		return
+	}
+	fmt.Fprintln(stdout, "Services:")
+	table = tabwriter.NewWriter(stdout, 0, 0, 2, ' ', 0)
+	for _, service := range report.Services {
+		owner := service.Owner
+		switch {
+		case owner == "":
+			owner = "-"
+		case service.Nested:
+			owner += " (nested container)"
+		}
+		fmt.Fprintf(table, "  %s\t%s:%d\t%s\n", service.Protocol, report.Address, service.Port, owner)
+	}
+	table.Flush()
 }
 
 // commonOverrideNote says what a config.toml [host_ports] section costs when common.toml has one.

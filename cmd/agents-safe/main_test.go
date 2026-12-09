@@ -726,3 +726,120 @@ func TestInitIsSilentAboutSkippedDiscoveryThatHidNothing(t *testing.T) {
 		t.Fatalf("no OMP agent dir: stdout = %q, want no skip line", stdout)
 	}
 }
+
+func showDependencies(report launcher.SessionReport, err error) commandDependencies {
+	deps := testCommandDependencies(&clitest.RecordingLauncher{})
+	deps.showSession = func(context.Context, gitproject.Project) (launcher.SessionReport, error) {
+		return report, err
+	}
+	return deps
+}
+
+func runShowCommand(t *testing.T, args []string, deps commandDependencies) (int, string, string) {
+	t.Helper()
+	stdout, stderr := new(bytes.Buffer), new(bytes.Buffer)
+	exit := run(context.Background(), append([]string{"show"}, args...), stdout, stderr, deps)
+	return exit, stdout.String(), stderr.String()
+}
+
+func TestShowAbsentSessionPrintsOnlySessionLine(t *testing.T) {
+	t.Parallel()
+	exit, stdout, _ := runShowCommand(t, nil, showDependencies(
+		launcher.SessionReport{Container: "agents-safe-k", State: "absent"}, nil))
+	if exit != 0 || stdout != "Session:  agents-safe-k  absent\n" {
+		t.Fatalf("exit = %d, stdout = %q", exit, stdout)
+	}
+}
+
+func TestShowRunningSessionPrintsServices(t *testing.T) {
+	t.Parallel()
+	exit, stdout, _ := runShowCommand(t, nil, showDependencies(launcher.SessionReport{
+		Container: "agents-safe-k", State: "running", Address: "172.17.0.3",
+		Services: []launcher.SessionService{
+			{Protocol: "tcp", Port: 5432, Owner: "postgres"},
+			{Protocol: "tcp", Port: 8080, Owner: "web-1", Nested: true},
+			{Protocol: "udp", Port: 8125},
+		},
+	}, nil))
+	want := "Session:  agents-safe-k  running\n" +
+		"Address:  172.17.0.3\n" +
+		"\n" +
+		"Services:\n" +
+		"  tcp  172.17.0.3:5432  postgres\n" +
+		"  tcp  172.17.0.3:8080  web-1 (nested container)\n" +
+		"  udp  172.17.0.3:8125  -\n"
+	if exit != 0 || stdout != want {
+		t.Fatalf("exit = %d, stdout = %q, want %q", exit, stdout, want)
+	}
+}
+
+func TestShowRunningSessionWithoutServices(t *testing.T) {
+	t.Parallel()
+	exit, stdout, _ := runShowCommand(t, nil, showDependencies(launcher.SessionReport{
+		Container: "agents-safe-k", State: "running", Address: "172.17.0.3",
+	}, nil))
+	want := "Session:  agents-safe-k  running\nAddress:  172.17.0.3\n\nServices: none\n"
+	if exit != 0 || stdout != want {
+		t.Fatalf("exit = %d, stdout = %q, want %q", exit, stdout, want)
+	}
+}
+
+func TestShowStoppedSessionPrintsOnlySessionLine(t *testing.T) {
+	t.Parallel()
+	exit, stdout, _ := runShowCommand(t, nil, showDependencies(
+		launcher.SessionReport{Container: "agents-safe-k", State: "exited"}, nil))
+	if exit != 0 || stdout != "Session:  agents-safe-k  exited\n" {
+		t.Fatalf("exit = %d, stdout = %q", exit, stdout)
+	}
+}
+
+func TestShowHelpPrintsUsage(t *testing.T) {
+	t.Parallel()
+	deps := showDependencies(launcher.SessionReport{}, errors.New("must not run"))
+	exit, stdout, _ := runShowCommand(t, []string{"--help"}, deps)
+	if exit != 0 || !strings.Contains(stdout, "Usage: agents-safe show") {
+		t.Fatalf("exit = %d, stdout = %q", exit, stdout)
+	}
+}
+
+func TestShowRejectsArgumentsAndUnknownFlags(t *testing.T) {
+	t.Parallel()
+	for _, args := range [][]string{{"unexpected"}, {"--bogus"}} {
+		deps := showDependencies(launcher.SessionReport{}, errors.New("must not run"))
+		exit, _, stderr := runShowCommand(t, args, deps)
+		if exit != 2 || !strings.Contains(stderr, "Usage: agents-safe show") {
+			t.Fatalf("%v: exit = %d, stderr = %q", args, exit, stderr)
+		}
+	}
+}
+
+func TestShowReportsErrors(t *testing.T) {
+	t.Parallel()
+	exit, _, stderr := runShowCommand(t, nil, showDependencies(launcher.SessionReport{}, errors.New("docker down")))
+	if exit != 1 || stderr != "agents-safe show: docker down\n" {
+		t.Fatalf("exit = %d, stderr = %q", exit, stderr)
+	}
+	deps := showDependencies(launcher.SessionReport{}, nil)
+	deps.discover = func(context.Context, string) (gitproject.Project, error) {
+		return gitproject.Project{}, errors.New("not a repository")
+	}
+	exit, _, stderr = runShowCommand(t, nil, deps)
+	if exit != 1 || stderr != "agents-safe show: not a repository\n" {
+		t.Fatalf("exit = %d, stderr = %q", exit, stderr)
+	}
+}
+
+func TestDoubleDashShowExecsContainerCommand(t *testing.T) {
+	t.Parallel()
+	recording := &clitest.RecordingLauncher{}
+	deps := testCommandDependencies(recording)
+	deps.showSession = func(context.Context, gitproject.Project) (launcher.SessionReport, error) {
+		panic("show must not run")
+	}
+	if exit := run(context.Background(), []string{"--", "show"}, new(bytes.Buffer), new(bytes.Buffer), deps); exit != 0 {
+		t.Fatalf("run() = %d", exit)
+	}
+	if !reflect.DeepEqual(recording.Command, []string{"show"}) {
+		t.Fatalf("command = %#v", recording.Command)
+	}
+}

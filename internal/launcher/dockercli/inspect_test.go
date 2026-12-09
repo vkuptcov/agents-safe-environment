@@ -4,8 +4,27 @@ import (
 	"context"
 	"errors"
 	"io"
+	"strings"
 	"testing"
 )
+
+func TestInspectDecodesBridgeIPAddress(t *testing.T) {
+	t.Parallel()
+	containerID := strings.Repeat("b", 64)
+	runner := &fakeRunner{
+		output: []byte(`[{"Id":"` + containerID + `","NetworkSettings":{"Networks":{"bridge":{"IPAddress":"172.17.0.7"}}}}]`),
+	}
+	inspection, found, err := New("docker", runner).Inspect(context.Background(), "managed-container")
+	if err != nil {
+		t.Fatalf("Inspect() error = %v", err)
+	}
+	if !found {
+		t.Fatal("Inspect() found = false, want true")
+	}
+	if got := inspection.NetworkSettings.Networks["bridge"].IPAddress; got != "172.17.0.7" {
+		t.Fatalf("bridge IPAddress = %q, want %q", got, "172.17.0.7")
+	}
+}
 
 func TestInspectTranslatesContainerNotFound(t *testing.T) {
 	t.Parallel()
