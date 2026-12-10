@@ -132,7 +132,7 @@ func (docker *DockerLauncher) lookupEnv() func(string) (string, bool) {
 	return os.LookupEnv
 }
 
-// Launch runs one command in the deterministic project container, creating it when necessary.
+// Launch runs one command in the worktree's managed container, creating it when necessary.
 func (docker *DockerLauncher) Launch(
 	ctx context.Context,
 	plan launchplan.Plan,
@@ -155,7 +155,6 @@ func (docker *DockerLauncher) Launch(
 		plan:             plan,
 		image:            image,
 		imageOverride:    options.ImageOverride,
-		containerName:    ProjectContainerName(docker.HostUID, plan.ProjectRoot),
 		projectKey:       ProjectKey(docker.HostUID, plan.ProjectRoot),
 		noHostPorts:      options.NoHostPorts,
 		hostPorts:        options.HostPorts,
@@ -176,14 +175,8 @@ func (docker *DockerLauncher) Launch(
 	}
 	attempt.launchFingerprint = fingerprint
 
-	containerID, err := attempt.acquireContainer(ctx)
+	containerID, err := attempt.acquireForCommand(ctx)
 	if err != nil {
-		// A candidate this attempt allocated and never handed off is this attempt's to unwind:
-		// stop its sidecar promptly rather than leaving it to its initial-lease timeout, and remove
-		// its generation directory.
-		if cleanupErr := attempt.cleanupCandidate(ctx); cleanupErr != nil {
-			return errors.Join(err, cleanupErr)
-		}
 		return err
 	}
 
@@ -201,22 +194,35 @@ func (docker *DockerLauncher) Launch(
 	if !retry {
 		return execErr
 	}
-
-	// The first session shut down. Its old generation belongs to its own sidecar, which removes it on
-	// lease EOF, so the replacement gets a fresh candidate rather than reusing a generation another
-	// sidecar may be cleaning up.
+	// A departing sidecar owns its generation until lease EOF. A replacement needs its own.
 	if err := attempt.allocateHostMCPCandidate(true); err != nil {
 		return errors.Join(execErr, err)
 	}
-	containerID, err = attempt.acquireContainer(ctx)
+	containerID, err = attempt.acquireForCommand(ctx)
 	if err != nil {
-		if cleanupErr := attempt.cleanupCandidate(ctx); cleanupErr != nil {
-			return errors.Join(execErr, err, cleanupErr)
-		}
 		return errors.Join(execErr, err)
 	}
 	if err := attempt.execCommand(ctx, command, containerID); err != nil {
 		return fmt.Errorf("exec in replacement Sysbox container: %w", err)
 	}
 	return nil
+}
+
+// acquireForCommand holds the worktree lock across discovery, creation or restart, and readiness. The lock is
+// released before the user's command runs.
+func (attempt *launchAttempt) acquireForCommand(ctx context.Context) (string, error) {
+	lock, err := lockSession(ctx, attempt.projectKey)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = lock.Close() }()
+
+	containerID, err := attempt.acquireContainer(ctx)
+	if err != nil {
+		// Keep the lock until this attempt's failed creation has been unwound.
+		if cleanupErr := attempt.cleanupCandidate(ctx); cleanupErr != nil {
+			return "", errors.Join(err, cleanupErr)
+		}
+	}
+	return containerID, err
 }

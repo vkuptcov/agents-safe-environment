@@ -93,6 +93,8 @@ type Plan struct {
 	// ProjectRoot is the canonical root of the selected Git worktree. The launcher uses it as the
 	// stable identity when it creates or reuses that worktree's managed container.
 	ProjectRoot string
+	// SessionNamePrefix is the readable project and branch part of a new container's name.
+	SessionNamePrefix string
 	// WorkingDir is the canonical caller directory within ProjectRoot. The launcher passes it to
 	// Docker as the container's working directory.
 	WorkingDir string
@@ -431,6 +433,7 @@ func ResolveWithHostHome(
 		Plan: Plan{
 			DockerStorage:       dockerStorage,
 			ProjectRoot:         project.WorktreeRoot,
+			SessionNamePrefix:   sessionNamePrefix(project),
 			WorkingDir:          project.RequestedDir,
 			Mounts:              physical,
 			Provenance:          provenance,

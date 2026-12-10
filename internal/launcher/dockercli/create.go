@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-// Create starts one detached container. Conflict is true when its deterministic name is already in use.
+// Create starts one detached container. Conflict is true when Docker rejects an occupied name.
 func (client *Client) Create(ctx context.Context, request CreateRequest) (containerID string, conflict bool, err error) {
 	arguments, err := BuildCreateArgs(request)
 	if err != nil {

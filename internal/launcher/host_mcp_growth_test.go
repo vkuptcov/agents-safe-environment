@@ -619,7 +619,7 @@ func TestColdLaunchReportsCreationCollisionBeforeImagePreparation(t *testing.T) 
 	if !errors.As(err, &collision) {
 		t.Fatalf("Launch() error = %v, want a creation collision", err)
 	}
-	if len(runner.combinedCalls) != 1 || len(runner.runCalls) != 0 {
+	if len(runner.listCalls) != 1 || len(runner.combinedCalls) != 0 || len(runner.runCalls) != 0 {
 		t.Fatalf("calls = %v, run = %v; want only the existence check before the failure",
 			runner.combinedCalls, runner.runCalls)
 	}

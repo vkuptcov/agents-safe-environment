@@ -36,7 +36,7 @@ Parameters have three lifecycle classes:
 | Command-time | Codex, Claude Code, and generic argv; managed Go and uv cache routing | Applied through `docker exec`. |
 | Adoption-time | invocation-only `--force-exec` | May accept the active container's existing creation contract. |
 
-`--project` is a bootstrap parameter: it selects the worktree and deterministic container identity before config
+`--project` is a bootstrap parameter: it selects the worktree and session identity before config
 resolution begins.
 
 ### Default Values
@@ -572,7 +572,7 @@ The following values are deliberately excluded:
 A running container is normally reusable only when its ownership, protocol, and creation-time fingerprint match the
 current request.
 
-On mismatch, the launcher fails with the active container's deterministic name and full ID, the running and requested
+On mismatch, the launcher fails with the active container's Docker name and full ID, the running and requested
 fingerprints, asks the user to finish the active session, and names `--force-exec` as the explicit escape hatch. It
 never silently uses stale creation-time settings, stops another command, or replaces the container. After the active
 container exits and is removed, the next invocation creates one from the resolved config.

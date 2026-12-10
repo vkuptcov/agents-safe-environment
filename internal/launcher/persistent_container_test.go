@@ -27,7 +27,9 @@ func runtimeDirLookup(runtimeDir string) func(string) (string, bool) {
 
 // stoppedInspection is an exited container whose removal policy is autoRemove.
 func stoppedInspection(containerID string, autoRemove bool, labels map[string]string) dockercli.ContainerInspection {
-	inspection := dockercli.ContainerInspection{ID: containerID, Image: "sha256:" + strings.Repeat("1", 64)}
+	inspection := dockercli.ContainerInspection{
+		ID: containerID, Name: "/" + testSessionName, Image: "sha256:" + strings.Repeat("1", 64),
+	}
 	inspection.Config.Labels = labels
 	inspection.HostConfig.AutoRemove = autoRemove
 	inspection.State.Status = "exited"
@@ -52,10 +54,11 @@ func encodeInspection(t *testing.T, inspection dockercli.ContainerInspection) []
 func TestDockerLaunchRestartsStoppedPersistentContainer(t *testing.T) {
 	containerID := strings.Repeat("d", 64)
 	plan := simplePlan()
+	raw := stoppedInspectionJSON(t, containerID, false, matchingLabels(t, plan, 1000))
 	runner := &fakeCommandRunner{outputs: []commandResult{
-		{output: stoppedInspectionJSON(t, containerID, false, matchingLabels(t, plan, 1000))},
-		{output: stoppedInspectionJSON(t, containerID, false, matchingLabels(t, plan, 1000))},
-		{output: []byte("name\n")}, // docker start
+		{output: raw},
+		{output: raw},
+		{output: []byte(testSessionName + "\n")}, // docker start
 	}}
 	docker := testDocker(runner)
 	stderr := new(bytes.Buffer)
@@ -63,18 +66,17 @@ func TestDockerLaunchRestartsStoppedPersistentContainer(t *testing.T) {
 	if err := docker.Launch(context.Background(), plan, "image", []string{"make", "test"}, launchplan.Options{}); err != nil {
 		t.Fatalf("Launch() error = %v", err)
 	}
-	containerName := mustContainerName(t, docker.HostUID, plan.ProjectRoot)
 	wantCalls := [][]string{
-		{"docker", "container", "inspect", containerName},
-		{"docker", "container", "inspect", containerName},
-		{"docker", "start", containerName},
+		{"docker", "container", "inspect", containerID},
+		{"docker", "container", "inspect", testSessionName},
+		{"docker", "start", containerID},
 	}
 	if !reflect.DeepEqual(runner.combinedCalls, wantCalls) {
 		t.Fatalf("CombinedOutput calls = %#v, want %#v", runner.combinedCalls, wantCalls)
 	}
 	assertSessionReadyThenWrappedRun(t, runner.runCalls, containerID, []string{"make", "test"})
 	if !strings.Contains(stderr.String(), "restarting persistent session container") ||
-		!strings.Contains(stderr.String(), "docker rm "+containerName) {
+		!strings.Contains(stderr.String(), "docker rm "+testSessionName) {
 		t.Fatalf("stderr = %q, want a restart notice naming the removal command", stderr.String())
 	}
 }
@@ -261,7 +263,7 @@ func TestDockerLaunchRestartsPersistentContainerWhenExecFindsItStopped(t *testin
 		t.Fatalf("Run calls = %#v, want readiness, failed exec, readiness, retried exec", runner.runCalls)
 	}
 	last := runner.combinedCalls[len(runner.combinedCalls)-1]
-	if !reflect.DeepEqual(last, []string{"docker", "start", mustContainerName(t, 1000, plan.ProjectRoot)}) {
+	if !reflect.DeepEqual(last, []string{"docker", "start", containerID}) {
 		t.Fatalf("last call = %#v, want docker start", last)
 	}
 }

@@ -125,7 +125,7 @@ func (attempt *launchAttempt) cleanupCandidate(parent context.Context) error {
 
 	var errs []error
 	if attempt.hostMCP.sessionID != "" {
-		if err := attempt.cli.Stop(ctx, attempt.containerName, containerStopTimeout); err != nil {
+		if err := attempt.cli.Stop(ctx, attempt.hostMCP.sessionID, containerStopTimeout); err != nil {
 			errs = append(errs, fmt.Errorf("stop session after failed host MCP launch: %w", err))
 		}
 	}
@@ -145,9 +145,9 @@ func (attempt *launchAttempt) cleanupCandidate(parent context.Context) error {
 
 // sidecarName is the relay sidecar's deterministic name.
 //
-// The generation makes each launch attempt's name distinct, so two attempts both create a sidecar
-// and the session container's name remains the sole arbiter of creation. It also keeps successive
-// sessions distinct, so a departing sidecar cannot hold the name an arriving one needs.
+// The generation makes each launch attempt's name distinct, so a sidecar name never arbitrates session
+// creation. It also keeps successive sessions distinct, so a departing sidecar cannot hold the name an
+// arriving one needs.
 func sidecarName(projectKey string, channel hostmcp.Channel) string {
 	return "agents-safe-mcp-" + projectKey + "-" + channel.Name
 }

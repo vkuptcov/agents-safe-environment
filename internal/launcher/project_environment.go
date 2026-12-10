@@ -27,7 +27,7 @@ func (attempt *launchAttempt) prepareImage(ctx context.Context) error {
 }
 
 // prepareProjectImage rebuilds the stable project tag and selects its immutable result. It runs
-// only after a deterministic running session has been ruled out, so active sessions retain the
+// only after a running session has been ruled out, so active sessions retain the
 // ordinary image-selection semantics and never trigger a build.
 func (attempt *launchAttempt) prepareProjectImage(ctx context.Context, contextPath string) error {
 	baseImage := attempt.image

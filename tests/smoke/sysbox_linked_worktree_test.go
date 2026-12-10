@@ -231,6 +231,7 @@ func (fixture *smokeFixture) assertNestedDocker() {
 func (fixture *smokeFixture) assertOuterContainer() {
 	fixture.t.Helper()
 	inspection := fixture.docker.inspectContainer()
+	require.Regexp(fixture.t, `^/agents-safe-primary-repo-smoke-feature-[a-z0-9]{3}$`, inspection.Name)
 	require.True(fixture.t, inspection.State.Running, "container must run while probe command is active")
 	require.Equal(fixture.t, "true", inspection.Config.Labels["agents-safe.managed"], "managed label must identify the session")
 	require.Equal(fixture.t, fixture.project.worktree, inspection.Config.Labels["agents-safe.project-path"], "project label must name the linked worktree")

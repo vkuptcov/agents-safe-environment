@@ -65,17 +65,18 @@ func resolveDockerStorage(
 	}
 	storage.ProjectRoot = project.PrimaryRoot
 	identity := strconv.Itoa(hostUID) + "\x00" + project.PrimaryRoot
-	readable := storageNamePart(filepath.Base(project.PrimaryRoot), 15)
+	readable := namePart(filepath.Base(project.PrimaryRoot), 15)
 	if storage.Branch != "" {
 		identity += "\x00" + storage.Branch
-		readable += "-" + storageNamePart(storage.Branch, 20)
+		readable += "-" + namePart(storage.Branch, 20)
 	}
 	digest := sha256.Sum256([]byte(identity))
 	storage.Volume = prefix + readable + "-" + hex.EncodeToString(digest[:6]) + suffix
 	return storage, nil
 }
 
-func storageNamePart(value string, limit int) string {
+// namePart normalizes a path or ref component for use in a Docker resource name.
+func namePart(value string, limit int) string {
 	var part strings.Builder
 	for _, character := range strings.ToLower(value) {
 		if character >= 'a' && character <= 'z' || character >= '0' && character <= '9' {

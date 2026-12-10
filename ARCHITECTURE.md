@@ -8,7 +8,7 @@ container-local command lifetime protocol.
 ## Runtime Topology
 
 `codex-safe`, `claude-safe`, `cline-safe`, `omp-safe`, and `agents-safe` discover the requested Git worktree, derive
-the same mount and identity plan, and create or reuse one deterministically named container. Codex, Claude Code,
+the same mount and identity plan, and create or reuse one managed container with a readable name. Codex, Claude Code,
 Cline, and OMP can therefore run concurrently against one worktree and private Docker daemon. The container runs
 under Sysbox and never receives the host Docker socket.
 

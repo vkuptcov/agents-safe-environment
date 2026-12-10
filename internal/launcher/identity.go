@@ -1,12 +1,17 @@
 package launcher
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"strconv"
+	"strings"
 )
 
-const projectKeyHexLength = 24
+const (
+	projectKeyHexLength = 24
+	nameSuffixLength    = 3
+)
 
 // ProjectKey returns the stable project-and-user key for an already-validated
 // host identity and canonical project root.
@@ -18,8 +23,8 @@ func ProjectKey(hostUID int, projectRoot string) string {
 	return hex.EncodeToString(hash.Sum(nil))[:projectKeyHexLength]
 }
 
-// ProjectContainerName returns the daemon-global deterministic Docker name for
-// one already-validated canonical project root and host UID.
-func ProjectContainerName(hostUID int, projectRoot string) string {
-	return "agents-safe-" + ProjectKey(hostUID, projectRoot)
+// newSessionName appends a random suffix to the plan's readable prefix. A suffix that collides with an
+// existing container is resolved by the create loop, which draws a new one.
+func newSessionName(prefix string) string {
+	return prefix + strings.ToLower(rand.Text()[:nameSuffixLength])
 }

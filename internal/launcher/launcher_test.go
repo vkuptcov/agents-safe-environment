@@ -8,7 +8,9 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -43,18 +45,22 @@ func TestDockerLaunchCreatesDetachedContainerThenExecutesResolvedPlan(t *testing
 	}}
 	docker := testDocker(runner)
 	plan := simplePlan()
+	plan.SessionNamePrefix = "agents-safe-project-feature-"
 	if err := docker.Launch(context.Background(), plan, "image", []string{"echo", "safe"}, launchplan.Options{}); err != nil {
 		t.Fatalf("Launch() error = %v", err)
 	}
 
-	containerName := mustContainerName(t, docker.HostUID, plan.ProjectRoot)
 	wantCalls := [][]string{
-		{"docker", "container", "inspect", containerName},
 		{"docker", "info", "--format", "{{json .Runtimes}}"},
 		{"docker", "image", "inspect", "image"},
 	}
-	if !reflect.DeepEqual(runner.combinedCalls[:3], wantCalls) {
-		t.Fatalf("pre-create calls = %#v, want %#v", runner.combinedCalls[:3], wantCalls)
+	if len(runner.listCalls) != 1 || !reflect.DeepEqual(runner.combinedCalls[:2], wantCalls) {
+		t.Fatalf("lookups = %#v, pre-create calls = %#v, want one label lookup and %#v",
+			runner.listCalls, runner.combinedCalls[:2], wantCalls)
+	}
+	const readableName = ` --name agents-safe-project-feature-[a-z0-9]{3} `
+	if args := strings.Join(runner.combinedCalls[2], " "); !regexp.MustCompile(readableName).MatchString(args) {
+		t.Fatalf("create did not use a readable name: %s", args)
 	}
 	assertColdSessionReadyThenWrappedRun(t, runner.runCalls, containerID, []string{"echo", "safe"})
 }
@@ -236,7 +242,7 @@ func TestDockerLaunchReportsWorktreeRegistryCreationFailureBeforeCreate(t *testi
 	if err == nil || !strings.Contains(err.Error(), "create protected worktree registry") {
 		t.Fatalf("Launch() error = %v, want actionable registry creation failure", err)
 	}
-	if len(runner.combinedCalls) != 3 {
+	if len(runner.combinedCalls) != 2 {
 		t.Fatalf("Docker calls = %#v, want failure before container create", runner.combinedCalls)
 	}
 }
@@ -291,7 +297,7 @@ func TestDockerLaunchIgnoresDiagnosticMountLabelsWhenFingerprintMatches(t *testi
 	}
 }
 
-func TestDockerLaunchWaitsForReadinessAfterConcurrentCreateConflict(t *testing.T) {
+func TestDockerLaunchRetriesReadableNameCollision(t *testing.T) {
 	containerID := strings.Repeat("8", 64)
 	plan := simplePlan()
 	runner := &fakeCommandRunner{outputs: []commandResult{
@@ -299,54 +305,31 @@ func TestDockerLaunchWaitsForReadinessAfterConcurrentCreateConflict(t *testing.T
 		{output: []byte(`{"runc":{},"sysbox-runc":{}}`)},
 		{output: []byte(`[]`)},
 		{output: []byte("Error response from daemon: Conflict. The container name is already in use"), err: fakeExitError{code: 125}},
-		{output: inspectionJSON(t, containerID, true, "running", matchingLabels(t, plan, 1000))},
-		// Post-wait reuse re-inspects: the winner's recorded relay decides whether a sidecar needs restoring.
-		{output: inspectionJSON(t, containerID, true, "running", matchingLabels(t, plan, 1000))},
+		{output: []byte(containerID + "\n")},
 	}}
 	if err := testDocker(runner).Launch(context.Background(), plan, "image", []string{"true"}, launchplan.Options{}); err != nil {
 		t.Fatalf("Launch() error = %v", err)
 	}
+	first, second := runner.combinedCalls[2], runner.combinedCalls[3]
+	if !slices.Contains(first, "--name") || !slices.Contains(second, "--name") ||
+		first[slices.Index(first, "--name")+1] == second[slices.Index(second, "--name")+1] {
+		t.Fatalf("want two creates with distinct names, got %v and %v", first, second)
+	}
 	assertSessionReadyThenWrappedRun(t, runner.runCalls, containerID, []string{"true"})
 }
 
-func TestDockerLaunchForceExecDoesNotBypassOwnershipOrProtocol(t *testing.T) {
-	tests := map[string]func(map[string]string){
-		"project ownership": func(labels map[string]string) {
-			labels[projectPathLabel] = "/other-project"
-		},
-		"manager protocol": func(labels map[string]string) {
-			labels[managerProtocolLabel] = "incompatible"
-		},
-	}
-	for name, mutate := range tests {
-		t.Run(name, func(t *testing.T) {
-			plan := simplePlan()
-			labels := matchingLabels(t, plan, 1000)
-			mutate(labels)
-			runner := &fakeCommandRunner{outputs: []commandResult{{
-				output: inspectionJSON(t, strings.Repeat("c", 64), true, "running", labels),
-			}}}
-			err := testDocker(runner).Launch(
-				context.Background(), plan, "image", []string{"true"}, launchplan.Options{ForceExec: true},
-			)
-			if err == nil || !strings.Contains(err.Error(), "refusing deterministic-name reuse") {
-				t.Fatalf("Launch() error = %v, want ownership/protocol rejection", err)
-			}
-		})
-	}
-}
-
-func TestDockerLaunchRejectsLegacyCodexSafeLabels(t *testing.T) {
+func TestDockerLaunchForceExecDoesNotBypassManagerProtocol(t *testing.T) {
 	plan := simplePlan()
 	labels := matchingLabels(t, plan, 1000)
-	labels["codex-safe.managed"] = labels[managedLabel]
-	delete(labels, managedLabel)
+	labels[managerProtocolLabel] = "incompatible"
 	runner := &fakeCommandRunner{outputs: []commandResult{{
-		output: inspectionJSON(t, strings.Repeat("e", 64), true, "running", labels),
+		output: inspectionJSON(t, strings.Repeat("c", 64), true, "running", labels),
 	}}}
-	err := testDocker(runner).Launch(context.Background(), plan, "image", []string{"true"}, launchplan.Options{})
-	if err == nil || !strings.Contains(err.Error(), "refusing deterministic-name reuse") {
-		t.Fatalf("Launch() error = %v, want legacy-label ownership rejection", err)
+	err := testDocker(runner).Launch(
+		context.Background(), plan, "image", []string{"true"}, launchplan.Options{ForceExec: true},
+	)
+	if err == nil || !strings.Contains(err.Error(), "refusing session reuse") {
+		t.Fatalf("Launch() error = %v, want protocol rejection", err)
 	}
 }
 
@@ -372,7 +355,7 @@ func TestDockerLaunchRejectsInvalidProjectEnvironmentWithoutImageOverride(t *tes
 	if err == nil || !strings.Contains(err.Error(), "project Dockerfile") {
 		t.Fatalf("Launch() error = %v, want project Dockerfile validation failure", err)
 	}
-	if len(runner.combinedCalls) != 1 || len(runner.runCalls) != 0 {
+	if len(runner.listCalls) != 1 || len(runner.combinedCalls) != 0 || len(runner.runCalls) != 0 {
 		t.Fatalf("invalid context calls = combined %#v run %#v", runner.combinedCalls, runner.runCalls)
 	}
 }
@@ -516,10 +499,8 @@ func hostLauncher(hostUID, hostGID int, hostHome, _ string) *DockerLauncher {
 	return &DockerLauncher{HostUID: hostUID, HostGID: hostGID, HostUser: "developer", HostGroup: "developers", HostHome: hostHome}
 }
 
-func mustContainerName(t *testing.T, hostUID int, projectRoot string) string {
-	t.Helper()
-	return ProjectContainerName(hostUID, projectRoot)
-}
+// testSessionName is the Docker name scripted inspections report for an existing session.
+const testSessionName = "agents-safe-project-main-k7m"
 
 func matchingLabels(t *testing.T, plan launchplan.Plan, hostUID int) map[string]string {
 	t.Helper()
@@ -548,7 +529,7 @@ func assertLabel(t *testing.T, args []string, name, want string) {
 
 func inspectionJSON(t *testing.T, containerID string, running bool, status string, labels map[string]string) []byte {
 	t.Helper()
-	inspection := dockercli.ContainerInspection{ID: containerID}
+	inspection := dockercli.ContainerInspection{ID: containerID, Name: "/" + testSessionName}
 	inspection.Config.Labels = labels
 	inspection.State.Running = running
 	inspection.State.Status = status
@@ -632,6 +613,8 @@ type commandResult struct {
 }
 
 type fakeCommandRunner struct {
+	listCalls     [][]string
+	listResult    commandResult
 	volumeCalls   [][]string
 	volumeError   error
 	psCalls       [][]string
@@ -650,6 +633,13 @@ func (runner *fakeCommandRunner) CombinedOutput(_ context.Context, name string, 
 		runner.volumeCalls = append(runner.volumeCalls, append([]string{name}, arguments...))
 		return nil, runner.volumeError
 	}
+	if len(arguments) >= 2 && arguments[0] == "container" && arguments[1] == "ls" {
+		runner.listCalls = append(runner.listCalls, append([]string{name}, arguments...))
+		if runner.listResult.output != nil || runner.listResult.err != nil {
+			return runner.listResult.output, runner.listResult.err
+		}
+		return runner.listScriptedSession(arguments), nil
+	}
 	if len(arguments) >= 1 && arguments[0] == "ps" {
 		runner.psCalls = append(runner.psCalls, append([]string{name}, arguments...))
 		return []byte(runner.psOutput), runner.psError
@@ -664,6 +654,34 @@ func (runner *fakeCommandRunner) CombinedOutput(_ context.Context, name string, 
 	result := runner.outputs[0]
 	runner.outputs = runner.outputs[1:]
 	return result.output, result.err
+}
+
+// listScriptedSession answers a label lookup the way Docker would for the scripted daemon state. A queued
+// "No such container" is consumed as an absent session. A queued container inspection is listed when its labels
+// pass every filter and is left queued for the inspect that follows.
+func (runner *fakeCommandRunner) listScriptedSession(arguments []string) []byte {
+	if len(runner.outputs) == 0 {
+		return nil
+	}
+	next := runner.outputs[0]
+	if next.err != nil && strings.Contains(string(next.output), "No such container") {
+		runner.outputs = runner.outputs[1:]
+		return nil
+	}
+	var inspections []dockercli.ContainerInspection
+	if next.err != nil || json.Unmarshal(next.output, &inspections) != nil || len(inspections) != 1 {
+		return nil
+	}
+	for index, argument := range arguments {
+		if argument != "--filter" || index+1 >= len(arguments) {
+			continue
+		}
+		key, value, _ := strings.Cut(strings.TrimPrefix(arguments[index+1], "label="), "=")
+		if inspections[0].Config.Labels[key] != value {
+			return nil
+		}
+	}
+	return []byte(inspections[0].ID + "\n")
 }
 
 func (runner *fakeCommandRunner) Run(_ context.Context, name string, arguments []string, _ io.Reader, _ io.Writer, _ io.Writer) error {
