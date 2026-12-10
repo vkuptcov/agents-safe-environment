@@ -1,6 +1,6 @@
 # Exec Plan: Host-Backed Dependency Cache Design Review Fixes
 
-- Status: in review
+- Status: completed
 - Created: 2026-07-19
 - Design:
   - [`docs/design-docs/host-backed-dependency-caches.md`](../../design-docs/host-backed-dependency-caches.md)

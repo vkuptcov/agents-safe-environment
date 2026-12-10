@@ -630,8 +630,17 @@ to the host MCP servers named by the resolved Codex home is owned by
 
 ### 10. Lifecycle and Concurrency
 
-A new container has a deterministic name derived from the canonical worktree root and invoking host UID. The
-launcher inspects that exact name, then validates `agents-safe.managed`, `agents-safe.project-path`,
+A new container has a readable name such as `agents-safe-example-project-aba8b4`. The project part
+uses the primary checkout directory, including for linked worktrees, and is limited to 24 characters. It is
+lowercase, maps characters outside `a-z0-9` to hyphens, and falls back to `unnamed` if empty. The suffix is the
+first six characters of the
+[project key](go-session-manager.md#1-session-identity-and-atomic-creation), which hashes the UID and canonical
+worktree path, so one worktree and UID use one name.
+
+The launcher finds existing containers by their managed, worktree path, and UID labels.
+If Docker reports an occupied name, the launcher reuses a compatible session of the same identity. If the
+occupant belongs to another identity, the launch fails with the container name, ID, and mismatched label.
+The launcher inspects the selected container and validates `agents-safe.managed`, `agents-safe.project-path`,
 `agents-safe.host-uid`, and `agents-safe.manager-protocol`, then validates `agents-safe.launch-config`, the deterministic
 fingerprint of all creation-time parameters defined by
 [Project Launcher Configuration](project-launcher-configuration.md#4-parameter-classes-and-active-containers).
@@ -641,7 +650,7 @@ The product-state and `agents-safe.personal-skills` labels each contain the cano
 already covered by `agents-safe.launch-config`. `agents-safe.host-mcp` is also diagnostic metadata owned by
 [`host-mcp-forwarding.md`](host-mcp-forwarding.md). That design sets `agents-safe.host-mcp-channel`, which locates a
 running container's MCP channel and is read rather than compared. A compatible running container receives the new
-command through `docker exec`; an absent name is created with detached `docker run --rm`, or without `--rm` when
+command through `docker exec`. When no session exists, the launcher uses detached `docker run --rm`, or omits `--rm` when
 `common.keep_container` or `--keep-container` is set. Different worktrees continue to use distinct Docker daemons and
 writable layers.
 
@@ -651,13 +660,13 @@ active session before retrying, and names `--force-exec` as the explicit alterna
 silently use stale configuration, terminate another command, or replace the container.
 
 With `--force-exec`, a fingerprint mismatch emits a warning containing both fingerprints and permits `docker exec`
-only after the normal deterministic-name ownership and manager-protocol checks succeed. The active container's
+only after the normal ownership and manager-protocol checks succeed. The active container's
 creation-time contract remains authoritative: the launcher does not change its image, bind mounts, tmpfs filesystems,
 creation environment, or host-MCP forwarding, and it skips host-MCP sidecar reconciliation from the newly resolved
 plan. It does not reconstruct an exec request from the active container; the normal command-time argv, working
 directory, and exec environment still come from the current invocation. The flag is invocation-only, absent from
 project config and the fingerprint, and has no effect when the fingerprints already match. Ownership or protocol
-label mismatches remain name conflicts. Command-time parameters are excluded from the fingerprint and apply to each
+label mismatches still block reuse. Command-time parameters are excluded from the fingerprint and apply to each
 new `docker exec`.
 
 A change between absent and present product state changes the normalized physical mount plan and therefore the
@@ -683,13 +692,12 @@ sequenceDiagram
 
     User->>Launcher: Run a command in a Git working tree
     Launcher->>Launcher: Discover canonical worktree root
-    Launcher->>Launcher: Derive deterministic container name
-    Launcher->>HostDocker: Inspect exact container name
+    Launcher->>HostDocker: Find and inspect the session by identity labels
     alt Compatible container is running
         HostDocker-->>Launcher: Existing container ID
-    else Container name is absent
+    else No session exists
         Launcher->>Launcher: Preflight and build mount plan
-        Launcher->>HostDocker: Run detached --rm with Sysbox, labels, and explicit mounts
+        Launcher->>HostDocker: Run detached --rm with a readable name, Sysbox, labels, and mounts
         HostDocker->>Container: Start Tini and Go session-manager entrypoint
         Container->>Container: Reconcile host account, home, and sudo policy
         Container->>InnerDocker: Start daemon
@@ -932,8 +940,8 @@ target, and absolute project bind paths inside nested Docker would differ from h
 
 - Cover normal exit, Ctrl-C, SIGTERM, Codex failure, and nested-daemon failure.
 - Verify terminal resize and interactive input.
-- Verify the deterministic name is derived from canonical worktree path and host UID, inspected directly, and reused
-  through a wrapped `docker exec`.
+- Verify the readable name uses the primary checkout and branch, and that lookup by canonical worktree path and
+  host UID reuses the session through a wrapped `docker exec`.
 - Reject reuse when any creation-time parameter changes; prove command-time argument changes reuse the container.
 - Prove `--force-exec` permits only fingerprint-mismatched reuse, preserves ownership/protocol rejection, and performs
   no creation-time host-MCP reconciliation.

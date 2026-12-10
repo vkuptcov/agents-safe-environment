@@ -127,6 +127,7 @@ func showInspection(
 	t.Helper()
 	record := map[string]any{
 		"Id":     strings.Repeat("a", 64),
+		"Name":   "/" + testSessionName,
 		"State":  map[string]any{"Running": running, "Status": status},
 		"Config": map[string]any{"Labels": labels},
 	}
@@ -146,7 +147,6 @@ func inspected(output string) commandResult { return commandResult{output: []byt
 
 func TestShowSession(t *testing.T) {
 	const root = "/work/project"
-	name := ProjectContainerName(1000, root)
 	bridge := map[string]string{"bridge": "172.17.0.2"}
 	ssOutput := "tcp LISTEN 0 1 127.0.0.1:3000 0.0.0.0:* users:((\"node\",pid=1,fd=3))\n" + nestedMarker
 	tests := []struct {
@@ -157,18 +157,14 @@ func TestShowSession(t *testing.T) {
 		execed  bool
 	}{
 		{"absent", []commandResult{containerNotFound()},
-			SessionReport{Container: name, State: "absent"}, "", false},
+			SessionReport{Container: "-", State: "absent"}, "", false},
 		{"exited", []commandResult{inspected(showInspection(t, false, "exited", nil, ownedLabels(root)))},
-			SessionReport{Container: name, State: "exited"}, "", false},
+			SessionReport{Container: testSessionName, State: "exited"}, "", false},
 		{"paused is not listed", []commandResult{inspected(showInspection(t, true, "paused", bridge, ownedLabels(root)))},
-			SessionReport{Container: name, State: "paused"}, "", false},
-		{"foreign container", []commandResult{inspected(showInspection(t, true, "running", bridge, ownedLabels("/other")))},
-			SessionReport{}, "not this worktree's agents-safe session", false},
-		{"unlabelled stopped container", []commandResult{inspected(showInspection(t, false, "exited", nil, nil))},
-			SessionReport{}, "not this worktree's agents-safe session", false},
+			SessionReport{Container: testSessionName, State: "paused"}, "", false},
 		{"running without bridge address",
 			[]commandResult{inspected(showInspection(t, true, "running", map[string]string{"other": "10.1.1.1"}, ownedLabels(root)))},
-			SessionReport{}, name, false},
+			SessionReport{}, testSessionName, false},
 		{"failed listing escapes control characters", []commandResult{
 			inspected(showInspection(t, true, "running", bridge, ownedLabels(root))),
 			{output: []byte("bad\x1b[2Jline\nnext"), err: fakeExitError{code: 1}},
@@ -177,7 +173,7 @@ func TestShowSession(t *testing.T) {
 			inspected(showInspection(t, true, "running", bridge, ownedLabels(root))),
 			inspected(ssOutput),
 		}, SessionReport{
-			Container: name, State: "running", Address: "172.17.0.2",
+			Container: testSessionName, State: "running", Address: "172.17.0.2",
 			Services: []SessionService{{Protocol: "tcp", Port: 3000, Owner: "node"}},
 		}, "", true},
 	}
@@ -216,5 +212,35 @@ func TestShowSessionExecArguments(t *testing.T) {
 	want := []string{"docker", "exec", "--user", "0", "--workdir", "/", strings.Repeat("a", 64), "bash", "-c", sessionShowScript}
 	if len(runner.combinedCalls) != 2 || !reflect.DeepEqual(runner.combinedCalls[1], want) {
 		t.Fatalf("calls = %q, want exec %q", runner.combinedCalls, want)
+	}
+}
+
+func TestShowSessionDiscoversStoppedSessionByWorktreeLabels(t *testing.T) {
+	const root = "/work/feature checkout"
+	id := strings.Repeat("a", 64)
+	runner := &fakeCommandRunner{
+		outputs: []commandResult{inspected(showInspection(t, false, "exited", nil, ownedLabels(root)))},
+	}
+	report, err := ShowSession(context.Background(), dockercli.New("docker", runner), 1000, root)
+	if err != nil || report.Container != testSessionName || report.State != "exited" {
+		t.Fatalf("ShowSession() = %+v, %v", report, err)
+	}
+	wantList := []string{
+		"docker", "container", "ls", "--all", "--quiet", "--no-trunc",
+		"--filter", "label=agents-safe.managed=true",
+		"--filter", "label=agents-safe.project-path=" + root,
+		"--filter", "label=agents-safe.host-uid=1000",
+	}
+	if !reflect.DeepEqual(runner.listCalls, [][]string{wantList}) ||
+		!reflect.DeepEqual(runner.combinedCalls, [][]string{{"docker", "container", "inspect", id}}) {
+		t.Fatalf("show used list %v and calls %v", runner.listCalls, runner.combinedCalls)
+	}
+}
+
+func TestShowSessionRejectsMultipleMatchingContainers(t *testing.T) {
+	runner := &fakeCommandRunner{listResult: inspected(strings.Repeat("a", 64) + "\n" + strings.Repeat("b", 64))}
+	_, err := ShowSession(context.Background(), dockercli.New("docker", runner), 1000, "/work/project")
+	if err == nil || !strings.Contains(err.Error(), "multiple agents-safe sessions") || len(runner.combinedCalls) != 0 {
+		t.Fatalf("ShowSession() error = %v, calls = %v", err, runner.combinedCalls)
 	}
 }

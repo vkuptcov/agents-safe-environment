@@ -16,11 +16,12 @@ Child packages:
 - `claude.go` — constructs the absolute Claude Code command and permission-mode precedence.
 - `claude_update.go` — runs Anthropic's native installer against the independent shared volume.
 - `command_execution.go` — executes the session wrapper and classifies bounded lifecycle retries.
-- `container_lifecycle.go` — owns deterministic reuse, create-race, wait, ownership, and preflight policy.
+- `container_lifecycle.go` — owns reuse, create, wait, ownership, and preflight policy.
 - `docker_requests.go` — maps prepared launcher state to typed Docker create and exec requests, including managed
   Go and uv cache routing plus both read-only product installation volumes.
 - `host_environment.go` — validates host identity and discovers Git, Codex, and Claude host state.
-- `identity.go` — derives deterministic project keys and container names.
+- `identity.go` — derives stable project keys and readable session names.
+- `session_discovery.go` — finds the worktree session by identity labels.
 - `launcher.go` — constructs the launcher, resolves host and user-mount state, and coordinates one launch.
 - `project_environment.go` — discovers, builds, validates, and pins project-derived images.
 - `project_config.go` — builds the typed project defaults, including product state mounts and arguments.

@@ -49,9 +49,9 @@ type DockerLauncher struct {
 	LookupEnv func(string) (string, bool)
 }
 
-// launchAttempt carries the values that stay fixed for one Launch: the Docker client and the
-// container the lifecycle steps operate on. The steps read them from here instead of threading them
-// through every signature.
+// launchAttempt carries the values one Launch shares across its lifecycle steps: the Docker client and,
+// once a session is created or adopted, that session's container name. The steps read them from here
+// instead of threading them through every signature.
 type launchAttempt struct {
 	docker        *DockerLauncher
 	cli           *dockercli.Client
@@ -132,7 +132,7 @@ func (docker *DockerLauncher) lookupEnv() func(string) (string, bool) {
 	return os.LookupEnv
 }
 
-// Launch runs one command in the deterministic project container, creating it when necessary.
+// Launch runs one command in the worktree's managed container, creating it when necessary.
 func (docker *DockerLauncher) Launch(
 	ctx context.Context,
 	plan launchplan.Plan,
@@ -155,7 +155,6 @@ func (docker *DockerLauncher) Launch(
 		plan:             plan,
 		image:            image,
 		imageOverride:    options.ImageOverride,
-		containerName:    ProjectContainerName(docker.HostUID, plan.ProjectRoot),
 		projectKey:       ProjectKey(docker.HostUID, plan.ProjectRoot),
 		noHostPorts:      options.NoHostPorts,
 		hostPorts:        options.HostPorts,
@@ -176,14 +175,8 @@ func (docker *DockerLauncher) Launch(
 	}
 	attempt.launchFingerprint = fingerprint
 
-	containerID, err := attempt.acquireContainer(ctx)
+	containerID, err := attempt.acquireForCommand(ctx)
 	if err != nil {
-		// A candidate this attempt allocated and never handed off is this attempt's to unwind:
-		// stop its sidecar promptly rather than leaving it to its initial-lease timeout, and remove
-		// its generation directory.
-		if cleanupErr := attempt.cleanupCandidate(ctx); cleanupErr != nil {
-			return errors.Join(err, cleanupErr)
-		}
 		return err
 	}
 
@@ -201,22 +194,28 @@ func (docker *DockerLauncher) Launch(
 	if !retry {
 		return execErr
 	}
-
-	// The first session shut down. Its old generation belongs to its own sidecar, which removes it on
-	// lease EOF, so the replacement gets a fresh candidate rather than reusing a generation another
-	// sidecar may be cleaning up.
+	// A departing sidecar owns its generation until lease EOF. A replacement needs its own.
 	if err := attempt.allocateHostMCPCandidate(true); err != nil {
 		return errors.Join(execErr, err)
 	}
-	containerID, err = attempt.acquireContainer(ctx)
+	containerID, err = attempt.acquireForCommand(ctx)
 	if err != nil {
-		if cleanupErr := attempt.cleanupCandidate(ctx); cleanupErr != nil {
-			return errors.Join(execErr, err, cleanupErr)
-		}
 		return errors.Join(execErr, err)
 	}
 	if err := attempt.execCommand(ctx, command, containerID); err != nil {
 		return fmt.Errorf("exec in replacement Sysbox container: %w", err)
 	}
 	return nil
+}
+
+// acquireForCommand acquires a ready session. A candidate this attempt allocated and never handed off is
+// this attempt's to unwind when acquisition fails.
+func (attempt *launchAttempt) acquireForCommand(ctx context.Context) (string, error) {
+	containerID, err := attempt.acquireContainer(ctx)
+	if err != nil {
+		if cleanupErr := attempt.cleanupCandidate(ctx); cleanupErr != nil {
+			return "", errors.Join(err, cleanupErr)
+		}
+	}
+	return containerID, err
 }

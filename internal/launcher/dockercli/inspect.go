@@ -39,7 +39,24 @@ func (client *Client) Inspect(
 	if err := validateContainerID(inspections[0].ID); err != nil {
 		return ContainerInspection{}, false, fmt.Errorf("parse managed container inspection: %w", err)
 	}
+	inspections[0].Name = strings.TrimPrefix(inspections[0].Name, "/")
 	return inspections[0], true, nil
+}
+
+// ContainerIDsByLabels lists full IDs, including stopped containers, for the given labels.
+func (client *Client) ContainerIDsByLabels(ctx context.Context, labels []KeyValue) ([]string, error) {
+	args := append([]string{"container", "ls", "--all", "--quiet", "--no-trunc"}, labelArgs("--filter", "label=", labels)...)
+	output, err := client.combinedOutput(ctx, args...)
+	if err != nil {
+		return nil, commandFailure("list managed containers", output, err)
+	}
+	ids := strings.Fields(string(output))
+	for _, id := range ids {
+		if err := validateContainerID(id); err != nil {
+			return nil, err
+		}
+	}
+	return ids, nil
 }
 
 // Preflight verifies that Docker exposes the required runtime and that the requested image is

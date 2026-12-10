@@ -111,10 +111,9 @@ match is a routing filter, not authentication against a process able to spoof pa
 - `agents-safe show [--project PATH]` reports the session of the selected worktree: the container name, its state,
   and, while it runs, its bridge IPv4 address and the services reachable through it. It has no other flags and no
   machine-readable mode. `agents-safe -- show` still runs a container command named `show`.
-- The container is found by its deterministic name and must carry the same managed, project-path, and host-UID
-  labels the launcher checks before reuse; any other container under that name is an error, and nothing runs in
-  it. A missing session, or one whose Docker status is not `running` (stopped, paused, restarting), prints one
-  state line and exits 0.
+- The launcher finds and verifies the session by its managed, project-path, and host-UID labels and prints its
+  actual Docker name. Multiple matches are an error. When no session exists, the name is shown as `-`. A missing
+  or non-running session prints one state line and exits 0.
 - A service is a TCP listening socket or an unconnected bound UDP socket in the session namespace whose local
   address is `127.0.0.1`, `0.0.0.0`, or a dual-stack IPv6 wildcard. Sockets bound to any other address, and
   IPv6-only wildcard sockets, are omitted, because the IPv4 translation cannot reach them.

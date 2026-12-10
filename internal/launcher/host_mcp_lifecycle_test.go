@@ -92,7 +92,7 @@ func TestCleanupCandidateStopsSessionBeforeRemovingGeneration(t *testing.T) {
 	}
 	// The session stop is the first Docker call, before any removal.
 	if len(runner.combinedCalls) == 0 || runner.combinedCalls[0][1] != "stop" ||
-		runner.combinedCalls[0][len(runner.combinedCalls[0])-1] != "agents-safe-session" {
+		runner.combinedCalls[0][len(runner.combinedCalls[0])-1] != attempt.hostMCP.sessionID {
 		t.Fatalf("the session must be stopped first, calls = %v", runner.combinedCalls)
 	}
 	if _, err := os.Stat(generationDir); !os.IsNotExist(err) {

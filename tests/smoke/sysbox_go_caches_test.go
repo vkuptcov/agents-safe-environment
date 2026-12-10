@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/docker/docker/api/types/image"
-	"github.com/docker/docker/client"
 	"github.com/stretchr/testify/require"
 	"github.com/vkuptcov/agents-safe-environment/internal/gitproject"
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher"
@@ -210,8 +209,7 @@ func TestSysboxConcurrentGoCacheWorktrees(t *testing.T) {
 	fixture.release(firstRelease, first, "first concurrent Go cache holder")
 	fixture.release(secondRelease, second, "second concurrent Go cache holder")
 	fixture.docker.waitForContainerRemoval()
-	parallelContainer := launcher.ProjectContainerName(os.Getuid(), parallelWorktree)
-	waitForManagedContainerRemoval(t, fixture, parallelContainer)
+	fixture.docker.waitForProjectContainerRemoval(parallelWorktree)
 }
 
 // TestSysboxConfiguredGoCacheBinds isolates the public launcher cache-mount path from the test-only Go project image.
@@ -369,20 +367,6 @@ func addConcurrentGoCacheWorktree(t *testing.T, fixture *smokeFixture) string {
 		require.NoError(t, os.WriteFile(target, data, 0o600), "parallel environment file %q must be written", name)
 	}
 	return worktree
-}
-
-func waitForManagedContainerRemoval(t *testing.T, fixture *smokeFixture, name string) {
-	t.Helper()
-	deadline := time.Now().Add(idleRemovalTimeout)
-	for time.Now().Before(deadline) {
-		_, err := fixture.docker.client.ContainerInspect(fixture.docker.ctx, name)
-		if client.IsErrNotFound(err) {
-			return
-		}
-		require.NoError(t, err, "parallel managed session must remain inspectable while awaiting cleanup")
-		time.Sleep(250 * time.Millisecond)
-	}
-	t.Fatalf("parallel managed container %q was not removed after idle timeout", name)
 }
 
 func writeGoCacheClient(t *testing.T, directory string) {

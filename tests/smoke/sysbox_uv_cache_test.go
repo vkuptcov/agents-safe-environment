@@ -21,7 +21,6 @@ import (
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/image"
 	"github.com/stretchr/testify/require"
-	"github.com/vkuptcov/agents-safe-environment/internal/launcher"
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher/projectenv"
 )
 
@@ -209,8 +208,7 @@ func TestSysboxConcurrentUVCacheWorktrees(t *testing.T) {
 	require.Equal(t, "second\n", readFile(t, secondReport))
 	requireHostOwnership(t, sharedCache)
 	fixture.docker.waitForContainerRemoval()
-	parallelContainer := launcher.ProjectContainerName(os.Getuid(), parallelWorktree)
-	waitForManagedContainerRemoval(t, fixture, parallelContainer)
+	fixture.docker.waitForProjectContainerRemoval(parallelWorktree)
 }
 
 // TestSysboxUVCacheConfigMismatch proves an active session rejects a changed uv cache identity without replacement.

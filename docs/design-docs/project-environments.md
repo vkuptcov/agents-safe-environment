@@ -82,7 +82,7 @@ launcher does not compute a competing digest over the context.
 
 ### 3. Build and cache
 
-The launcher first checks for a reusable deterministic session. Only the new-container path builds a project image.
+The launcher first checks for a reusable session. Only the new-container path builds a project image.
 
 The local tag is stable for the worktree and invoking user:
 

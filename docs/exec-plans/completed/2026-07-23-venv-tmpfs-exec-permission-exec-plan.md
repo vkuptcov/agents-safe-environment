@@ -1,6 +1,6 @@
 # Venv tmpfs exec permission
 
-Status: in review
+Status: completed
 Created: 2026-07-23
 Design: [Safe environment](../../design-docs/agents-safe.md)
 Scope:

@@ -101,7 +101,7 @@ Commands in the container talk to the private nested daemon instead.
 1. Create a temporary primary Git checkout, a linked worktree, a nested project directory, and a synthetic host
    home. Paths contain spaces so path quoting is exercised.
 2. Create a host sentinel container. The nested daemon must never be able to see it.
-3. Start the environment probe from the nested project directory. This first client creates the deterministic
+3. Start the environment probe from the nested project directory. This first client creates the managed
    container and remains connected at a synchronization barrier.
 4. Run the worktree probe through a second client. It must reuse the container, modify and stage a linked
    worktree file, write the common Git directory, and fail to modify the read-only primary checkout.
@@ -113,7 +113,7 @@ Commands in the container talk to the private nested daemon instead.
    a time and prove that the remaining clients and container stay alive.
 8. Release the final client, observe the idle grace period, wait for automatic container removal, and
    validate nested cleanup and host-side file ownership.
-9. Start two first callers concurrently against a fresh session and prove that exactly one deterministic managed
+9. Start two first callers concurrently against a fresh session and prove that exactly one managed
    container is created.
 
 `TestSysboxAgentsSafeBash` starts `agents-safe bash -c ...` without a separator and verifies that Bash runs in the
@@ -233,7 +233,7 @@ immediately and includes the command's captured stdout and stderr instead of wai
 | Session reuse | Overlapping clients share one container hostname, one nested daemon, and one managed container. |
 | Product coexistence | Codex and Claude Code use independent state/installations while attaching to one live session. |
 | Session lifecycle | One client can exit without stopping others; final idle removal occurs after the grace period. |
-| Creation race | Two concurrent first callers converge on exactly one deterministic container. |
+| Creation race | Two concurrent first callers converge on exactly one managed container. |
 | Cleanup | Nested objects never appear in host Docker; the sentinel survives; Sysbox writes retain host ownership. |
 | Host usability | The host can append to a file created by a nested container after cleanup. |
 
@@ -246,7 +246,7 @@ immediately and includes the command's captured stdout and stderr instead of wai
 - `sysbox_project_environment_test.go` covers automatic project-image builds and active-session lifecycle.
 - `sysbox_fixture_test.go` composes the harness, starts embedded probes, and implements marker synchronization.
 - `smoke_setup_test.go` creates the Git fixture, host identity, artifact paths, and launcher processes.
-- `docker_harness_test.go` contains all direct host-Docker access and deterministic smoke container names.
+- `docker_harness_test.go` contains all direct host-Docker access and session lookup by label.
 - `test_helpers_test.go` contains report, filesystem, Git, mount, and ownership assertions.
 - `testdata/environment-probe.sh` observes the interactive environment, identity, sudo, Git config, and tools.
 - `testdata/worktree-probe.sh` exercises linked-worktree and mount write behavior.
@@ -261,7 +261,7 @@ host.
 Normal cleanup happens at two levels:
 
 - probes remove their nested container and Compose service when their release marker appears;
-- `t.Cleanup` force-removes the deterministic container and host sentinel, closes the Moby client, and lets
+- `t.Cleanup` force-removes the managed container and host sentinel, closes the Moby client, and lets
   `t.TempDir` remove the Git fixture.
 
 The forced container removal is also the fallback when an assertion stops the scenario before release markers

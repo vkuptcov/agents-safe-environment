@@ -1,6 +1,6 @@
 # Config-less launch matches `agents-safe init` auto-discovery
 
-Status: in review
+Status: completed
 Owner: Vladimir Kuptsov
 Created: 2026-07-24
 

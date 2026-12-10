@@ -1,6 +1,6 @@
 # Exec Plan: Forced Exec into an Active Session
 
-- Status: in review
+- Status: completed
 - Created: 2026-07-23
 - Design: `docs/design-docs/agents-safe.md`
 - Scope:

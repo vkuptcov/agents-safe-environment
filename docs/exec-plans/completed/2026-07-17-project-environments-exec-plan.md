@@ -1,6 +1,6 @@
 # Exec Plan: Project-Specific Agent Environments
 
-- Status: in review
+- Status: completed
 - Created: 2026-07-17
 - Design: [`docs/design-docs/project-environments.md`](../../design-docs/project-environments.md)
 - Scope:

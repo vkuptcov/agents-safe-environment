@@ -7,7 +7,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -47,37 +46,14 @@ const (
 func (attempt *launchAttempt) acquireContainer(
 	ctx context.Context,
 ) (string, error) {
-	inspection, found, err := attempt.inspectOwnedContainer(ctx)
+	inspection, found, err := findSession(ctx, attempt.cli, attempt.docker.HostUID, attempt.plan.ProjectRoot)
 	if err != nil {
 		return "", err
 	}
 	if found {
-		if inspection.State.Running {
-			if err := attempt.validateRunningFingerprint(inspection); err != nil {
-				return "", err
-			}
-			if err := attempt.awaitSessionReady(ctx, inspection.ID); err != nil {
-				return "", err
-			}
-			if err := attempt.reuseHostMCP(ctx, inspection); err != nil {
-				return "", err
-			}
-			return inspection.ID, nil
-		}
-		// A found container that is not running is either being removed by Docker or is a stopped
-		// persistent session; waitForReusableOrReleased resolves both from its own inspection.
-		containerID, err := attempt.waitForReusableOrReleased(ctx)
-		if err != nil {
-			return "", err
-		}
-		if containerID != "" {
-			if err := attempt.awaitSessionReady(ctx, containerID); err != nil {
-				return "", err
-			}
-			if err := attempt.reuseHostMCPAfterWait(ctx); err != nil {
-				return "", err
-			}
-			return containerID, nil
+		containerID, err := attempt.reuseSession(ctx, inspection)
+		if err != nil || containerID != "" {
+			return containerID, err
 		}
 	}
 
@@ -112,44 +88,75 @@ func (attempt *launchAttempt) acquireContainer(
 	if err := attempt.warnConcurrentDockerStorage(ctx, attempt.plan.DockerStorage.Volume); err != nil {
 		return "", err
 	}
+	ownership := sessionOwnershipLabels(attempt.docker.HostUID, attempt.plan.ProjectRoot)
+	name := newSessionName(attempt.plan.SessionNamePrefix, attempt.projectKey)
 	for count := 0; count < containerCreateAttempts; count++ {
-		containerID, conflict, err := attempt.createSessionWithHostMCP(ctx)
+		containerID, conflict, err := attempt.createSessionWithHostMCP(ctx, name)
 		if err != nil {
 			return "", err
 		}
 		if !conflict {
+			attempt.containerName = name
 			return containerID, nil
 		}
-		// This attempt lost the session-name race. Its candidate sidecar is transient by
-		// construction: stop and await only this attempt's own, and remove only its generation.
+		// Keep the name's occupant intact and discard only this attempt's relay resources.
 		if err := attempt.discardHostMCPCandidate(ctx); err != nil {
 			return "", err
 		}
-		containerID, err = attempt.waitForReusableOrReleased(ctx)
+		inspection, found, err := attempt.cli.Inspect(ctx, name)
 		if err != nil {
 			return "", err
 		}
-		if containerID != "" {
-			if err := attempt.awaitSessionReady(ctx, containerID); err != nil {
+		if !found {
+			// Docker may have reserved the name before publishing the inspection.
+			if err := waitForContainerPoll(ctx); err != nil {
 				return "", err
 			}
-			if err := attempt.reuseHostMCPAfterWait(ctx); err != nil {
-				return "", err
-			}
-			return containerID, nil
+			continue
 		}
-		// The winner vanished before it could be adopted, so this attempt will try to create again.
-		// Its previous candidate generation was just removed, so allocate a fresh one before retrying.
-		if err := attempt.allocateHostMCPCandidate(true); err != nil {
-			return "", err
+		if label, got, mismatch := labelMismatch(inspection.Config.Labels, ownership); mismatch {
+			return "", fmt.Errorf(
+				"session container name %q is occupied by container %q with label %s=%q, expected %q",
+				name, inspection.ID, label.Key, got, label.Value,
+			)
 		}
-		if err := waitForContainerPoll(ctx); err != nil {
-			return "", err
+		containerID, err = attempt.reuseSession(ctx, inspection)
+		if err != nil || containerID != "" {
+			return containerID, err
 		}
 	}
-	return "", fmt.Errorf(
-		"container name %q was not released after a concurrent create", attempt.containerName,
-	)
+	return "", fmt.Errorf("could not acquire session container name %q after %d attempts", name, containerCreateAttempts)
+}
+
+// reuseSession returns an empty ID if Docker removes the session while the launcher waits.
+func (attempt *launchAttempt) reuseSession(ctx context.Context, inspection dockercli.ContainerInspection) (string, error) {
+	if err := attempt.validateOwnership(inspection); err != nil {
+		return "", err
+	}
+	attempt.containerName = inspection.Name
+	if inspection.State.Running {
+		if err := attempt.validateRunningFingerprint(inspection); err != nil {
+			return "", err
+		}
+		if err := attempt.awaitSessionReady(ctx, inspection.ID); err != nil {
+			return "", err
+		}
+		if err := attempt.reuseHostMCP(ctx, inspection); err != nil {
+			return "", err
+		}
+		return inspection.ID, nil
+	}
+	containerID, err := attempt.waitForReusableOrReleased(ctx)
+	if err != nil || containerID == "" {
+		return "", err
+	}
+	if err := attempt.awaitSessionReady(ctx, containerID); err != nil {
+		return "", err
+	}
+	if err := attempt.reuseHostMCPAfterWait(ctx); err != nil {
+		return "", err
+	}
+	return containerID, nil
 }
 
 // materializeHostDirectory creates one cold-create host path and fails closed on anything that is not
@@ -244,9 +251,10 @@ func waitForContainerPoll(ctx context.Context) error {
 // Sysbox by silently falling back to it.
 func (attempt *launchAttempt) createContainer(
 	ctx context.Context,
+	name string,
 ) (string, bool, error) {
 	request, err := attempt.docker.buildCreateRequest(
-		attempt.plan, attempt.image, attempt.containerName, attempt.hostMCP, attempt.launchFingerprint,
+		attempt.plan, attempt.image, name, attempt.hostMCP, attempt.launchFingerprint,
 		attempt.keepContainer,
 	)
 	if err != nil {
@@ -262,8 +270,7 @@ func (attempt *launchAttempt) createContainer(
 	return attempt.cli.Create(ctx, request)
 }
 
-// inspectOwnedContainer inspects the deterministic container name and reports a container only once
-// its labels prove this launch owns it, so no caller can act on a container it does not own.
+// inspectOwnedContainer rechecks the selected container and its ownership during lifecycle polling.
 func (attempt *launchAttempt) inspectOwnedContainer(
 	ctx context.Context,
 ) (dockercli.ContainerInspection, bool, error) {
@@ -277,16 +284,15 @@ func (attempt *launchAttempt) inspectOwnedContainer(
 	return inspection, true, nil
 }
 
-// validateOwnership checks labels that identify the deterministic container name's owner.
+// validateOwnership checks the exact session identity and manager protocol.
 func (attempt *launchAttempt) validateOwnership(inspection dockercli.ContainerInspection) error {
-	ownership := slices.Concat(
-		[]dockercli.KeyValue{{Key: managedLabel, Value: managedLabelValue}},
-		ownershipLabels(attempt.docker.HostUID, attempt.plan.ProjectRoot),
-		[]dockercli.KeyValue{{Key: managerProtocolLabel, Value: session.ProtocolVersion}},
+	ownership := append(
+		sessionOwnershipLabels(attempt.docker.HostUID, attempt.plan.ProjectRoot),
+		dockercli.KeyValue{Key: managerProtocolLabel, Value: session.ProtocolVersion},
 	)
 	if label, got, mismatch := labelMismatch(inspection.Config.Labels, ownership); mismatch {
 		return fmt.Errorf(
-			"container %s has label %s=%q, expected %q; refusing deterministic-name reuse",
+			"container %s has label %s=%q, expected %q; refusing session reuse",
 			inspection.ID,
 			label.Key,
 			got,
@@ -436,7 +442,7 @@ func (attempt *launchAttempt) restartContainer(
 	if err := materializeOMPPluginsDir(attempt.plan.OMPPluginsDir); err != nil {
 		return "", err
 	}
-	if err := attempt.cli.Start(ctx, attempt.containerName); err != nil {
+	if err := attempt.cli.Start(ctx, inspection.ID); err != nil {
 		return "", err
 	}
 	return inspection.ID, nil

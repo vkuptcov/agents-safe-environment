@@ -74,8 +74,7 @@ func (docker *DockerLauncher) buildCreateRequest(
 	}
 
 	labels := slices.Concat(
-		[]dockercli.KeyValue{{Key: managedLabel, Value: managedLabelValue}},
-		ownershipLabels(docker.HostUID, plan.ProjectRoot),
+		sessionOwnershipLabels(docker.HostUID, plan.ProjectRoot),
 		[]dockercli.KeyValue{
 			{Key: managerProtocolLabel, Value: session.ProtocolVersion},
 			{Key: launchConfigLabel, Value: launchFingerprint},

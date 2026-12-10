@@ -111,6 +111,7 @@ type ImageInspection struct {
 // ContainerInspection is the subset of Docker inspect state used by launcher lifecycle policy.
 type ContainerInspection struct {
 	ID     string `json:"Id"`
+	Name   string `json:"Name"`
 	Mounts []struct {
 		Type        string `json:"Type"`
 		Name        string `json:"Name"`

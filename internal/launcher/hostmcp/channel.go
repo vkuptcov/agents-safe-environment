@@ -61,7 +61,7 @@ type Channel struct {
 //
 // Every session creation gets a new random generation, and a directory is never reused by a later
 // session. That is what makes cleanup safe: successive containers for one worktree share a project
-// key and a container name, so a directory keyed only by project would let a departing sidecar
+// key, so a directory keyed only by project would let a departing sidecar
 // delete the channel of the session that replaced it.
 func NewChannel(lookupEnv func(string) (string, bool), projectKey string, endpoints []Endpoint) (Channel, error) {
 	runtimeDir, err := validatedRuntimeDir(lookupEnv)

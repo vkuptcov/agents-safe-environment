@@ -69,7 +69,7 @@ runtime directory, socket mount, lock file, heartbeat, or persistent session reg
 flowchart LR
     subgraph Host["Host"]
         User["User terminal"] --> Launcher["codex-safe / claude-safe / agents-safe"]
-        Launcher -->|"inspect or create deterministic name"| Engine["Host Docker Engine"]
+        Launcher -->|"look up by labels or create"| Engine["Host Docker Engine"]
     end
 
     subgraph Container["Sysbox container"]
@@ -114,14 +114,12 @@ One container session is identified by the canonical worktree root and invoking 
 hex(SHA-256(decimal UID + NUL + canonical worktree root))[:24]
 ```
 
-The 24 hexadecimal characters provide a fixed-length Docker-safe key. The launcher uses this container name:
+The project key identifies the host-MCP channel parent. A newly created session uses the
+[readable name format](agents-safe.md#10-lifecycle-and-concurrency):
 
 ```text
-agents-safe-<project key>
+agents-safe-<primary checkout directory>-<six project-key characters>
 ```
-
-The UID remains part of the hash input and is also stored explicitly in `agents-safe.host-uid`; repeating it in the
-container name would not add identity information.
 
 Ownership, protocol, the creation fingerprint, and selected unhashed diagnostic values remain in labels so the
 launcher can validate the container before reuse and operators can inspect sessions:
@@ -143,19 +141,11 @@ launcher can validate the container before reuse and operators can inspect sessi
 - `agents-safe.host-mcp-channel`: host directory of that container's MCP channel, absent as a label when no endpoint
   was forwarded. It locates the channel and is never compared for reuse.
 
-The project path and UID determine the container name. After ownership and protocol validation,
-`agents-safe.launch-config` is the sole creation-time reuse predicate; the product-state, personal-skills, and host-MCP
-labels are not compared independently.
+After ownership and protocol validation, `agents-safe.launch-config` determines creation-time compatibility.
 
-The label namespace is part of the ownership proof: a container occupying this session's `agents-safe-<key>` name that
-carries the previous `codex-safe.*` keys fails ownership validation and is never read as a compatible session. This is a
-safety net, not the upgrade path. The rename also changed the container name, so a legacy session for the same worktree
-runs under the previous `codex-safe-<key>` name; a new launch computing `agents-safe-<key>` does not see it by name and
-would otherwise create a second, parallel container for that worktree. Stop or remove any legacy `codex-safe-*` session
-and its installation volumes before launching a replacement, as the runtime-namespace migration requires.
-
-The deterministic name is the creation lock. Docker permits only one container with a given name, so concurrent
-launchers cannot both create the same project session.
+The suffix is the first six characters of the project key. Same-worktree name conflicts follow the regular
+reuse checks. A conflict with another owner fails with a diagnostic. When Docker reports a conflict but the
+occupant is not yet visible, the launcher retries the same name.
 
 For example:
 
@@ -164,14 +154,14 @@ UID:          1000
 Project root: /home/alex/sources/example-project
 Hash input:   1000\0/home/alex/sources/example-project
 Project key:  aba8b4ca4ff345d5d0443c0c
-Name:         agents-safe-aba8b4ca4ff345d5d0443c0c
+Name:         agents-safe-example-project-aba8b4
 ```
 
 The relevant Docker create arguments are:
 
 ```bash
 docker run --detach --rm \
-    --name agents-safe-aba8b4ca4ff345d5d0443c0c \
+    --name agents-safe-example-project-aba8b4 \
     --label agents-safe.managed=true \
     --label agents-safe.project-path=/home/alex/sources/example-project \
     --label agents-safe.host-uid=1000 \
@@ -186,7 +176,7 @@ docker run --detach --rm \
 The path remains inspectable without decoding the hash:
 
 ```bash
-docker inspect agents-safe-aba8b4ca4ff345d5d0443c0c \
+docker inspect agents-safe-example-project-aba8b4 \
     --format '{{json .Config.Labels}}'
 ```
 
@@ -219,20 +209,16 @@ docker ps -a \
 
 The launcher follows this algorithm:
 
-1. Derive the deterministic name from the canonical project root and host UID.
-2. Inspect that exact name.
-3. If it does not exist, create it with `docker run --detach --rm`.
-4. If an ownership, project, UID, or manager-protocol label differs, fail with a name-conflict diagnostic.
-5. If it is running and the creation fingerprint differs, report the container's deterministic name and full ID,
+1. Find the session by labels and inspect it. Fail if multiple candidates match.
+2. If no session exists, create it under its readable name with `docker run --detach --rm`. If that name is taken
+   by a session of the same worktree and UID, continue with that session from step 3.
+3. If an ownership, project, UID, or manager-protocol label differs, stop with an error.
+4. If it is running and the creation fingerprint differs, report the container's name and full ID,
    explain that the active session uses a different immutable launch configuration, and ask the user to finish that
    session before retrying.
-6. If it is running and the fingerprint matches, run the wrapper in it.
-7. If it is not running, or its manager rejects registration during shutdown, wait a bounded time for the name to be
-   released and retry once.
-8. If a concurrent create loses the name race, inspect and validate the winner using the same rules.
-
-A hash collision or unrelated stale container is never treated as a reusable session based on name alone. Full labels
-remain authoritative after Docker provides atomic name ownership.
+5. If it is running and the fingerprint matches, run the wrapper after readiness.
+6. If it is still stopping, wait a bounded time for removal. Restart a stopped persistent session.
+7. If the manager rejects registration during shutdown, retry once when the session stopped.
 
 ### 2. Container Startup and Readiness
 
@@ -298,8 +284,8 @@ and manager listener setup are complete. It does not connect to the manager, reg
 timer. For an established session the socket already exists, so the check returns immediately.
 
 Only after that barrier does the launcher execute an unprivileged `agents-safe-session run`. This ordering keeps root
-account reconciliation ahead of every process using the recreated UID, including a concurrent first caller that loses
-the deterministic-name create race and adopts the winner while it is still bootstrapping.
+account reconciliation ahead of every process using the recreated UID, including a caller joining a session
+that another launcher created.
 
 The manager starts the same 5-second idle timer used after commands finish. A wrapper already waiting for the socket
 connects as soon as the manager listens. If the creating launcher dies before `docker exec`, the unused manager exits
@@ -396,8 +382,9 @@ reuses the nested daemon's data root. See
 
 #### Two simultaneous first callers
 
-Both try the same deterministic container name. One create succeeds. The other receives a Docker name conflict,
-verifies the winner's full labels, waits for readiness through its wrapper, and reuses it.
+Both callers compute the same name, and Docker accepts only one create with that name. The loser sees
+the name conflict, inspects the occupant, and reuses it after the ownership, protocol, and launch-configuration
+checks. The same holds when an interrupted launcher leaves Docker still creating its container.
 
 #### New command during idle timeout
 
@@ -407,14 +394,13 @@ the timer or the connection closes without acknowledgement.
 #### New command after shutdown commits
 
 `docker exec` or wrapper registration fails because the old container is stopping. The launcher waits for the
-deterministic name to be released, creates one replacement container, and retries the command once. A persistent
+old container to be removed, acquires a session, and retries the command once. A persistent
 container is restarted instead of replaced.
 
-#### Legacy random-name containers
+#### Launcher upgrades
 
-The deterministic-name launcher does not discover containers created by older random-name versions. Before upgrading,
-the user must close those active sessions. Because sessions retain `--rm`, a normally stopped legacy container leaves
-no record that needs migration.
+Sessions created by launchers that used the `agents-safe-<project key>` name are not supported. Remove them and
+install all launchers from one build before the first launch.
 
 ### 8. Runtime and Failure Behavior
 
@@ -457,7 +443,7 @@ from the socket.
 - The manager cannot exit for idleness while any registered wrapper's direct child is running.
 - A wrapper connection is counted at most once and released exactly once.
 - No manager-protocol message contains or executes command data.
-- Docker's deterministic-name constraint prevents duplicate container creation.
+- Docker name uniqueness arbitrates concurrent first creates for one worktree and UID.
 - A running container is reused only when its versioned creation fingerprint matches the complete requested contract.
 - Once manager shutdown commits, the old manager never accepts another command.
 - Final-command shutdown retains `docker run --rm` cleanup.
@@ -520,15 +506,13 @@ endpoint for listing all exec instances. Polling would also introduce missed-eve
 ### Host launcher tests
 
 - Derive the same Docker name for the same canonical root and UID.
-- Derive different names for different worktrees or UIDs.
-- Verify direct inspection of the deterministic name, exact identity labels, product-state labels, and fingerprint.
+- Verify label-based discovery, exact identity labels, product-state labels, and fingerprint.
 - Verify detached `docker run --rm` uses that name.
 - Verify cold creation and running-session adoption run root `wait-ready` before the user-owned wrapper.
 - Verify first and subsequent commands receive the same wrapper prefix.
-- Handle matching name conflicts by reuse and ownership or protocol mismatches by a name-conflict diagnostic.
+- Handle matching name conflicts by reuse. Reject foreign occupants and protocol mismatches.
 - Reject a running container with any different creation-time product state or mount using the active-session
   diagnostic.
-- Prove discovery does not require listing containers by label.
 - Preserve TTY selection, working directory, user identity, and argv boundaries.
 
 ### Sysbox integration tests
@@ -552,7 +536,8 @@ Implemented ownership:
   [`host-mcp-forwarding.md`](host-mcp-forwarding.md);
 - `internal/session/`: local protocol, manager state machine, and command wrapper;
 - `internal/container/`: privileged account bootstrap, dockerd readiness, and process supervision;
-- `internal/launcher/`: deterministic naming, detached creation, conflict retry, and wrapper-prefixed `docker exec`;
+- `internal/launcher/`: label-based discovery, readable naming, detached creation, name-conflict retry, and
+  wrapper-prefixed `docker exec`;
 - `container/Dockerfile`: reproducible manager build, direct Go entrypoint configuration, and default `serve` command;
 - `tests/smoke/`: overlapping-command, race, crash, TTY, and cleanup proofs on a real Sysbox host.
 

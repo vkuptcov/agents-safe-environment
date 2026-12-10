@@ -133,7 +133,7 @@ func (fixture *smokeFixture) waitForFile(path string, process *launcherProcess) 
 }
 
 func (fixture *smokeFixture) sessionDiagnostics() string {
-	inspection, err := fixture.docker.client.ContainerInspect(fixture.docker.ctx, fixture.docker.names.managed)
+	inspection, err := fixture.docker.inspectManagedContainer()
 	if err != nil {
 		return fmt.Sprintf("managed-container inspection unavailable: %v", err)
 	}

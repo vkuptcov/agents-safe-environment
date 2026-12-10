@@ -1,6 +1,6 @@
 # Exec Plan: agents-safe Project Initialization
 
-- Status: in review
+- Status: completed
 - Created: 2026-07-18
 - Design: [`docs/design-docs/project-environments.md`](../../design-docs/project-environments.md)
 - Scope:

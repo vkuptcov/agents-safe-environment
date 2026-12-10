@@ -1,6 +1,6 @@
 # Exec Plan: Growing the Forwarded Set of a Live Session
 
-- Status: in review
+- Status: completed
 - Created: 2026-12-06
 - Design: `docs/design-docs/host-port-growth.md`
 - Scope:

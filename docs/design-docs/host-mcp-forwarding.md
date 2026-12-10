@@ -289,9 +289,9 @@ creates and removes the sockets. Neither grants anything beyond this session's c
 
 The generation identifier is what makes cleanup safe, and it exists because the project key does not.
 
-A worktree's project key, container name, and channel path would otherwise be stable across successive sessions. A
-sidecar removes its generation directory after its lease drops, but Docker can release the deterministic session
-container name before that cleanup finishes. A launcher then creates the next session on the same project key, and the
+A worktree's project key is stable across successive sessions. A
+sidecar removes its generation directory after its lease drops, but Docker can remove the session
+container before that cleanup finishes. If the launcher then created the next session on the same channel path, the
 departing sidecar deletes the channel the new session is already using — the new container keeps its listeners but
 loses the socket path behind them. The generation also keeps the two sidecars distinct, so the departing one cannot
 hold the name the arriving one needs.
@@ -629,7 +629,7 @@ sequenceDiagram
         Launcher->>HostDocker: Create or reuse with no host-MCP configuration
     else Forwarding is enabled, whatever the set holds
         Launcher->>Launcher: Create a 0700 candidate generation directory
-        Launcher->>HostDocker: Inspect the deterministic session name
+        Launcher->>HostDocker: Find and inspect the session by identity labels
         alt Session container is absent
             Launcher->>HostDocker: Pull the image if absent, then resolve it to an immutable ID
             Launcher->>HostDocker: Create the sidecar from the resolved image ID

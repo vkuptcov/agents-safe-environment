@@ -64,17 +64,14 @@ func ShowSession(
 	hostUID int,
 	projectRoot string,
 ) (SessionReport, error) {
-	name := ProjectContainerName(hostUID, projectRoot)
-	inspection, found, err := client.Inspect(ctx, name)
+	inspection, found, err := findSession(ctx, client, hostUID, projectRoot)
 	if err != nil {
 		return SessionReport{}, err
 	}
 	if !found {
-		return SessionReport{Container: name, State: sessionAbsentState}, nil
+		return SessionReport{Container: "-", State: sessionAbsentState}, nil
 	}
-	if err := validateSessionLabels(inspection, hostUID, projectRoot); err != nil {
-		return SessionReport{}, err
-	}
+	name := inspection.Name
 	if inspection.State.Status != SessionRunningState {
 		return SessionReport{Container: name, State: inspection.State.Status}, nil
 	}
@@ -230,20 +227,4 @@ func parseNestedPublishers(text string) (map[sessionPortKey]string, error) {
 			}
 		}
 	}
-}
-
-// validateSessionLabels refuses a container that has the deterministic name but is not this
-// worktree's agents-safe session, so show never execs into a foreign container.
-func validateSessionLabels(inspection dockercli.ContainerInspection, hostUID int, projectRoot string) error {
-	expected := slices.Concat(
-		[]dockercli.KeyValue{{Key: managedLabel, Value: managedLabelValue}},
-		ownershipLabels(hostUID, projectRoot),
-	)
-	if label, got, mismatch := labelMismatch(inspection.Config.Labels, expected); mismatch {
-		return fmt.Errorf(
-			"container %q is not this worktree's agents-safe session: label %s=%q, expected %q",
-			ProjectContainerName(hostUID, projectRoot), label.Key, got, label.Value,
-		)
-	}
-	return nil
 }

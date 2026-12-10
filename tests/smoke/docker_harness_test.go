@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"path"
 	"strconv"
@@ -25,7 +26,6 @@ const (
 )
 
 type containerNames struct {
-	managed  string
 	sentinel string
 	nested   string
 	compose  string
@@ -72,12 +72,11 @@ func newDockerHarness(t *testing.T, project projectLayout) *dockerHarness {
 	return harness
 }
 
-// selectProject aligns every deterministic smoke resource with the checkout passed to the launcher.
+// selectProject aligns smoke resources with the checkout passed to the launcher.
 func (docker *dockerHarness) selectProject(project string) {
 	docker.project = project
 	projectKey := launcher.ProjectKey(os.Getuid(), project)
 	docker.names = containerNames{
-		managed:  launcher.ProjectContainerName(os.Getuid(), project),
 		sentinel: "codex-safe-host-sentinel-" + projectKey,
 		nested:   "codex-safe-nested-" + projectKey,
 		compose:  "codex-safe-compose-" + projectKey,
@@ -88,7 +87,10 @@ func (docker *dockerHarness) close() {
 	docker.cancel()
 	cleanupContext, cancel := context.WithTimeout(context.Background(), cleanupTimeout)
 	defer cancel()
-	_ = docker.client.ContainerRemove(cleanupContext, docker.names.managed, container.RemoveOptions{Force: true})
+	sessions, _ := docker.listManagedContainers(cleanupContext, docker.project, true)
+	for _, session := range sessions {
+		_ = docker.client.ContainerRemove(cleanupContext, session.ID, container.RemoveOptions{Force: true})
+	}
 	_ = docker.client.ContainerRemove(cleanupContext, docker.names.sentinel, container.RemoveOptions{Force: true})
 	for name := range docker.dockerVolumes {
 		_ = docker.client.VolumeRemove(cleanupContext, name, false)
@@ -114,8 +116,8 @@ func (docker *dockerHarness) startSentinel() {
 
 func (docker *dockerHarness) inspectContainer() container.InspectResponse {
 	docker.t.Helper()
-	inspection, err := docker.client.ContainerInspect(docker.ctx, docker.names.managed)
-	require.NoError(docker.t, err, "Moby client must inspect deterministic container %q", docker.names.managed)
+	inspection, err := docker.inspectManagedContainer()
+	require.NoError(docker.t, err, "Moby client must inspect the managed session")
 	for _, mount := range inspection.Mounts {
 		if mount.Type == "volume" && mount.Destination == launchplan.DockerDataRoot {
 			docker.dockerVolumes[mount.Name] = true
@@ -126,14 +128,31 @@ func (docker *dockerHarness) inspectContainer() container.InspectResponse {
 
 func (docker *dockerHarness) managedContainers() []container.Summary {
 	docker.t.Helper()
-	items, err := docker.client.ContainerList(docker.ctx, container.ListOptions{Filters: filters.NewArgs(
-		filters.Arg("label", "agents-safe.managed=true"),
-		filters.Arg("label", "agents-safe.project-path="+docker.project),
-		filters.Arg("label", "agents-safe.host-uid="+strconv.Itoa(os.Getuid())),
-		filters.Arg("name", "^"+docker.names.managed+"$"),
-	)})
+	items, err := docker.listManagedContainers(docker.ctx, docker.project, false)
 	require.NoError(docker.t, err, "Moby client must list active managed containers")
 	return items
+}
+
+func (docker *dockerHarness) listManagedContainers(ctx context.Context, project string, all bool) ([]container.Summary, error) {
+	return docker.client.ContainerList(ctx, container.ListOptions{
+		All: all,
+		Filters: filters.NewArgs(
+			filters.Arg("label", "agents-safe.managed=true"),
+			filters.Arg("label", "agents-safe.project-path="+project),
+			filters.Arg("label", "agents-safe.host-uid="+strconv.Itoa(os.Getuid())),
+		),
+	})
+}
+
+func (docker *dockerHarness) inspectManagedContainer() (container.InspectResponse, error) {
+	sessions, err := docker.listManagedContainers(docker.ctx, docker.project, true)
+	if err != nil {
+		return container.InspectResponse{}, err
+	}
+	if len(sessions) != 1 {
+		return container.InspectResponse{}, fmt.Errorf("found %d managed sessions for %q", len(sessions), docker.project)
+	}
+	return docker.client.ContainerInspect(docker.ctx, sessions[0].ID)
 }
 
 func (docker *dockerHarness) containersNamed(name string) []container.Summary {
@@ -160,8 +179,9 @@ func (docker *dockerHarness) writeContainerFile(target string, contents string) 
 	_, err := writer.Write([]byte(contents))
 	require.NoError(docker.t, err, "tar contents for %q must encode", target)
 	require.NoError(docker.t, writer.Close(), "tar archive for %q must close", target)
+	inspection := docker.inspectContainer()
 	require.NoError(docker.t, docker.client.CopyToContainer(
-		docker.ctx, docker.names.managed, path.Dir(target), archive, container.CopyToContainerOptions{},
+		docker.ctx, inspection.ID, path.Dir(target), archive, container.CopyToContainerOptions{},
 	), "Moby client must write %q into the managed container", target)
 }
 
@@ -174,7 +194,7 @@ func (docker *dockerHarness) waitForContainer() {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	docker.t.Fatal("timed out waiting for the deterministic managed container")
+	docker.t.Fatal("timed out waiting for the managed container")
 }
 
 // waitForContainerStop waits for the managed container to leave the running state while still existing,
@@ -183,7 +203,7 @@ func (docker *dockerHarness) waitForContainerStop() container.InspectResponse {
 	docker.t.Helper()
 	deadline := time.Now().Add(idleRemovalTimeout)
 	for time.Now().Before(deadline) {
-		inspection, err := docker.client.ContainerInspect(docker.ctx, docker.names.managed)
+		inspection, err := docker.inspectManagedContainer()
 		require.NoError(docker.t, err, "a persistent session must still exist while waiting for idle stop")
 		if !inspection.State.Running {
 			return inspection
@@ -196,14 +216,19 @@ func (docker *dockerHarness) waitForContainerStop() container.InspectResponse {
 
 func (docker *dockerHarness) waitForContainerRemoval() {
 	docker.t.Helper()
+	docker.waitForProjectContainerRemoval(docker.project)
+}
+
+func (docker *dockerHarness) waitForProjectContainerRemoval(project string) {
+	docker.t.Helper()
 	deadline := time.Now().Add(idleRemovalTimeout)
 	for time.Now().Before(deadline) {
-		_, err := docker.client.ContainerInspect(docker.ctx, docker.names.managed)
-		if client.IsErrNotFound(err) {
+		sessions, err := docker.listManagedContainers(docker.ctx, project, true)
+		require.NoError(docker.t, err, "Moby client must list sessions while waiting for idle removal")
+		if len(sessions) == 0 {
 			return
 		}
-		require.NoError(docker.t, err, "Moby client must inspect the session while waiting for idle removal")
 		time.Sleep(250 * time.Millisecond)
 	}
-	docker.t.Fatal("deterministic managed container was not removed after idle timeout")
+	docker.t.Fatalf("managed container for %q was not removed after idle timeout", project)
 }

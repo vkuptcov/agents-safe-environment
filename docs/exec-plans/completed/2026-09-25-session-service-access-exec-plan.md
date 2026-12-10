@@ -1,6 +1,6 @@
 # Exec Plan: Host Access to Session Services
 
-- Status: in review
+- Status: completed
 - Created: 2026-09-25
 - Design: `docs/design-docs/session-service-access.md`
 - Scope: `internal/launcher/`, `internal/container/`, `tests/smoke/`, `docs/design-docs/`

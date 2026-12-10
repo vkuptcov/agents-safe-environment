@@ -28,7 +28,7 @@ func TestSysboxDockerStorageSurvivesReplacement(t *testing.T) {
 	require.Equal(t, "persisted\n", second.stdout.String())
 	require.Equal(t, stopped.ID, fixture.docker.inspectContainer().ID)
 	fixture.docker.waitForContainerStop()
-	require.NoError(t, fixture.docker.client.ContainerRemove(fixture.docker.ctx, fixture.docker.names.managed, container.RemoveOptions{}))
+	require.NoError(t, fixture.docker.client.ContainerRemove(fixture.docker.ctx, stopped.ID, container.RemoveOptions{}))
 	third := fixture.launcher.start(fixture.project.worktree, "bash", "-c", check, "bash", nestedImage)
 	third.requireExit(t, "read Docker storage after outer replacement")
 	require.Equal(t, "persisted\n", third.stdout.String())
