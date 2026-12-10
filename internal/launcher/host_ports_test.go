@@ -421,7 +421,7 @@ func TestColdCreateWithoutChannelIgnoresJoinAdoptedImage(t *testing.T) {
 	if err := attempt.resolveHostMCPImage(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := attempt.createContainer(context.Background()); err != nil {
+	if _, _, err := attempt.createContainer(context.Background(), testSessionName); err != nil {
 		t.Fatal(err)
 	}
 	create := runner.combinedCalls[len(runner.combinedCalls)-1]

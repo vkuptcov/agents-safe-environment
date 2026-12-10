@@ -51,36 +51,9 @@ func (attempt *launchAttempt) acquireContainer(
 		return "", err
 	}
 	if found {
-		if err := attempt.validateOwnership(inspection); err != nil {
-			return "", err
-		}
-		attempt.containerName = inspection.Name
-		if inspection.State.Running {
-			if err := attempt.validateRunningFingerprint(inspection); err != nil {
-				return "", err
-			}
-			if err := attempt.awaitSessionReady(ctx, inspection.ID); err != nil {
-				return "", err
-			}
-			if err := attempt.reuseHostMCP(ctx, inspection); err != nil {
-				return "", err
-			}
-			return inspection.ID, nil
-		}
-		// A found container that is not running is either being removed by Docker or is a stopped
-		// persistent session; waitForReusableOrReleased resolves both from its own inspection.
-		containerID, err := attempt.waitForReusableOrReleased(ctx)
-		if err != nil {
-			return "", err
-		}
-		if containerID != "" {
-			if err := attempt.awaitSessionReady(ctx, containerID); err != nil {
-				return "", err
-			}
-			if err := attempt.reuseHostMCPAfterWait(ctx); err != nil {
-				return "", err
-			}
-			return containerID, nil
+		containerID, err := attempt.reuseSession(ctx, inspection)
+		if err != nil || containerID != "" {
+			return containerID, err
 		}
 	}
 
@@ -115,22 +88,74 @@ func (attempt *launchAttempt) acquireContainer(
 	if err := attempt.warnConcurrentDockerStorage(ctx, attempt.plan.DockerStorage.Volume); err != nil {
 		return "", err
 	}
+	ownership := sessionOwnershipLabels(attempt.docker.HostUID, attempt.plan.ProjectRoot)
+	candidate := 0
 	for count := 0; count < containerCreateAttempts; count++ {
-		attempt.containerName = newSessionName(attempt.plan.SessionNamePrefix)
-		containerID, conflict, err := attempt.createSessionWithHostMCP(ctx)
+		name := newSessionName(attempt.plan.SessionNamePrefix, attempt.projectKey, candidate)
+		containerID, conflict, err := attempt.createSessionWithHostMCP(ctx, name)
 		if err != nil {
 			return "", err
 		}
 		if !conflict {
+			attempt.containerName = name
 			return containerID, nil
 		}
-		// A Docker name is daemon-global. Keep the existing occupant intact and discard only
-		// this attempt's transient sidecar and generation before trying a new suffix.
+		// Keep the name's occupant intact and discard only this attempt's relay resources.
 		if err := attempt.discardHostMCPCandidate(ctx); err != nil {
 			return "", err
 		}
+		inspection, found, err := attempt.cli.Inspect(ctx, name)
+		if err != nil {
+			return "", err
+		}
+		if !found {
+			// Docker may have reserved the name before publishing the inspection.
+			if err := waitForContainerPoll(ctx); err != nil {
+				return "", err
+			}
+			continue
+		}
+		if _, _, mismatch := labelMismatch(inspection.Config.Labels, ownership); mismatch {
+			candidate++
+			continue
+		}
+		containerID, err = attempt.reuseSession(ctx, inspection)
+		if err != nil || containerID != "" {
+			return containerID, err
+		}
 	}
 	return "", fmt.Errorf("could not allocate a unique session name after %d attempts", containerCreateAttempts)
+}
+
+// reuseSession returns an empty ID if Docker removes the session while the launcher waits.
+func (attempt *launchAttempt) reuseSession(ctx context.Context, inspection dockercli.ContainerInspection) (string, error) {
+	if err := attempt.validateOwnership(inspection); err != nil {
+		return "", err
+	}
+	attempt.containerName = inspection.Name
+	if inspection.State.Running {
+		if err := attempt.validateRunningFingerprint(inspection); err != nil {
+			return "", err
+		}
+		if err := attempt.awaitSessionReady(ctx, inspection.ID); err != nil {
+			return "", err
+		}
+		if err := attempt.reuseHostMCP(ctx, inspection); err != nil {
+			return "", err
+		}
+		return inspection.ID, nil
+	}
+	containerID, err := attempt.waitForReusableOrReleased(ctx)
+	if err != nil || containerID == "" {
+		return "", err
+	}
+	if err := attempt.awaitSessionReady(ctx, containerID); err != nil {
+		return "", err
+	}
+	if err := attempt.reuseHostMCPAfterWait(ctx); err != nil {
+		return "", err
+	}
+	return containerID, nil
 }
 
 // materializeHostDirectory creates one cold-create host path and fails closed on anything that is not
@@ -225,9 +250,10 @@ func waitForContainerPoll(ctx context.Context) error {
 // Sysbox by silently falling back to it.
 func (attempt *launchAttempt) createContainer(
 	ctx context.Context,
+	name string,
 ) (string, bool, error) {
 	request, err := attempt.docker.buildCreateRequest(
-		attempt.plan, attempt.image, attempt.containerName, attempt.hostMCP, attempt.launchFingerprint,
+		attempt.plan, attempt.image, name, attempt.hostMCP, attempt.launchFingerprint,
 		attempt.keepContainer,
 	)
 	if err != nil {

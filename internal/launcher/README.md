@@ -21,7 +21,7 @@ Child packages:
   Go and uv cache routing plus both read-only product installation volumes.
 - `host_environment.go` — validates host identity and discovers Git, Codex, and Claude host state.
 - `identity.go` — derives stable project keys and readable session names.
-- `session_discovery.go` and `session_lock.go` — find sessions by labels and serialize local acquisition.
+- `session_discovery.go` — finds the worktree session by identity labels.
 - `launcher.go` — constructs the launcher, resolves host and user-mount state, and coordinates one launch.
 - `project_environment.go` — discovers, builds, validates, and pins project-derived images.
 - `project_config.go` — builds the typed project defaults, including product state mounts and arguments.

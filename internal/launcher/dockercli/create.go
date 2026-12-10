@@ -80,7 +80,7 @@ func buildRunArgs(head []string, request CreateRequest) ([]string, error) {
 	for _, option := range request.SecurityOpt {
 		args = append(args, "--security-opt="+option)
 	}
-	args = append(args, labelArgs(request.Labels)...)
+	args = append(args, labelArgs("--label", "", request.Labels)...)
 	for _, environment := range request.Environment {
 		args = append(args, "--env", environment.Key+"="+environment.Value)
 	}
@@ -132,10 +132,12 @@ func (client *Client) Start(ctx context.Context, name string) error {
 	return nil
 }
 
-func labelArgs(labels []KeyValue) []string {
+// labelArgs encodes labels as `flag prefix+key=value` pairs, for both setting (`--label`) and
+// filtering (`--filter label=`).
+func labelArgs(flag, prefix string, labels []KeyValue) []string {
 	args := make([]string, 0, 2*len(labels))
 	for _, label := range labels {
-		args = append(args, "--label", label.Key+"="+label.Value)
+		args = append(args, flag, prefix+label.Key+"="+label.Value)
 	}
 	return args
 }

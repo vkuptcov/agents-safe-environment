@@ -45,10 +45,7 @@ func (client *Client) Inspect(
 
 // ContainerIDsByLabels lists full IDs, including stopped containers, for the given labels.
 func (client *Client) ContainerIDsByLabels(ctx context.Context, labels []KeyValue) ([]string, error) {
-	args := []string{"container", "ls", "--all", "--quiet", "--no-trunc"}
-	for _, label := range labels {
-		args = append(args, "--filter", "label="+label.Key+"="+label.Value)
-	}
+	args := append([]string{"container", "ls", "--all", "--quiet", "--no-trunc"}, labelArgs("--filter", "label=", labels)...)
 	output, err := client.combinedOutput(ctx, args...)
 	if err != nil {
 		return nil, commandFailure("list managed containers", output, err)

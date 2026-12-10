@@ -22,7 +22,9 @@ func TestProjectKeySeparatesUsersAndWorktrees(t *testing.T) {
 	require.NotEqual(t, differentUser, differentProject, "different UID and project inputs must remain distinct")
 }
 
-func TestNewSessionNameAppendsLowercaseSuffix(t *testing.T) {
+func TestNewSessionNameUsesProjectKeyChunks(t *testing.T) {
 	t.Parallel()
-	require.Regexp(t, `^agents-safe-project-main-[a-z0-9]{3}$`, newSessionName("agents-safe-project-main-"))
+	key := ProjectKey(1000, "/project")
+	require.Equal(t, testSessionName, newSessionName("agents-safe-project-", key, 0))
+	require.Equal(t, "agents-safe-project-bb0", newSessionName("agents-safe-project-", key, 1))
 }

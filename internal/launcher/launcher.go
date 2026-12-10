@@ -49,9 +49,9 @@ type DockerLauncher struct {
 	LookupEnv func(string) (string, bool)
 }
 
-// launchAttempt carries the values that stay fixed for one Launch: the Docker client and the
-// container the lifecycle steps operate on. The steps read them from here instead of threading them
-// through every signature.
+// launchAttempt carries the values one Launch shares across its lifecycle steps: the Docker client and,
+// once a session is created or adopted, that session's container name. The steps read them from here
+// instead of threading them through every signature.
 type launchAttempt struct {
 	docker        *DockerLauncher
 	cli           *dockercli.Client
@@ -208,18 +208,11 @@ func (docker *DockerLauncher) Launch(
 	return nil
 }
 
-// acquireForCommand holds the worktree lock across discovery, creation or restart, and readiness. The lock is
-// released before the user's command runs.
+// acquireForCommand acquires a ready session. A candidate this attempt allocated and never handed off is
+// this attempt's to unwind when acquisition fails.
 func (attempt *launchAttempt) acquireForCommand(ctx context.Context) (string, error) {
-	lock, err := lockSession(ctx, attempt.projectKey)
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = lock.Close() }()
-
 	containerID, err := attempt.acquireContainer(ctx)
 	if err != nil {
-		// Keep the lock until this attempt's failed creation has been unwound.
 		if cleanupErr := attempt.cleanupCandidate(ctx); cleanupErr != nil {
 			return "", errors.Join(err, cleanupErr)
 		}

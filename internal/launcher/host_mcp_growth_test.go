@@ -159,7 +159,7 @@ func TestColdCreateEmptySetStartsRelay(t *testing.T) {
 	}
 	serveProbeStatus(t, attempt.hostMCP.channel.ControlPath(), mcpchannel.Status{})
 
-	if _, conflict, err := attempt.createSessionWithHostMCP(context.Background()); err != nil || conflict {
+	if _, conflict, err := attempt.createSessionWithHostMCP(context.Background(), testSessionName); err != nil || conflict {
 		t.Fatalf("createSessionWithHostMCP() = %v, conflict %v", err, conflict)
 	}
 	if endpoints := session.relayEndpoints(t); len(endpoints) != 0 {

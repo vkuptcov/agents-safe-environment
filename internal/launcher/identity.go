@@ -1,11 +1,9 @@
 package launcher
 
 import (
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"strconv"
-	"strings"
 )
 
 const (
@@ -16,15 +14,13 @@ const (
 // ProjectKey returns the stable project-and-user key for an already-validated
 // host identity and canonical project root.
 func ProjectKey(hostUID int, projectRoot string) string {
-	hash := sha256.New()
-	_, _ = hash.Write([]byte(strconv.Itoa(hostUID)))
-	_, _ = hash.Write([]byte{0})
-	_, _ = hash.Write([]byte(projectRoot))
-	return hex.EncodeToString(hash.Sum(nil))[:projectKeyHexLength]
+	digest := sha256.Sum256([]byte(strconv.Itoa(hostUID) + "\x00" + projectRoot))
+	return hex.EncodeToString(digest[:])[:projectKeyHexLength]
 }
 
-// newSessionName appends a random suffix to the plan's readable prefix. A suffix that collides with an
-// existing container is resolved by the create loop, which draws a new one.
-func newSessionName(prefix string) string {
-	return prefix + strings.ToLower(rand.Text()[:nameSuffixLength])
+// newSessionName appends three characters of the project key to the readable prefix: the first three for the
+// preferred name, then consecutive chunks after a collision with another worktree's container.
+func newSessionName(prefix, projectKey string, candidate int) string {
+	start := candidate * nameSuffixLength
+	return prefix + projectKey[start:start+nameSuffixLength]
 }

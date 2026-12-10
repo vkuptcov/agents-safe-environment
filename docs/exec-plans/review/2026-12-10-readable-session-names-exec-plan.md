@@ -7,14 +7,14 @@
 
 ## Objective
 
-Identify the project and branch in Docker container listings while preserving one session per worktree and host UID.
+Identify the project in Docker container listings while preserving one session per worktree and host UID.
 
 ## Done Criteria
 
-- New names include the primary checkout directory (24 characters), branch prefix (16), and random suffix (3).
-- Linked worktrees use the primary checkout directory so branch names in worktree paths do not repeat.
+- New names include the primary checkout directory (24 characters) and three project-key characters.
+- Linked worktrees use the primary checkout directory, so the branch in a worktree path does not appear.
 - Launch and show find existing sessions by identity labels, including stopped persistent sessions.
-- Concurrent local launches share one session. A name conflict with another container retries with a fresh suffix.
+- Concurrent local launches share one session. A name conflict with a different owner tries the next key chunk.
 
 ## Current Baseline
 
@@ -23,8 +23,8 @@ Launcher and show inspect a name derived from UID and worktree path. Docker name
 ## Implementation Decisions
 
 - Look up candidates by managed, path, and UID labels, then revalidate ownership through Docker inspect.
-- Keep the worktree key for host-side locking. Release the lock before running the user's command.
-- Compute the readable name prefix in launch planning; the launcher appends only the random suffix.
+- Rely on Docker name uniqueness for concurrent first creates; no host-side lock.
+- Compute the readable name prefix in launch planning. Take the suffix from the project key (UID and worktree).
 
 ## Phases
 
@@ -56,6 +56,7 @@ Done when: Required suites pass or documented environment limits identify the mi
 ## Risks and Constraints
 
 - Name truncation can yield the same prefix for unrelated projects. Docker rejects full-name collisions.
+
 ## Out of Scope
 
 - Renaming existing containers, relay sidecars, and volumes.
@@ -73,3 +74,8 @@ Done when: Required suites pass or documented environment limits identify the mi
   now discover sessions through the label lookup.
 - 2026-12-10 — Simplify pass: the name prefix moved to `launchplan`, the suffix uses `crypto/rand.Text`, and
   label checks that the lookup filter already guarantees were removed from `show`.
+- 2026-12-10 — Replaced the random suffix with a SHA-256 fragment at the owner's request. Same-worktree
+  name conflicts use the regular session reuse path.
+- 2026-12-10 — Removed the host lock: the deterministic hash suffix restores Docker-name arbitration.
+- 2026-12-10 — Owner removed the branch from the name. The suffix now comes from the project key, so one worktree
+  and UID always prefer the same name.

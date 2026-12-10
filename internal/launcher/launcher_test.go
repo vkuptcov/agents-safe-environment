@@ -8,9 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"regexp"
 	"runtime"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -45,7 +43,6 @@ func TestDockerLaunchCreatesDetachedContainerThenExecutesResolvedPlan(t *testing
 	}}
 	docker := testDocker(runner)
 	plan := simplePlan()
-	plan.SessionNamePrefix = "agents-safe-project-feature-"
 	if err := docker.Launch(context.Background(), plan, "image", []string{"echo", "safe"}, launchplan.Options{}); err != nil {
 		t.Fatalf("Launch() error = %v", err)
 	}
@@ -58,9 +55,8 @@ func TestDockerLaunchCreatesDetachedContainerThenExecutesResolvedPlan(t *testing
 		t.Fatalf("lookups = %#v, pre-create calls = %#v, want one label lookup and %#v",
 			runner.listCalls, runner.combinedCalls[:2], wantCalls)
 	}
-	const readableName = ` --name agents-safe-project-feature-[a-z0-9]{3} `
-	if args := strings.Join(runner.combinedCalls[2], " "); !regexp.MustCompile(readableName).MatchString(args) {
-		t.Fatalf("create did not use a readable name: %s", args)
+	if !containsSequence(runner.combinedCalls[2], "--name", testSessionName) {
+		t.Fatalf("create did not use the session name %q: %v", testSessionName, runner.combinedCalls[2])
 	}
 	assertColdSessionReadyThenWrappedRun(t, runner.runCalls, containerID, []string{"echo", "safe"})
 }
@@ -297,7 +293,31 @@ func TestDockerLaunchIgnoresDiagnosticMountLabelsWhenFingerprintMatches(t *testi
 	}
 }
 
-func TestDockerLaunchRetriesReadableNameCollision(t *testing.T) {
+func TestDockerLaunchTriesNextKeySuffixOnForeignOccupant(t *testing.T) {
+	containerID := strings.Repeat("8", 64)
+	plan := simplePlan()
+	foreignLabels := matchingLabels(t, plan, 1000)
+	foreignLabels[projectPathLabel] = "/other/project"
+	runner := &fakeCommandRunner{outputs: []commandResult{
+		containerNotFound(),
+		{output: []byte(`{"runc":{},"sysbox-runc":{}}`)},
+		{output: []byte(`[]`)},
+		{output: []byte("Error response from daemon: Conflict. The container name is already in use"), err: fakeExitError{code: 125}},
+		{output: inspectionJSON(t, strings.Repeat("9", 64), true, "running", foreignLabels)},
+		{output: []byte(containerID + "\n")},
+	}}
+	if err := testDocker(runner).Launch(context.Background(), plan, "image", []string{"true"}, launchplan.Options{}); err != nil {
+		t.Fatalf("Launch() error = %v", err)
+	}
+	first, second := runner.combinedCalls[2], runner.combinedCalls[4]
+	if !containsSequence(first, "--name", testSessionName) ||
+		!containsSequence(second, "--name", "agents-safe-project-bb0") {
+		t.Fatalf("want two creates with successive project-key suffixes, got %v and %v", first, second)
+	}
+	assertSessionReadyThenWrappedRun(t, runner.runCalls, containerID, []string{"true"})
+}
+
+func TestDockerLaunchReusesSameWorktreeAfterNameConflict(t *testing.T) {
 	containerID := strings.Repeat("8", 64)
 	plan := simplePlan()
 	runner := &fakeCommandRunner{outputs: []commandResult{
@@ -305,15 +325,14 @@ func TestDockerLaunchRetriesReadableNameCollision(t *testing.T) {
 		{output: []byte(`{"runc":{},"sysbox-runc":{}}`)},
 		{output: []byte(`[]`)},
 		{output: []byte("Error response from daemon: Conflict. The container name is already in use"), err: fakeExitError{code: 125}},
-		{output: []byte(containerID + "\n")},
+		{output: inspectionJSON(t, containerID, true, "running", matchingLabels(t, plan, 1000))},
 	}}
 	if err := testDocker(runner).Launch(context.Background(), plan, "image", []string{"true"}, launchplan.Options{}); err != nil {
-		t.Fatalf("Launch() error = %v", err)
+		t.Fatal(err)
 	}
-	first, second := runner.combinedCalls[2], runner.combinedCalls[3]
-	if !slices.Contains(first, "--name") || !slices.Contains(second, "--name") ||
-		first[slices.Index(first, "--name")+1] == second[slices.Index(second, "--name")+1] {
-		t.Fatalf("want two creates with distinct names, got %v and %v", first, second)
+	if len(runner.combinedCalls) != 4 ||
+		!containsSequence(runner.combinedCalls[3], "container", "inspect", testSessionName) {
+		t.Fatalf("want the conflicting session inspected and no second create, got %v", runner.combinedCalls)
 	}
 	assertSessionReadyThenWrappedRun(t, runner.runCalls, containerID, []string{"true"})
 }
@@ -457,10 +476,11 @@ func planWithCodex(root, workingDir, codexHome string) launchplan.Plan {
 	worktree := launchplan.BindMount{Source: root, Target: root}
 	codex := launchplan.BindMount{Source: codexHome, Target: "/home/developer/.codex"}
 	return launchplan.Plan{
-		DockerStorage: testDockerStorage,
-		ProjectRoot:   root,
-		WorkingDir:    workingDir,
-		Mounts:        []launchplan.BindMount{primary, commonGit, worktree, codex},
+		DockerStorage:     testDockerStorage,
+		ProjectRoot:       root,
+		SessionNamePrefix: "agents-safe-" + filepath.Base(root) + "-",
+		WorkingDir:        workingDir,
+		Mounts:            []launchplan.BindMount{primary, commonGit, worktree, codex},
 		TmpfsMounts: []launchplan.TmpfsMount{{
 			Target: filepath.Join(root, ".venv"), Mode: projectenv.DefaultTmpfsMode,
 		}},
@@ -500,7 +520,7 @@ func hostLauncher(hostUID, hostGID int, hostHome, _ string) *DockerLauncher {
 }
 
 // testSessionName is the Docker name scripted inspections report for an existing session.
-const testSessionName = "agents-safe-project-main-k7m"
+const testSessionName = "agents-safe-project-cfe"
 
 func matchingLabels(t *testing.T, plan launchplan.Plan, hostUID int) map[string]string {
 	t.Helper()
@@ -672,14 +692,15 @@ func (runner *fakeCommandRunner) listScriptedSession(arguments []string) []byte 
 	if next.err != nil || json.Unmarshal(next.output, &inspections) != nil || len(inspections) != 1 {
 		return nil
 	}
+	var filters []dockercli.KeyValue
 	for index, argument := range arguments {
-		if argument != "--filter" || index+1 >= len(arguments) {
-			continue
+		if argument == "--filter" && index+1 < len(arguments) {
+			key, value, _ := strings.Cut(strings.TrimPrefix(arguments[index+1], "label="), "=")
+			filters = append(filters, dockercli.KeyValue{Key: key, Value: value})
 		}
-		key, value, _ := strings.Cut(strings.TrimPrefix(arguments[index+1], "label="), "=")
-		if inspections[0].Config.Labels[key] != value {
-			return nil
-		}
+	}
+	if _, _, mismatch := labelMismatch(inspections[0].Config.Labels, filters); mismatch {
+		return nil
 	}
 	return []byte(inspections[0].ID + "\n")
 }

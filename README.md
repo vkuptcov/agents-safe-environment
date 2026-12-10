@@ -32,7 +32,7 @@ To view a service from the developer host, run `agents-safe show` in the project
 bridge IP, and the services you can reach:
 
 ```text
-Session:  agents-safe-example-project-main-k7m  running
+Session:  agents-safe-example-project-aba  running
 Address:  172.17.0.3
 
 Services:
@@ -41,8 +41,8 @@ Services:
   udp  172.17.0.3:8125  statsd
 ```
 
-New sessions use `agents-safe-<project>-<branch>-<suffix>`. The project comes from the primary checkout directory,
-the branch is truncated, and the suffix is three random letters or digits.
+New sessions use `agents-safe-<project>-<suffix>`. The project comes from the primary checkout directory, and the
+suffix is three hexadecimal characters from a hash of the UID and full worktree path.
 
 Connect to `<session-IP>:<service-port>`. This works for TCP and UDP services listening on `127.0.0.1` or `0.0.0.0`
 in the session, without publishing a host port. Nested containers must still publish their own ports with `-p` or

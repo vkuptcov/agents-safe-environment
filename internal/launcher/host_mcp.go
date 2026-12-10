@@ -368,14 +368,15 @@ func (attempt *launchAttempt) resolveHostMCPImage(ctx context.Context) error {
 // order the design fixes: the generation directory exists, then the sidecar, then the session.
 func (attempt *launchAttempt) createSessionWithHostMCP(
 	ctx context.Context,
+	name string,
 ) (string, bool, error) {
 	if err := attempt.allocateHostMCPCandidate(false); err != nil {
 		return "", false, err
 	}
 	if attempt.hostMCP.withChannel() {
-		name := sidecarName(attempt.projectKey, attempt.hostMCP.channel)
+		sidecar := sidecarName(attempt.projectKey, attempt.hostMCP.channel)
 		if err := attempt.ensureSidecar(
-			ctx, name, attempt.hostMCPImageID, attempt.hostMCP.channel, attempt.hostMCP.set,
+			ctx, sidecar, attempt.hostMCPImageID, attempt.hostMCP.channel, attempt.hostMCP.set,
 		); err != nil {
 			return "", false, err
 		}
@@ -392,7 +393,7 @@ func (attempt *launchAttempt) createSessionWithHostMCP(
 		defer cancel()
 		createCtx = bounded
 	}
-	containerID, conflict, err := attempt.createContainer(createCtx)
+	containerID, conflict, err := attempt.createContainer(createCtx, name)
 	if err != nil || conflict {
 		return containerID, conflict, err
 	}
@@ -431,9 +432,9 @@ func (attempt *launchAttempt) printForwardedEndpoints(set hostmcp.Set) {
 }
 
 // discardHostMCPCandidate stops and awaits only this attempt's own sidecar and removes only its own
-// generation, for the race loser that must keep its candidate transient. It adopts nothing: the
-// winner's resources are not this attempt's to touch. Once its generation is removed, this attempt
-// no longer owns a candidate; a later cold retry allocates a fresh one.
+// generation after the session name turned out to be occupied. It adopts nothing: the occupant's
+// resources are not this attempt's to touch. Once its generation is removed, this attempt no longer
+// owns a candidate; a later cold retry allocates a fresh one.
 func (attempt *launchAttempt) discardHostMCPCandidate(ctx context.Context) error {
 	if err := attempt.cleanupCandidate(ctx); err != nil {
 		return err
@@ -710,8 +711,8 @@ func (attempt *launchAttempt) awaitSidecarName(
 	}
 }
 
-// stopSidecar stops and awaits a candidate this attempt created and then lost the race with, or is
-// unwinding after a failed launch. It removes only this attempt's own sidecar and adopts nothing.
+// stopSidecar stops and awaits a candidate this attempt created and then discarded after a session
+// name conflict, or is unwinding after a failed launch. It removes only this attempt's own sidecar and adopts nothing.
 //
 // After a Stop, the container is on its way out, so a transient running observation is ignored: this
 // waits for the name to be released. A stop failure on an already-removed container is success,

@@ -114,11 +114,11 @@ One container session is identified by the canonical worktree root and invoking 
 hex(SHA-256(decimal UID + NUL + canonical worktree root))[:24]
 ```
 
-The project key identifies the host lock and the host-MCP channel parent. A newly created session uses the
+The project key identifies the host-MCP channel parent. A newly created session uses the
 [readable name format](agents-safe.md#10-lifecycle-and-concurrency):
 
 ```text
-agents-safe-<primary checkout directory>-<branch prefix>-<random suffix>
+agents-safe-<primary checkout directory>-<three project-key characters>
 ```
 
 Ownership, protocol, the creation fingerprint, and selected unhashed diagnostic values remain in labels so the
@@ -143,9 +143,9 @@ launcher can validate the container before reuse and operators can inspect sessi
 
 After ownership and protocol validation, `agents-safe.launch-config` determines creation-time compatibility.
 
-The host lock lives at `/tmp/agents-safe-locks-<uid>/<project key>.lock` in a private directory. Launchers hold it
-across lookup, creation or restart, and readiness, then release it before running a user command. Closing the file
-descriptor releases the lock, including on process exit. A Docker name collision retries with a fresh suffix.
+The preferred suffix is the first three characters of the project key, so a worktree and UID always prefer the
+same name. Same-worktree name conflicts follow the regular reuse checks. A conflict with another owner advances to
+the next three characters of the key. A name with no visible occupant is retried using the same suffix.
 
 For example:
 
@@ -154,15 +154,14 @@ UID:          1000
 Project root: /home/alex/sources/example-project
 Hash input:   1000\0/home/alex/sources/example-project
 Project key:  aba8b4ca4ff345d5d0443c0c
-Branch:       main
-Name:         agents-safe-example-project-main-k7m
+Name:         agents-safe-example-project-aba
 ```
 
 The relevant Docker create arguments are:
 
 ```bash
 docker run --detach --rm \
-    --name agents-safe-example-project-main-k7m \
+    --name agents-safe-example-project-aba \
     --label agents-safe.managed=true \
     --label agents-safe.project-path=/home/alex/sources/example-project \
     --label agents-safe.host-uid=1000 \
@@ -177,7 +176,7 @@ docker run --detach --rm \
 The path remains inspectable without decoding the hash:
 
 ```bash
-docker inspect agents-safe-example-project-main-k7m \
+docker inspect agents-safe-example-project-aba \
     --format '{{json .Config.Labels}}'
 ```
 
@@ -210,16 +209,16 @@ docker ps -a \
 
 The launcher follows this algorithm:
 
-1. Acquire the host lock for the canonical worktree root and host UID.
-2. Find the session by labels and inspect it. Fail if multiple candidates match.
-3. If no session exists, generate its readable name and create it with `docker run --detach --rm`.
-4. If an ownership, project, UID, or manager-protocol label differs, reject reuse.
-5. If it is running and the creation fingerprint differs, report the container's name and full ID,
+1. Find the session by labels and inspect it. Fail if multiple candidates match.
+2. If no session exists, create it under its readable name with `docker run --detach --rm`. If that name is taken
+   by a session of the same worktree and UID, continue with that session from step 3.
+3. If an ownership, project, UID, or manager-protocol label differs, reject reuse.
+4. If it is running and the creation fingerprint differs, report the container's name and full ID,
    explain that the active session uses a different immutable launch configuration, and ask the user to finish that
    session before retrying.
-6. If it is running and the fingerprint matches, release the lock after readiness and run the wrapper.
-7. If it is still stopping, wait a bounded time for removal. Restart persistent sessions under the same lock.
-8. If the manager rejects registration during shutdown, reacquire the lock and retry once when the session stopped.
+5. If it is running and the fingerprint matches, run the wrapper after readiness.
+6. If it is still stopping, wait a bounded time for removal. Restart a stopped persistent session.
+7. If the manager rejects registration during shutdown, retry once when the session stopped.
 
 ### 2. Container Startup and Readiness
 
@@ -383,8 +382,9 @@ reuses the nested daemon's data root. See
 
 #### Two simultaneous first callers
 
-Only one caller holds the host lock at a time. The first creates the session. The second finds it by labels and
-verifies ownership, protocol, and launch configuration before reuse.
+Both callers compute the same preferred name, and Docker accepts only one create with that name. The loser sees
+the name conflict, inspects the occupant, and reuses it after the ownership, protocol, and launch-configuration
+checks. The same holds when an interrupted launcher leaves Docker still creating its container.
 
 #### New command during idle timeout
 
@@ -443,7 +443,7 @@ from the socket.
 - The manager cannot exit for idleness while any registered wrapper's direct child is running.
 - A wrapper connection is counted at most once and released exactly once.
 - No manager-protocol message contains or executes command data.
-- The worktree lock serializes discovery and creation by local launchers.
+- Docker name uniqueness arbitrates concurrent first creates for one worktree and UID.
 - A running container is reused only when its versioned creation fingerprint matches the complete requested contract.
 - Once manager shutdown commits, the old manager never accepts another command.
 - Final-command shutdown retains `docker run --rm` cleanup.
@@ -505,16 +505,15 @@ endpoint for listing all exec instances. Polling would also introduce missed-eve
 
 ### Host launcher tests
 
-- Derive the same Docker name for the same canonical root and UID.
-- Derive different names for different worktrees or UIDs.
+- Derive the same preferred Docker name for the same canonical root and UID.
 - Verify label-based discovery, exact identity labels, product-state labels, and fingerprint.
 - Verify detached `docker run --rm` uses that name.
 - Verify cold creation and running-session adoption run root `wait-ready` before the user-owned wrapper.
 - Verify first and subsequent commands receive the same wrapper prefix.
-- Handle matching name conflicts by reuse and ownership or protocol mismatches by a name-conflict diagnostic.
+- Handle matching name conflicts by reuse, foreign names by trying the next hash fragment, and protocol mismatches
+  by refusing reuse.
 - Reject a running container with any different creation-time product state or mount using the active-session
   diagnostic.
-- Prove discovery does not require listing containers by label.
 - Preserve TTY selection, working directory, user identity, and argv boundaries.
 
 ### Sysbox integration tests

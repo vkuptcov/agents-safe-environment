@@ -630,13 +630,16 @@ to the host MCP servers named by the resolved Codex home is owned by
 
 ### 10. Lifecycle and Concurrency
 
-A new container has a readable name such as `agents-safe-example-project-feature-login-k7m`. The project part
-uses the primary checkout directory, including for linked worktrees, and is limited to 24 characters. The branch
-part is limited to 16 characters, with `detached` for detached HEAD. Both parts are lowercase, map characters
-outside `a-z0-9` to hyphens, and fall back to `unnamed` if empty. The suffix is three random characters from `a-z2-7`.
+A new container has a readable name such as `agents-safe-example-project-aba`. The project part
+uses the primary checkout directory, including for linked worktrees, and is limited to 24 characters. It is
+lowercase, maps characters outside `a-z0-9` to hyphens, and falls back to `unnamed` if empty. The suffix is the
+first three characters of the
+[project key](go-session-manager.md#1-session-identity-and-atomic-creation), which hashes the UID and canonical
+worktree path, so one worktree and UID always prefer the same name.
 
-The launcher finds existing containers by their managed, worktree path, and UID labels. A host lock keyed by
-worktree and UID serializes lookup, creation, and restart.
+The launcher finds existing containers by their managed, worktree path, and UID labels.
+If Docker reports an occupied name, the launcher reuses a compatible session of the same identity. For a
+different owner, it tries the next three characters of the digest.
 The launcher inspects the selected container and validates `agents-safe.managed`, `agents-safe.project-path`,
 `agents-safe.host-uid`, and `agents-safe.manager-protocol`, then validates `agents-safe.launch-config`, the deterministic
 fingerprint of all creation-time parameters defined by
@@ -689,7 +692,6 @@ sequenceDiagram
 
     User->>Launcher: Run a command in a Git working tree
     Launcher->>Launcher: Discover canonical worktree root
-    Launcher->>Launcher: Acquire the host lock for the worktree and UID
     Launcher->>HostDocker: Find and inspect the session by identity labels
     alt Compatible container is running
         HostDocker-->>Launcher: Existing container ID
@@ -704,7 +706,6 @@ sequenceDiagram
         Launcher->>Container: docker exec root wait-ready
         Container-->>Launcher: Session socket published
     end
-    Launcher->>Launcher: Release the host lock
     Launcher->>Container: docker exec agents-safe-session run -- command
     Container->>Wrapper: Start wrapper
     Wrapper->>Manager: Register active command
