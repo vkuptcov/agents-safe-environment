@@ -89,9 +89,8 @@ func (attempt *launchAttempt) acquireContainer(
 		return "", err
 	}
 	ownership := sessionOwnershipLabels(attempt.docker.HostUID, attempt.plan.ProjectRoot)
-	candidate := 0
+	name := newSessionName(attempt.plan.SessionNamePrefix, attempt.projectKey)
 	for count := 0; count < containerCreateAttempts; count++ {
-		name := newSessionName(attempt.plan.SessionNamePrefix, attempt.projectKey, candidate)
 		containerID, conflict, err := attempt.createSessionWithHostMCP(ctx, name)
 		if err != nil {
 			return "", err
@@ -115,16 +114,18 @@ func (attempt *launchAttempt) acquireContainer(
 			}
 			continue
 		}
-		if _, _, mismatch := labelMismatch(inspection.Config.Labels, ownership); mismatch {
-			candidate++
-			continue
+		if label, got, mismatch := labelMismatch(inspection.Config.Labels, ownership); mismatch {
+			return "", fmt.Errorf(
+				"session container name %q is occupied by container %q with label %s=%q, expected %q",
+				name, inspection.ID, label.Key, got, label.Value,
+			)
 		}
 		containerID, err = attempt.reuseSession(ctx, inspection)
 		if err != nil || containerID != "" {
 			return containerID, err
 		}
 	}
-	return "", fmt.Errorf("could not allocate a unique session name after %d attempts", containerCreateAttempts)
+	return "", fmt.Errorf("could not acquire session container name %q after %d attempts", name, containerCreateAttempts)
 }
 
 // reuseSession returns an empty ID if Docker removes the session while the launcher waits.

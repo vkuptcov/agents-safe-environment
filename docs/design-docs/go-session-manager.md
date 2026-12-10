@@ -143,9 +143,9 @@ launcher can validate the container before reuse and operators can inspect sessi
 
 After ownership and protocol validation, `agents-safe.launch-config` determines creation-time compatibility.
 
-The preferred suffix is the first three characters of the project key, so a worktree and UID always prefer the
-same name. Same-worktree name conflicts follow the regular reuse checks. A conflict with another owner advances to
-the next three characters of the key. A name with no visible occupant is retried using the same suffix.
+The suffix is the first three characters of the project key. Same-worktree name conflicts follow the regular
+reuse checks. A conflict with another owner fails with a diagnostic. When Docker reports a conflict but the
+occupant is not yet visible, the launcher retries the same name.
 
 For example:
 
@@ -212,7 +212,7 @@ The launcher follows this algorithm:
 1. Find the session by labels and inspect it. Fail if multiple candidates match.
 2. If no session exists, create it under its readable name with `docker run --detach --rm`. If that name is taken
    by a session of the same worktree and UID, continue with that session from step 3.
-3. If an ownership, project, UID, or manager-protocol label differs, reject reuse.
+3. If an ownership, project, UID, or manager-protocol label differs, stop with an error.
 4. If it is running and the creation fingerprint differs, report the container's name and full ID,
    explain that the active session uses a different immutable launch configuration, and ask the user to finish that
    session before retrying.
@@ -382,7 +382,7 @@ reuses the nested daemon's data root. See
 
 #### Two simultaneous first callers
 
-Both callers compute the same preferred name, and Docker accepts only one create with that name. The loser sees
+Both callers compute the same name, and Docker accepts only one create with that name. The loser sees
 the name conflict, inspects the occupant, and reuses it after the ownership, protocol, and launch-configuration
 checks. The same holds when an interrupted launcher leaves Docker still creating its container.
 
@@ -505,13 +505,12 @@ endpoint for listing all exec instances. Polling would also introduce missed-eve
 
 ### Host launcher tests
 
-- Derive the same preferred Docker name for the same canonical root and UID.
+- Derive the same Docker name for the same canonical root and UID.
 - Verify label-based discovery, exact identity labels, product-state labels, and fingerprint.
 - Verify detached `docker run --rm` uses that name.
 - Verify cold creation and running-session adoption run root `wait-ready` before the user-owned wrapper.
 - Verify first and subsequent commands receive the same wrapper prefix.
-- Handle matching name conflicts by reuse, foreign names by trying the next hash fragment, and protocol mismatches
-  by refusing reuse.
+- Handle matching name conflicts by reuse. Reject foreign occupants and protocol mismatches.
 - Reject a running container with any different creation-time product state or mount using the active-session
   diagnostic.
 - Preserve TTY selection, working directory, user identity, and argv boundaries.

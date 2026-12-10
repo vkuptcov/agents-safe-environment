@@ -22,9 +22,8 @@ func TestProjectKeySeparatesUsersAndWorktrees(t *testing.T) {
 	require.NotEqual(t, differentUser, differentProject, "different UID and project inputs must remain distinct")
 }
 
-func TestNewSessionNameUsesProjectKeyChunks(t *testing.T) {
+func TestNewSessionNameUsesProjectKeyPrefix(t *testing.T) {
 	t.Parallel()
 	key := ProjectKey(1000, "/project")
-	require.Equal(t, testSessionName, newSessionName("agents-safe-project-", key, 0))
-	require.Equal(t, "agents-safe-project-bb0", newSessionName("agents-safe-project-", key, 1))
+	require.Equal(t, testSessionName, newSessionName("agents-safe-project-", key))
 }

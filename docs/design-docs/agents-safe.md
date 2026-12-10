@@ -635,11 +635,11 @@ uses the primary checkout directory, including for linked worktrees, and is limi
 lowercase, maps characters outside `a-z0-9` to hyphens, and falls back to `unnamed` if empty. The suffix is the
 first three characters of the
 [project key](go-session-manager.md#1-session-identity-and-atomic-creation), which hashes the UID and canonical
-worktree path, so one worktree and UID always prefer the same name.
+worktree path, so one worktree and UID use one name.
 
 The launcher finds existing containers by their managed, worktree path, and UID labels.
-If Docker reports an occupied name, the launcher reuses a compatible session of the same identity. For a
-different owner, it tries the next three characters of the digest.
+If Docker reports an occupied name, the launcher reuses a compatible session of the same identity. If the
+occupant belongs to another identity, the launch fails with the container name, ID, and mismatched label.
 The launcher inspects the selected container and validates `agents-safe.managed`, `agents-safe.project-path`,
 `agents-safe.host-uid`, and `agents-safe.manager-protocol`, then validates `agents-safe.launch-config`, the deterministic
 fingerprint of all creation-time parameters defined by

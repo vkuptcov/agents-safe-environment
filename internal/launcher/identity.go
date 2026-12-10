@@ -18,9 +18,7 @@ func ProjectKey(hostUID int, projectRoot string) string {
 	return hex.EncodeToString(digest[:])[:projectKeyHexLength]
 }
 
-// newSessionName appends three characters of the project key to the readable prefix: the first three for the
-// preferred name, then consecutive chunks after a collision with another worktree's container.
-func newSessionName(prefix, projectKey string, candidate int) string {
-	start := candidate * nameSuffixLength
-	return prefix + projectKey[start:start+nameSuffixLength]
+// newSessionName appends the first three characters of the project key to the readable prefix.
+func newSessionName(prefix, projectKey string) string {
+	return prefix + projectKey[:nameSuffixLength]
 }

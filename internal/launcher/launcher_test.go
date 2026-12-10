@@ -293,8 +293,8 @@ func TestDockerLaunchIgnoresDiagnosticMountLabelsWhenFingerprintMatches(t *testi
 	}
 }
 
-func TestDockerLaunchTriesNextKeySuffixOnForeignOccupant(t *testing.T) {
-	containerID := strings.Repeat("8", 64)
+func TestDockerLaunchRejectsForeignOccupantOfSessionName(t *testing.T) {
+	foreignID := strings.Repeat("9", 64)
 	plan := simplePlan()
 	foreignLabels := matchingLabels(t, plan, 1000)
 	foreignLabels[projectPathLabel] = "/other/project"
@@ -303,18 +303,18 @@ func TestDockerLaunchTriesNextKeySuffixOnForeignOccupant(t *testing.T) {
 		{output: []byte(`{"runc":{},"sysbox-runc":{}}`)},
 		{output: []byte(`[]`)},
 		{output: []byte("Error response from daemon: Conflict. The container name is already in use"), err: fakeExitError{code: 125}},
-		{output: inspectionJSON(t, strings.Repeat("9", 64), true, "running", foreignLabels)},
-		{output: []byte(containerID + "\n")},
+		{output: inspectionJSON(t, foreignID, true, "running", foreignLabels)},
 	}}
-	if err := testDocker(runner).Launch(context.Background(), plan, "image", []string{"true"}, launchplan.Options{}); err != nil {
-		t.Fatalf("Launch() error = %v", err)
+	err := testDocker(runner).Launch(context.Background(), plan, "image", []string{"true"}, launchplan.Options{})
+	if err == nil || !strings.Contains(err.Error(), testSessionName) ||
+		!strings.Contains(err.Error(), foreignID) || !strings.Contains(err.Error(), "/other/project") {
+		t.Fatalf("Launch() error = %v, want the occupied name and foreign owner", err)
 	}
-	first, second := runner.combinedCalls[2], runner.combinedCalls[4]
-	if !containsSequence(first, "--name", testSessionName) ||
-		!containsSequence(second, "--name", "agents-safe-project-bb0") {
-		t.Fatalf("want two creates with successive project-key suffixes, got %v and %v", first, second)
+	if len(runner.combinedCalls) != 4 ||
+		!containsSequence(runner.combinedCalls[2], "--name", testSessionName) ||
+		len(runner.runCalls) != 0 {
+		t.Fatalf("want one create and no exec, got combined calls %v and run calls %v", runner.combinedCalls, runner.runCalls)
 	}
-	assertSessionReadyThenWrappedRun(t, runner.runCalls, containerID, []string{"true"})
 }
 
 func TestDockerLaunchReusesSameWorktreeAfterNameConflict(t *testing.T) {

@@ -14,7 +14,7 @@ Identify the project in Docker container listings while preserving one session p
 - New names include the primary checkout directory (24 characters) and three project-key characters.
 - Linked worktrees use the primary checkout directory, so the branch in a worktree path does not appear.
 - Launch and show find existing sessions by identity labels, including stopped persistent sessions.
-- Concurrent local launches share one session. A name conflict with a different owner tries the next key chunk.
+- Concurrent local launches share one session. A name conflict with a different owner stops with a diagnostic.
 
 ## Current Baseline
 
@@ -24,7 +24,7 @@ Launcher and show inspect a name derived from UID and worktree path. Docker name
 
 - Look up candidates by managed, path, and UID labels, then revalidate ownership through Docker inspect.
 - Rely on Docker name uniqueness for concurrent first creates; no host-side lock.
-- Compute the readable name prefix in launch planning. Take the suffix from the project key (UID and worktree).
+- Compute the readable prefix in launch planning. Use one suffix from the project key (UID and worktree).
 
 ## Phases
 
@@ -79,3 +79,4 @@ Done when: Required suites pass or documented environment limits identify the mi
 - 2026-12-10 — Removed the host lock: the deterministic hash suffix restores Docker-name arbitration.
 - 2026-12-10 — Owner removed the branch from the name. The suffix now comes from the project key, so one worktree
   and UID always prefer the same name.
+- 2026-12-10 — Removed alternate suffixes. A foreign occupant of the fixed name now blocks creation.
