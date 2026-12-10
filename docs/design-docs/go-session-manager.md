@@ -118,7 +118,7 @@ The project key identifies the host-MCP channel parent. A newly created session 
 [readable name format](agents-safe.md#10-lifecycle-and-concurrency):
 
 ```text
-agents-safe-<primary checkout directory>-<three project-key characters>
+agents-safe-<primary checkout directory>-<six project-key characters>
 ```
 
 Ownership, protocol, the creation fingerprint, and selected unhashed diagnostic values remain in labels so the
@@ -143,7 +143,7 @@ launcher can validate the container before reuse and operators can inspect sessi
 
 After ownership and protocol validation, `agents-safe.launch-config` determines creation-time compatibility.
 
-The suffix is the first three characters of the project key. Same-worktree name conflicts follow the regular
+The suffix is the first six characters of the project key. Same-worktree name conflicts follow the regular
 reuse checks. A conflict with another owner fails with a diagnostic. When Docker reports a conflict but the
 occupant is not yet visible, the launcher retries the same name.
 
@@ -154,14 +154,14 @@ UID:          1000
 Project root: /home/alex/sources/example-project
 Hash input:   1000\0/home/alex/sources/example-project
 Project key:  aba8b4ca4ff345d5d0443c0c
-Name:         agents-safe-example-project-aba
+Name:         agents-safe-example-project-aba8b4
 ```
 
 The relevant Docker create arguments are:
 
 ```bash
 docker run --detach --rm \
-    --name agents-safe-example-project-aba \
+    --name agents-safe-example-project-aba8b4 \
     --label agents-safe.managed=true \
     --label agents-safe.project-path=/home/alex/sources/example-project \
     --label agents-safe.host-uid=1000 \
@@ -176,7 +176,7 @@ docker run --detach --rm \
 The path remains inspectable without decoding the hash:
 
 ```bash
-docker inspect agents-safe-example-project-aba \
+docker inspect agents-safe-example-project-aba8b4 \
     --format '{{json .Config.Labels}}'
 ```
 

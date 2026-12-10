@@ -1,6 +1,6 @@
 # Exec Plan: Container Diagnostic Tools
 
-- Status: in review
+- Status: completed
 - Created: 2026-07-22
 - Design: `docs/design-docs/agents-safe.md`
 - Scope:

@@ -8,7 +8,7 @@ import (
 
 const (
 	projectKeyHexLength = 24
-	nameSuffixLength    = 3
+	nameSuffixLength    = 6
 )
 
 // ProjectKey returns the stable project-and-user key for an already-validated
@@ -18,7 +18,7 @@ func ProjectKey(hostUID int, projectRoot string) string {
 	return hex.EncodeToString(digest[:])[:projectKeyHexLength]
 }
 
-// newSessionName appends the first three characters of the project key to the readable prefix.
+// newSessionName appends the first six characters of the project key to the readable prefix.
 func newSessionName(prefix, projectKey string) string {
 	return prefix + projectKey[:nameSuffixLength]
 }

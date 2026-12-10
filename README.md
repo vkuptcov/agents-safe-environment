@@ -32,7 +32,7 @@ To view a service from the developer host, run `agents-safe show` in the project
 bridge IP, and the services you can reach:
 
 ```text
-Session:  agents-safe-example-project-aba  running
+Session:  agents-safe-example-project-aba8b4  running
 Address:  172.17.0.3
 
 Services:

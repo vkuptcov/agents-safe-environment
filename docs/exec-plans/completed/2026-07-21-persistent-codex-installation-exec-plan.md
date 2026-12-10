@@ -1,6 +1,6 @@
 # Exec Plan: Persistent Container Codex Installation
 
-- Status: in review
+- Status: completed
 - Created: 2026-07-21
 - Design: [Persistent Container Codex Installation and Updates](../../design-docs/persistent-codex-installation.md)
 - Scope:

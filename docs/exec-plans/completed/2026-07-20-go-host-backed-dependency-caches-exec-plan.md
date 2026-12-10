@@ -1,6 +1,6 @@
 # Exec Plan: Go Host-Backed Dependency Caches
 
-- Status: in review
+- Status: completed
 - Created: 2026-07-20
 - Design:
   - [`docs/design-docs/host-backed-dependency-caches.md`](../../design-docs/host-backed-dependency-caches.md)

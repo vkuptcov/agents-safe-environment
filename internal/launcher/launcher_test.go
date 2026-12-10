@@ -520,7 +520,7 @@ func hostLauncher(hostUID, hostGID int, hostHome, _ string) *DockerLauncher {
 }
 
 // testSessionName is the Docker name scripted inspections report for an existing session.
-const testSessionName = "agents-safe-project-cfe"
+const testSessionName = "agents-safe-project-cfebb0"
 
 func matchingLabels(t *testing.T, plan launchplan.Plan, hostUID int) map[string]string {
 	t.Helper()

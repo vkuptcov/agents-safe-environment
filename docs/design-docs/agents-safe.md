@@ -630,10 +630,10 @@ to the host MCP servers named by the resolved Codex home is owned by
 
 ### 10. Lifecycle and Concurrency
 
-A new container has a readable name such as `agents-safe-example-project-aba`. The project part
+A new container has a readable name such as `agents-safe-example-project-aba8b4`. The project part
 uses the primary checkout directory, including for linked worktrees, and is limited to 24 characters. It is
 lowercase, maps characters outside `a-z0-9` to hyphens, and falls back to `unnamed` if empty. The suffix is the
-first three characters of the
+first six characters of the
 [project key](go-session-manager.md#1-session-identity-and-atomic-creation), which hashes the UID and canonical
 worktree path, so one worktree and UID use one name.
 

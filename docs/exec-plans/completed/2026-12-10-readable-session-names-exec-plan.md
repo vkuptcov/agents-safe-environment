@@ -1,6 +1,6 @@
 # Readable session container names
 
-- Status: in review
+- Status: completed
 - Created: 2026-12-10
 - Design: [Safe environment](../../design-docs/agents-safe.md)
 - Scope: launch plan, Docker session lifecycle and diagnostics, smoke harness, runtime documentation
@@ -11,7 +11,7 @@ Identify the project in Docker container listings while preserving one session p
 
 ## Done Criteria
 
-- New names include the primary checkout directory (24 characters) and three project-key characters.
+- New names include the primary checkout directory (24 characters) and six project-key characters.
 - Linked worktrees use the primary checkout directory, so the branch in a worktree path does not appear.
 - Launch and show find existing sessions by identity labels, including stopped persistent sessions.
 - Concurrent local launches share one session. A name conflict with a different owner stops with a diagnostic.
@@ -80,3 +80,5 @@ Done when: Required suites pass or documented environment limits identify the mi
 - 2026-12-10 — Owner removed the branch from the name. The suffix now comes from the project key, so one worktree
   and UID always prefer the same name.
 - 2026-12-10 — Removed alternate suffixes. A foreign occupant of the fixed name now blocks creation.
+- 2026-12-10 — Raised the suffix to six project-key characters, so that linked worktrees that share a prefix
+  rarely collide.
