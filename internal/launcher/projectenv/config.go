@@ -87,21 +87,13 @@ type TmpfsMountConfig struct {
 type DockerStorageMode string
 
 const (
-	DockerStorageBranch  DockerStorageMode = "branch"
-	DockerStorageProject DockerStorageMode = "project"
-	DockerStorageShared  DockerStorageMode = "shared"
+	DockerStorageWorktree DockerStorageMode = "worktree"
+	DockerStorageProject  DockerStorageMode = "project"
+	DockerStorageShared   DockerStorageMode = "shared"
 )
 
-// DockerStorageModeOrder is the single source of truth for the supported scopes. Validation, the default
-// configuration, and launcher help text all derive from it, so the vocabulary cannot drift.
-var DockerStorageModeOrder = []DockerStorageMode{
-	DockerStorageBranch,
-	DockerStorageProject,
-	DockerStorageShared,
-}
-
 // DefaultDockerStorage is the isolating scope every launch selects unless configuration or a flag overrides it.
-const DefaultDockerStorage = DockerStorageBranch
+const DefaultDockerStorage = DockerStorageWorktree
 
 // DependencyCacheKind identifies a host dependency cache whose tool routing is owned by the launcher.
 type DependencyCacheKind string
@@ -725,8 +717,9 @@ func ValidatePath(label string, path string, source bool) error {
 
 // ValidateDockerStorage checks the supported nested-daemon storage scopes.
 func ValidateDockerStorage(mode DockerStorageMode) error {
-	if slices.Contains(DockerStorageModeOrder, mode) {
+	switch mode {
+	case DockerStorageWorktree, DockerStorageProject, DockerStorageShared:
 		return nil
 	}
-	return fmt.Errorf("common.docker_storage must be branch, project, or shared; got %q", mode)
+	return fmt.Errorf("common.docker_storage must be worktree, project, or shared; got %q", mode)
 }

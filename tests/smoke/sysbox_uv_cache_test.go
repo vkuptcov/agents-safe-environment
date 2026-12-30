@@ -200,6 +200,7 @@ func TestSysboxConcurrentUVCacheWorktrees(t *testing.T) {
 	)
 	fixture.waitForFile(firstReady, first)
 	fixture.waitForFile(secondReady, second)
+	fixture.docker.requireSeparateWorktreeStorage(parallelWorktree)
 	require.NoError(t, os.WriteFile(firstRelease, nil, 0o600), "first concurrent release marker must be writable")
 	require.NoError(t, os.WriteFile(secondRelease, nil, 0o600), "second concurrent release marker must be writable")
 	first.requireExit(t, "first concurrent uv cache command")

@@ -19,12 +19,7 @@ Arguments after -- are forwarded to OMP; the launcher never runs another executa
 
 The update command updates the Linux OMP installation shared by managed containers.
 
-  --no-host-ports  Disable host forwarding: no product config read, no ports, no relay, no mount.
-  --use-host-python-venv Expose project-local host Python virtual environments instead of masking them.
-  --docker-storage MODE  Nested Docker storage: branch (default), project, or shared.
-  --keep-container Keep the session container after it stops; the next launch restarts it instead of creating a new one.
-  --force-exec   Execute in the owned running container despite a creation fingerprint mismatch.
-  --image        Explicitly select an image and bypass automatic .agents-safe/Dockerfile selection.`
+` + cli.LaunchFlagsUsage
 
 const updateUsage = `Usage: omp-safe update
 

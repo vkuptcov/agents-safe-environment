@@ -35,12 +35,7 @@ Use agents-safe -- init to execute a container command named init.
 The show command prints the session container state, its bridge IP, and the TCP and UDP services reachable from the host.
 Use agents-safe -- show to execute a container command named show.
 
-  --no-host-ports  Disable host forwarding: no product config read, no ports, no relay, no mount.
-  --use-host-python-venv Expose project-local host Python virtual environments instead of masking them.
-  --docker-storage MODE  Nested Docker storage: branch (default), project, or shared.
-  --keep-container Keep the session container after it stops; the next launch restarts it instead of creating a new one.
-  --force-exec   Execute in the owned running container despite a creation fingerprint mismatch.
-  --image        Explicitly select an image and bypass automatic .agents-safe/Dockerfile selection.`
+` + cli.LaunchFlagsUsage
 
 const initUsage = `Usage: agents-safe init [--project PATH] [--host-caches=auto|none|go_build,go_modules,uv] [--update]
 

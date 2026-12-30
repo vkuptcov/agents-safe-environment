@@ -130,7 +130,7 @@ func TestDependenciesReportOMPPortGaps(t *testing.T) {
 		}
 	}
 	project := gitproject.Project{
-		Branch: "main", RequestedDir: root, WorktreeRoot: root, PrimaryRoot: root, CommonGitDir: gitDir,
+		RequestedDir: root, WorktreeRoot: root, PrimaryRoot: root, CommonGitDir: gitDir,
 	}
 
 	resolved, err := dependencies().Launch.ResolveConfig(project, launcher.DefaultImage, launchplan.Overrides{})

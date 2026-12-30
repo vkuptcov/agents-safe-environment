@@ -452,17 +452,18 @@ func simplePlan() launchplan.Plan {
 	return planWithCodex("/project", "/project/nested", "/home/developer/.codex")
 }
 
-var testDockerStorage = launchplan.DockerStorage{
-	Mode:        projectenv.DockerStorageBranch,
-	Volume:      "agents-safe-docker-test",
-	ProjectRoot: "/primary/project",
-	Branch:      "main",
+func testDockerStorage(root string) launchplan.DockerStorage {
+	return launchplan.DockerStorage{
+		Mode:        projectenv.DockerStorageWorktree,
+		Volume:      "agents-safe-docker-test",
+		ProjectRoot: root,
+	}
 }
 
 func projectOnlyPlan(root string) launchplan.Plan {
 	worktree := launchplan.BindMount{Source: root, Target: root}
 	return launchplan.Plan{
-		DockerStorage: testDockerStorage,
+		DockerStorage: testDockerStorage(root),
 		ProjectRoot:   root,
 		WorkingDir:    root,
 		Mounts:        []launchplan.BindMount{worktree},
@@ -476,7 +477,7 @@ func planWithCodex(root, workingDir, codexHome string) launchplan.Plan {
 	worktree := launchplan.BindMount{Source: root, Target: root}
 	codex := launchplan.BindMount{Source: codexHome, Target: "/home/developer/.codex"}
 	return launchplan.Plan{
-		DockerStorage:     testDockerStorage,
+		DockerStorage:     testDockerStorage(root),
 		ProjectRoot:       root,
 		SessionNamePrefix: "agents-safe-" + filepath.Base(root) + "-",
 		WorkingDir:        workingDir,

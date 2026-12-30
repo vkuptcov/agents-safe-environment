@@ -52,7 +52,6 @@ func newOMPPortsFixture(t *testing.T) *ompPortsFixture {
 	fixture.runtimeDir = runtimeDir
 	host := launcher.HostEnvironment{HomeDir: fixture.home, OMPAgentDir: fixture.agentDir}
 	project := gitproject.Project{
-		Branch:       "main",
 		RequestedDir: fixture.root, WorktreeRoot: fixture.root, PrimaryRoot: fixture.root, CommonGitDir: gitDir,
 	}
 	defaults, err := launcher.DefaultProjectConfig(project, host, "test:image")

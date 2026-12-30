@@ -15,12 +15,12 @@ func TestSessionNamePrefix(t *testing.T) {
 	}{
 		{
 			"linked worktree uses primary checkout",
-			gitproject.Project{WorktreeRoot: "/src/project-feature", PrimaryRoot: "/src/project", Branch: "feature"},
+			gitproject.Project{WorktreeRoot: "/src/project-feature", PrimaryRoot: "/src/project"},
 			"agents-safe-project-",
 		},
 		{
 			"directory is normalized and truncated",
-			gitproject.Project{PrimaryRoot: "/src/P-r-o-j-e-c-t-01234567890123456789", Branch: "main"},
+			gitproject.Project{PrimaryRoot: "/src/P-r-o-j-e-c-t-01234567890123456789"},
 			"agents-safe-p-r-o-j-e-c-t-0123456789-",
 		},
 	}

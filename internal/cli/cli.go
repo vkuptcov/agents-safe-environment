@@ -97,6 +97,14 @@ type Config struct {
 	Warnings func(ResolvedConfig) []string
 }
 
+// LaunchFlagsUsage documents the launch flags Run parses. Every launcher ends its usage text with it.
+const LaunchFlagsUsage = `  --no-host-ports  Disable host forwarding: no product config read, no ports, no relay, no mount.
+  --use-host-python-venv Expose project-local host Python virtual environments instead of masking them.
+  --docker-storage MODE  Nested Docker storage: worktree (default), project, or shared.
+  --keep-container Keep the session container after it stops; the next launch restarts it instead of creating a new one.
+  --force-exec   Execute in the owned running container despite a creation fingerprint mismatch.
+  --image        Explicitly select an image and bypass automatic .agents-safe/Dockerfile selection.`
+
 // Run parses args, validates config-independent usage, resolves project config, builds the command, and launches it.
 func Run(ctx context.Context, cfg Config, args []string, stdout, stderr io.Writer, dependencies Dependencies) int {
 	flags := pflag.NewFlagSet(cfg.Name, pflag.ContinueOnError)
@@ -111,7 +119,7 @@ func Run(ctx context.Context, cfg Config, args []string, stdout, stderr io.Write
 	keepContainer := flags.Bool("keep-container", false,
 		"keep the session container after it stops so a later launch restarts it instead of creating a new one")
 	dockerStorage := flags.String("docker-storage", string(projectenv.DefaultDockerStorage),
-		"nested Docker storage scope: branch, project, or shared")
+		"nested Docker storage scope")
 	forceExec := flags.Bool("force-exec", false,
 		"execute in an owned running container even when its creation fingerprint differs")
 

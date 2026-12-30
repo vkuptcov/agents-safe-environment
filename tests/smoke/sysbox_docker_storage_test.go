@@ -9,8 +9,7 @@ import (
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher/launchplan"
 )
 
-// TestSysboxDockerStorageSurvivesReplacement proves persistence across both a kept
-// container restart and removal/recreation of the outer container.
+// Verify the same data survives checkout changes, a kept restart and outer container replacement.
 func TestSysboxDockerStorageSurvivesReplacement(t *testing.T) {
 	if os.Getenv(goSmokeEnv) != "1" {
 		t.Skipf("set %s=1 for real Sysbox storage checks", goSmokeEnv)
@@ -22,6 +21,12 @@ func TestSysboxDockerStorageSurvivesReplacement(t *testing.T) {
 	stopped := fixture.docker.waitForContainerStop()
 	storageName := dockerStorageVolumeName(t, stopped)
 	requireVolumeMount(t, stopped, storageName, launchplan.DockerDataRoot, true)
+	volume, err := fixture.docker.client.VolumeInspect(fixture.docker.ctx, storageName)
+	require.NoError(t, err)
+	require.Equal(t, "worktree", volume.Labels["agents-safe.docker-storage"])
+	require.Equal(t, fixture.project.worktree, volume.Labels["agents-safe.project-path"])
+	require.NotContains(t, volume.Labels, "agents-safe.git-branch")
+	runInDir(t, fixture.project.worktree, "git", "checkout", "-b", "smoke/restart")
 	check := `docker image inspect "$1" >/dev/null && docker run --pull=never --rm -v storage-proof:/proof "$1" cat /proof/marker`
 	second := fixture.launcher.start(fixture.project.worktree, "bash", "-c", check, "bash", nestedImage)
 	second.requireExit(t, "read Docker storage after kept restart")
@@ -29,6 +34,7 @@ func TestSysboxDockerStorageSurvivesReplacement(t *testing.T) {
 	require.Equal(t, stopped.ID, fixture.docker.inspectContainer().ID)
 	fixture.docker.waitForContainerStop()
 	require.NoError(t, fixture.docker.client.ContainerRemove(fixture.docker.ctx, stopped.ID, container.RemoveOptions{}))
+	runInDir(t, fixture.project.worktree, "git", "checkout", "--detach", "HEAD")
 	third := fixture.launcher.start(fixture.project.worktree, "bash", "-c", check, "bash", nestedImage)
 	third.requireExit(t, "read Docker storage after outer replacement")
 	require.Equal(t, "persisted\n", third.stdout.String())
@@ -36,6 +42,17 @@ func TestSysboxDockerStorageSurvivesReplacement(t *testing.T) {
 	require.NotEqual(t, stopped.ID, replaced.ID)
 	requireVolumeMount(t, replaced, storageName, launchplan.DockerDataRoot, true)
 	fixture.docker.waitForContainerRemoval()
+}
+
+// The cache tests add a worktree after fixture setup. Inspect both running sessions to register
+// their volumes for cleanup and verify that sharing a dependency cache leaves Docker state isolated.
+func (docker *dockerHarness) requireSeparateWorktreeStorage(otherWorktree string) {
+	docker.t.Helper()
+	first := dockerStorageVolumeName(docker.t, docker.inspectContainer())
+	defer docker.selectProject(docker.project)
+	docker.selectProject(otherWorktree)
+	second := dockerStorageVolumeName(docker.t, docker.inspectContainer())
+	require.NotEqual(docker.t, first, second, "worktrees must have separate Docker volumes")
 }
 
 // dockerStorageVolumeName reports the persistent nested-Docker volume the launcher actually mounted.

@@ -123,7 +123,6 @@ func clineTestProject(t *testing.T) (gitproject.Project, HostEnvironment) {
 		}
 	}
 	project := gitproject.Project{
-		Branch:       "main",
 		RequestedDir: projectRoot, WorktreeRoot: projectRoot, PrimaryRoot: projectRoot, CommonGitDir: gitDir,
 	}
 	return project, HostEnvironment{HomeDir: home, ClineHome: clineHome}

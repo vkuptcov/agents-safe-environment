@@ -251,7 +251,7 @@ func initializationConfig(t *testing.T) ProjectConfig {
 	source := t.TempDir()
 	return ProjectConfig{
 		Common: CommonConfig{
-			PortableCommonConfig: PortableCommonConfig{DockerStorage: DockerStorageBranch, Image: "test:image"},
+			PortableCommonConfig: PortableCommonConfig{DockerStorage: DockerStorageWorktree, Image: "test:image"},
 			HostCommonConfig:     HostCommonConfig{Mounts: []MountConfig{{Role: RoleAdditional, Source: source, Target: source}}},
 		},
 	}

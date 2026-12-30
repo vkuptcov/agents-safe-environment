@@ -58,7 +58,6 @@ func newLaunchHost(t *testing.T) launchHost {
 		t.Setenv(name, value)
 	}
 	host.project = gitproject.Project{
-		Branch:       "main",
 		RequestedDir: host.root, WorktreeRoot: host.root, PrimaryRoot: host.root, CommonGitDir: gitDir,
 	}
 	return host

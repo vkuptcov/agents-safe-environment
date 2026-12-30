@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 )
@@ -35,8 +34,8 @@ arguments = ["--model", "opus"]
 	if config.Common.Image != "configured:image" {
 		t.Errorf("image = %q, want configured value", config.Common.Image)
 	}
-	if config.Common.DockerStorage != DockerStorageBranch {
-		t.Error("omitted DockerStorage must retain branch default")
+	if config.Common.DockerStorage != DockerStorageWorktree {
+		t.Error("omitted DockerStorage must retain worktree default")
 	}
 	if config.Common.NoHostPorts {
 		t.Error("no_host_mcp = true, want explicit false")
@@ -251,7 +250,7 @@ func typedDefaults(t *testing.T) ProjectConfig {
 	return ProjectConfig{
 		Common: CommonConfig{
 			PortableCommonConfig: PortableCommonConfig{
-				DockerStorage: DockerStorageBranch,
+				DockerStorage: DockerStorageWorktree,
 				Image:         "default:image",
 				NoHostPorts:   true,
 			},
@@ -273,12 +272,14 @@ func writeConfig(t *testing.T, root string, content string) {
 }
 
 func TestLoadDockerStorageModes(t *testing.T) {
-	for _, mode := range append(slices.Clone(DockerStorageModeOrder), "", "unknown") {
+	for mode, valid := range map[DockerStorageMode]bool{
+		"worktree": true, "project": true, "shared": true, "": false, "unknown": false, "branch": false,
+	} {
 		t.Run(string(mode), func(t *testing.T) {
 			root := t.TempDir()
 			writeConfig(t, root, "[common]\ndocker_storage = \""+string(mode)+"\"\n")
 			config, err := loadConfig(root, typedDefaults(t))
-			if slices.Contains(DockerStorageModeOrder, mode) {
+			if valid {
 				if err != nil || config.Common.DockerStorage != mode {
 					t.Fatalf("Load = %#v, %v", config, err)
 				}
@@ -353,7 +354,7 @@ arguments = ["--model", "opus"]
 `)
 	writeConfig(t, root, `
 [common]
-docker_storage = "branch"
+docker_storage = "worktree"
 image = "local:image"
 no_host_mcp = false
 use_host_python_venv = false

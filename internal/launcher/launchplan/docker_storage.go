@@ -25,57 +25,39 @@ const DockerStorageFormat = 2
 type DockerStorage struct {
 	Mode   projectenv.DockerStorageMode
 	Volume string
-	// ProjectRoot and Branch are the complete unhashed identities Volume is derived from. The launcher
-	// records them on the volume so retained storage stays attributable. Host-wide storage has neither,
-	// which is what makes it unowned.
+	// ProjectRoot is the canonical owner path for volume labels. Shared volumes have no owner.
 	ProjectRoot string
-	Branch      string
 }
 
-// Describe explains a storage selection that no longer matches an existing container's mount.
-func (storage DockerStorage) Describe(existingVolume string) string {
-	const hint = "nested Docker storage volume changed from %q to %q (requested scope %q); " +
-		"branch switches change branch-scoped storage, and a newer image's storage format changes every scope; " +
-		"--docker-storage=project keeps storage across branches for new containers"
-	return fmt.Sprintf(hint, existingVolume, storage.Volume, storage.Mode)
-}
-
-// resolveDockerStorage keeps names readable while hashing canonical project paths and host UIDs to avoid
-// collisions introduced by normalization and truncation. Linked worktrees use the primary checkout identity.
+// resolveDockerStorage hashes the full owner path and host UID because the readable name part is normalized and
+// truncated. Worktree volumes get their own prefix because the primary checkout is itself a worktree.
 func resolveDockerStorage(
 	project gitproject.Project,
 	mode projectenv.DockerStorageMode,
 	hostUID int,
 ) (DockerStorage, error) {
-	const prefix = "agents-safe-docker-"
+	prefix := "agents-safe-docker-"
 	suffix := "-v" + strconv.Itoa(DockerStorageFormat)
 	storage := DockerStorage{Mode: mode}
 	switch mode {
 	case projectenv.DockerStorageShared:
 		storage.Volume = prefix + "shared" + suffix
 		return storage, nil
-	case projectenv.DockerStorageBranch:
-		if project.Branch == "" {
-			return DockerStorage{}, fmt.Errorf("Git branch identity is required for branch Docker storage")
-		}
-		storage.Branch = project.Branch
+	case projectenv.DockerStorageWorktree:
+		storage.ProjectRoot = project.WorktreeRoot
+		prefix += "worktree-"
 	case projectenv.DockerStorageProject:
+		storage.ProjectRoot = project.PrimaryRoot
 	default:
 		return DockerStorage{}, fmt.Errorf("unsupported nested Docker storage scope %q", mode)
 	}
-	storage.ProjectRoot = project.PrimaryRoot
-	identity := strconv.Itoa(hostUID) + "\x00" + project.PrimaryRoot
-	readable := namePart(filepath.Base(project.PrimaryRoot), 15)
-	if storage.Branch != "" {
-		identity += "\x00" + storage.Branch
-		readable += "-" + namePart(storage.Branch, 20)
-	}
-	digest := sha256.Sum256([]byte(identity))
+	readable := namePart(filepath.Base(storage.ProjectRoot), 15)
+	digest := sha256.Sum256([]byte(strconv.Itoa(hostUID) + "\x00" + storage.ProjectRoot))
 	storage.Volume = prefix + readable + "-" + hex.EncodeToString(digest[:6]) + suffix
 	return storage, nil
 }
 
-// namePart normalizes a path or ref component for use in a Docker resource name.
+// namePart normalizes a directory name for use in a Docker resource name.
 func namePart(value string, limit int) string {
 	var part strings.Builder
 	for _, character := range strings.ToLower(value) {

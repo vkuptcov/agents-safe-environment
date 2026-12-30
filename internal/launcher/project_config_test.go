@@ -41,7 +41,6 @@ func TestDefaultProjectConfigUsesHostAndGitTopology(t *testing.T) {
 		t.Fatal(err)
 	}
 	project := gitproject.Project{
-		Branch:       "main",
 		RequestedDir: worktree,
 		WorktreeRoot: worktree,
 		PrimaryRoot:  primary,
@@ -87,8 +86,8 @@ func TestDefaultProjectConfigUsesHostAndGitTopology(t *testing.T) {
 	if want := []string{"--permission-mode", "auto"}; !reflect.DeepEqual(config.Claude.Arguments, want) {
 		t.Errorf("Claude arguments = %#v, want %#v", config.Claude.Arguments, want)
 	}
-	if config.Common.DockerStorage != projectenv.DockerStorageBranch {
-		t.Error("DockerStorage must default to branch")
+	if config.Common.DockerStorage != projectenv.DockerStorageWorktree {
+		t.Error("DockerStorage must default to worktree")
 	}
 	if config.Common.UseHostPythonVenv {
 		t.Error("UseHostPythonVenv = true, want safe default false")
@@ -211,7 +210,6 @@ func TestResolveProjectConfigSeedsDefaultCachesOnlyWhenConfigAbsent(t *testing.T
 		t.Fatal(err)
 	}
 	project := gitproject.Project{
-		Branch:       "main",
 		RequestedDir: projectRoot, WorktreeRoot: projectRoot, PrimaryRoot: projectRoot, CommonGitDir: gitDir,
 	}
 	host := HostEnvironment{HomeDir: home}
@@ -272,7 +270,6 @@ func TestResolveProjectConfigAppliesOnlyExplicitOverridesAfterTOML(t *testing.T)
 		}
 	}
 	project := gitproject.Project{
-		Branch:       "main",
 		RequestedDir: projectRoot, WorktreeRoot: projectRoot, PrimaryRoot: projectRoot, CommonGitDir: gitDir,
 	}
 	if err := os.Mkdir(filepath.Join(projectRoot, projectenv.Directory), 0o755); err != nil {
@@ -340,7 +337,6 @@ func TestResolveProjectConfigLayersCommonConfigOnBothPaths(t *testing.T) {
 		}
 	}
 	project := gitproject.Project{
-		Branch:       "main",
 		RequestedDir: projectRoot, WorktreeRoot: projectRoot, PrimaryRoot: projectRoot, CommonGitDir: gitDir,
 	}
 	host := HostEnvironment{HomeDir: home}
@@ -385,12 +381,12 @@ func TestResolveProjectConfigLayersCommonConfigOnBothPaths(t *testing.T) {
 
 	// Explicit flags still win over both files.
 	flagged, err := ResolveProjectConfig(project, host, "default:image", launchplan.Overrides{
-		KeepContainer: true, KeepContainerOverride: true, DockerStorage: "branch", DockerStorageOverride: true,
+		KeepContainer: true, KeepContainerOverride: true, DockerStorage: "worktree", DockerStorageOverride: true,
 	}, generateConfigless)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !flagged.Options.KeepContainer || flagged.Resolution.Plan.DockerStorage.Mode != projectenv.DockerStorageBranch {
+	if !flagged.Options.KeepContainer || flagged.Resolution.Plan.DockerStorage.Mode != projectenv.DockerStorageWorktree {
 		t.Fatalf("flag override ignored: %#v", flagged.Options)
 	}
 }

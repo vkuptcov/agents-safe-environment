@@ -105,9 +105,9 @@ This container isolates the host more strongly than conventional Docker-in-Docke
 Docker socket mount. It is not a secrecy boundary for allowed mounts. The agent can read, change, delete, or transmit
 project files and resolved Codex-home contents.
 
-Nested Docker storage persists independently of the session container in a named volume. Branch scope is the default;
-project and shared scopes trade isolation for reuse across branches or projects. All scopes retain daemon state,
-including images, containers, networks, volumes, and build cache.
+Nested Docker storage persists independently of the session container in a named volume per worktree by default.
+Switching from a feature branch to main keeps images and build cache, along with containers, networks and database
+volumes. Use separate worktrees to test incompatible database migrations in isolation.
 
 ## Contract
 
@@ -513,11 +513,11 @@ The nested Docker daemon stores containers, images, layers, networks, and volume
 mounted read-write at `/var/lib/docker`. These are inner-daemon objects; the host daemon manages only the backing
 volume, and its socket remains unavailable inside the session.
 
-`common.docker_storage`, overridden by `--docker-storage`, accepts exactly `branch`, `project`, or `shared`:
+The `common.docker_storage` setting and `--docker-storage` flag select the owner of the volume.
 
 | Scope | Named volume |
 | --- | --- |
-| `branch` (default) | `agents-safe-docker-<project up to 15>-<branch up to 20>-<hash 12>-v<format>` |
+| `worktree` (default) | `agents-safe-docker-worktree-<worktree up to 15>-<hash 12>-v<format>` |
 | `project` | `agents-safe-docker-<project up to 15>-<hash 12>-v<format>` |
 | `shared` | `agents-safe-docker-shared-v<format>` |
 
@@ -527,32 +527,31 @@ keep using theirs; both can run at the same time. Unsuffixed volumes are format 
 migrates between formats, including nested named-volume data; an old volume is removed with `docker volume rm` once
 no session needs it.
 
-Project identity is the canonical primary checkout path and invoking host UID, including for linked worktrees.
-Branch identity is its symbolic branch name, including unborn branches; detached HEAD uses `detached-<full commit
-SHA>`. Readable name components use lowercase ASCII letters, digits, and hyphens; other characters become hyphens.
-They are truncated and trimmed, with `unnamed` for an empty component. The hash is the first 12 hexadecimal
-characters of SHA-256 of the full original host UID, a NUL separator, and the full canonical primary path, plus
-another NUL separator and the full original branch identity for branch scope. The readable project component uses
-only the primary checkout basename. Maximum lengths are 71 characters for branch scope and 50 for project scope.
-Repositories with identical basenames at different paths and different host users have separate scoped storage.
+The owner path for `worktree` is the canonical root of the selected working tree. For `project` it is the
+canonical primary checkout root, including for linked worktrees. The `worktree-` prefix keeps these volumes
+distinct even in the primary checkout. Reusing the same directory path also reuses its worktree storage.
 
-The launcher explicitly creates the volume before creating the outer container. Volumes carry
-`agents-safe.managed=true` and `agents-safe.docker-storage=<scope>` labels; branch/project volumes also carry
-`agents-safe.project-path=<primary checkout>` and `agents-safe.host-uid=<UID>`. Shared volumes have no project or
-user owner. Branch volumes also carry the complete `agents-safe.git-branch` identity. Existing volumes retain their
-original labels. Named volumes survive outer-container removal. Use `docker volume ls --filter
-label=agents-safe.managed=true` and `docker volume inspect <name>` to discover and attribute retained storage;
-remove only confirmed unused volumes with `docker volume rm <name>`. No existing container-layer state is migrated
-and no automatic pruning runs. On a fingerprint mismatch, inspected `/var/lib/docker` mounts identify a changed
-volume in the error message. Scope and resolved volume name participate in fingerprint schema 8.
-A stopped persistent container resumes with its creation-time mount through `docker start`. A changed selection or
-branch fails fingerprint validation before start; remove the stopped container to create one with the new mount.
-`--force-exec` retains the original mount, including when restarting a stopped persistent container.
+The readable component uses the owner directory's basename, normalized to lowercase ASCII letters, digits and
+hyphens. Other characters become hyphens. The launcher truncates to 15 characters, trims surrounding hyphens and
+uses `unnamed` for an empty result. The hash uses the first 12 hex characters of SHA-256 over the decimal host UID,
+a NUL separator and the full canonical owner path. Git refs and commit IDs play no part in storage selection.
 
-Project and shared scopes allow concurrent mounts without locks, as an explicit developer responsibility. Sharing a
-Docker data-root between independent daemons is unsupported and can corrupt metadata or prevent startup; this also
-applies to identical branch identities used by separate sessions. Before a cold create or a persistent restart, the
-launcher warns on stderr when other running containers mount the storage volume; the launch continues.
+The launcher creates the volume before the outer container. Each volume carries `agents-safe.managed=true` and
+`agents-safe.docker-storage=<scope>`. The two path-based scopes also record `agents-safe.project-path=<owner path>`
+and `agents-safe.host-uid=<UID>`. Shared volumes have no project or user owner.
+
+Named volumes survive container removal and retain their original labels. Use
+`docker volume ls --filter label=agents-safe.managed=true` and `docker volume inspect <name>` to identify them.
+Remove only confirmed unused volumes with `docker volume rm <name>`. The launcher never prunes or migrates storage.
+
+The creation fingerprint covers the scope and resolved volume name. Switching branches or detaching HEAD alone
+allows both running-session reuse and a kept restart. A changed volume blocks both and the error identifies the
+mounted and requested volumes. Remove the stopped container to use the new mount. `--force-exec` retains the
+original mount even when restarting a stopped persistent container.
+
+Project and shared scopes allow concurrent mounts without locks. Independent Docker daemons using the same
+data-root can corrupt metadata or fail to start. Before a cold create or a persistent restart, the launcher
+warns on stderr when other running containers mount the storage volume. The launch continues.
 Data and nested workloads in a shared scope are accessible to each session that mounts it. See
 [Docker daemon storage](https://docs.docker.com/engine/daemon/).
 
@@ -940,8 +939,10 @@ target, and absolute project bind paths inside nested Docker would differ from h
 
 - Cover normal exit, Ctrl-C, SIGTERM, Codex failure, and nested-daemon failure.
 - Verify terminal resize and interactive input.
-- Verify the readable name uses the primary checkout and branch, and that lookup by canonical worktree path and
-  host UID reuses the session through a wrapped `docker exec`.
+- Verify the readable name uses the primary checkout and a worktree key suffix. Lookup by canonical worktree path
+  and host UID must reuse the session through a wrapped `docker exec`.
+- Switch branches inside a worktree and verify that the running session and a kept restart retain the same volume.
+- Verify that a replacement container with detached HEAD can read data from that volume.
 - Reject reuse when any creation-time parameter changes; prove command-time argument changes reuse the container.
 - Prove `--force-exec` permits only fingerprint-mismatched reuse, preserves ownership/protocol rejection, and performs
   no creation-time host-MCP reconciliation.
