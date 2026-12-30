@@ -230,6 +230,7 @@ immediately and includes the command's captured stdout and stderr instead of wai
 | Container | It uses `sysbox-runc`, is not privileged, preserves its working directory, and has exact labels. |
 | Nested daemon | Its ID differs from the host daemon, it uses `crun`, and it cannot see the sentinel. |
 | Nested workloads | `docker run` writes through a bind mount and the Compose service reaches the running state. |
+| Worktree storage | Concurrent worktrees sharing Go or uv caches mount separate Docker volumes. |
 | Session reuse | Overlapping clients share one container hostname, one nested daemon, and one managed container. |
 | Product coexistence | Codex and Claude Code use independent state/installations while attaching to one live session. |
 | Session lifecycle | One client can exit without stopping others; final idle removal occurs after the grace period. |
@@ -239,9 +240,11 @@ immediately and includes the command's captured stdout and stderr instead of wai
 
 ## Files
 
-- `sysbox_linked_worktree_test.go` contains the scenario and domain assertions.
+- `sysbox_linked_worktree_test.go` contains the scenario and domain assertions, including a branch switch before a
+  command joins the running session.
 - `sysbox_agents_test.go` covers direct public-launcher behavior and configured local mounts.
-- `sysbox_docker_storage_test.go` proves nested image and volume persistence through restart and outer replacement.
+- `sysbox_docker_storage_test.go` switches branches before restarting a kept session, then verifies that a replacement
+  container with detached HEAD can read the original nested image and volume data.
 - `sysbox_claude_test.go` covers Claude state, managed installation, and coexistence with Codex in one session.
 - `sysbox_project_environment_test.go` covers automatic project-image builds and active-session lifecycle.
 - `sysbox_fixture_test.go` composes the harness, starts embedded probes, and implements marker synchronization.

@@ -23,7 +23,6 @@ const (
 	hostUIDLabel         = "agents-safe.host-uid"
 	managerProtocolLabel = "agents-safe.manager-protocol"
 	dockerStorageLabel   = "agents-safe.docker-storage"
-	gitBranchLabel       = "agents-safe.git-branch"
 	codexHomeLabel       = "agents-safe.codex-home"
 	claudeHomeLabel      = "agents-safe.claude-home"
 	claudeConfigLabel    = "agents-safe.claude-config"
@@ -504,15 +503,15 @@ func (attempt *launchAttempt) storageVolumeLabels() []dockercli.KeyValue {
 	if storage.ProjectRoot != "" {
 		labels = append(labels, ownershipLabels(attempt.docker.HostUID, storage.ProjectRoot)...)
 	}
-	if storage.Branch != "" {
-		labels = append(labels, dockercli.KeyValue{Key: gitBranchLabel, Value: storage.Branch})
-	}
 	return labels
 }
 
 func (attempt *launchAttempt) storageDifference(inspection dockercli.ContainerInspection) string {
-	if volume := dockerStorageVolume(inspection); volume != "" && volume != attempt.plan.DockerStorage.Volume {
-		return attempt.plan.DockerStorage.Describe(volume)
+	storage := attempt.plan.DockerStorage
+	mounted := dockerStorageVolume(inspection)
+	if mounted == "" || mounted == storage.Volume {
+		return ""
 	}
-	return ""
+	return fmt.Sprintf("nested Docker storage volume changed from %q to %q (requested scope %q)",
+		mounted, storage.Volume, storage.Mode)
 }

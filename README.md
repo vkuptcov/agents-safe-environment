@@ -352,23 +352,31 @@ new one, so installed packages and other changes to the container filesystem sur
 `.venv` directories still live on tmpfs and are recreated on every start. A kept container stays until you remove it
 with `docker rm`; the launcher prints a notice whenever it restarts one.
 
-Nested Docker state persists in a named volume even when the session container is removed. Choose its scope:
+Nested Docker state persists in a named volume even when the session container is removed. By default, switching
+branches in the same worktree keeps the same images, build cache, containers, networks and database volumes.
+Use separate worktrees when branches need independent state.
 
 ```toml
 [common]
-docker_storage = "branch" # default; alternatives: "project", "shared"
+docker_storage = "worktree"
 ```
 
-Override it for one launch with `agents-safe --docker-storage=project bash`, or use the same flag with `codex-safe`
-or `claude-safe`. Branch volumes use the primary project name and current branch; project volumes share across
-branches; shared storage uses one volume for all agents on the host Docker daemon. Names retain up to 15 project and
-20 branch characters plus a 12-character hash. Project/shared scopes permit concurrent mounts at developer risk:
-independent Docker daemons cannot safely share their state directory. Stored state includes nested containers,
-networks, and volumes as well as images and build cache.
+| Scope | Who uses the volume |
+| --- | --- |
+| `worktree` (default) | One host user in one worktree directory |
+| `project` | One host user across all worktrees of the primary checkout |
+| `shared` | All users and projects on the host Docker daemon |
 
-Saved containers always retain their original volume mount on restart. A changed scope or branch volume refuses
-normal reuse; remove the stopped container and relaunch to apply the new selection. `--force-exec` uses the original
-mount. Existing private storage is not migrated; named volumes are not automatically deleted.
+All launchers accept a per-launch override such as `agents-safe --docker-storage=project bash`. Avoid running
+independent Docker daemons on the same volume at once. Concurrent writes can corrupt Docker state.
+
+**Upgrading from branch storage.** Remove `docker_storage = "branch"` from `.agents-safe/common.toml` or
+`.agents-safe/config.toml`, or replace it with `"worktree"`. The old value fails validation. The new volume
+starts empty. The launcher leaves old volumes intact and does not migrate their contents.
+
+Running and kept containers retain their original mount. To change it, finish all commands, remove the stopped
+container if it was kept, then relaunch. Removing a container discards its writable layer. The named volume
+survives. `--force-exec` keeps using the original mount.
 
 For all config fields and precedence rules, see
 [Project launcher configuration](docs/design-docs/project-launcher-configuration.md).

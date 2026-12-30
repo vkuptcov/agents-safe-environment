@@ -218,7 +218,6 @@ func newInitFixture(t *testing.T) *initFixture {
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(runtimeDir) })
 	project := gitproject.Project{
-		Branch:       "main",
 		RequestedDir: fixture.root, WorktreeRoot: fixture.root, PrimaryRoot: fixture.root, CommonGitDir: gitDir,
 	}
 	host := launcher.HostEnvironment{HomeDir: fixture.home, OMPAgentDir: fixture.agentDir}

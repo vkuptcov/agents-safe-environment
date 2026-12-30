@@ -36,6 +36,8 @@ func TestSysboxLinkedWorktreeGo(t *testing.T) {
 	fixture.assertNestedDocker()
 	fixture.assertOuterContainer()
 
+	// Switching branches must not prevent joining the running session.
+	runInDir(t, fixture.project.worktree, "git", "checkout", "-b", "smoke/reuse")
 	reused := fixture.startReuseCommand()
 	fixture.waitForFile(fixture.files.reuse.report, reused)
 	fixture.assertReuse()

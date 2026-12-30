@@ -12,6 +12,7 @@ Use [README.md](README.md) for lifecycle rules, required sections, and the reusa
 
 ## Completed
 
+- [Worktree Docker Storage](completed/2026-12-30-worktree-docker-storage-exec-plan.md)
 - [Readable Session Container Names](completed/2026-12-10-readable-session-names-exec-plan.md)
 - [OMP Plugins Mount](completed/2026-12-09-omp-plugins-mount-exec-plan.md)
 - [Session Show and UDP Service Access](completed/2026-12-09-session-show-exec-plan.md)

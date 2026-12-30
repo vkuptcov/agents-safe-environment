@@ -4,14 +4,54 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/vkuptcov/agents-safe-environment/internal/gitproject"
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher/launchplan"
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher/projectenv"
 )
+
+func TestCreationFingerprintSurvivesGitCheckout(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	host := HostEnvironment{HomeDir: t.TempDir()}
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = root
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, output)
+		}
+	}
+	fingerprint := func() string {
+		t.Helper()
+		project, err := gitproject.Discover(t.Context(), root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resolved, err := ResolveProjectConfig(project, host, DefaultImage, launchplan.Overrides{}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return mustCreationFingerprint(t, resolved.Resolution.Plan, DefaultImage, false, false, false)
+	}
+
+	git("init", "-b", "main")
+	want := fingerprint()
+	git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-m", "initial")
+	git("checkout", "-b", "feature")
+	if got := fingerprint(); got != want {
+		t.Errorf("branch switch changed fingerprint from %s to %s", want, got)
+	}
+	git("checkout", "--detach", "HEAD")
+	if got := fingerprint(); got != want {
+		t.Errorf("detached HEAD changed fingerprint from %s to %s", want, got)
+	}
+}
 
 func TestCreationFingerprintCoversOnlyCreationTimeFields(t *testing.T) {
 	plan := testPlan()
@@ -160,8 +200,8 @@ func TestCreationFingerprintKeepsVersionTwelveBaselines(t *testing.T) {
 		plan launchplan.Plan
 		want string
 	}{
-		{name: "empty", plan: testPlan(), want: "343858a3a0c834578120c1cb12292efc9ae8853481e91378ca3c1c4c8a032381"},
-		{name: "go only", plan: planWithCache(testPlan()), want: "d8bc9769f00b50d280e2440ae203826564e0ce80f938f3158ec7d75f05c88120"},
+		{name: "empty", plan: testPlan(), want: "60236163a7c59250c1a91ef2afe28f6c381118b9695e8cde706a9f5965fc7f0a"},
+		{name: "go only", plan: planWithCache(testPlan()), want: "88d0cbd3e87a4c67e3a59826cb3007d4bdf83d3cebc78ac1fa7b095362d48ddb"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

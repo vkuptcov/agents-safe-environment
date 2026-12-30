@@ -47,7 +47,7 @@ resolution begins.
 | Common | `image = "agents-safe-mvp:local"` | Base or direct session image. |
 | Common | `no_host_ports = false` | Forward eligible host MCP servers and host ports. |
 | Common | `use_host_python_venv = false` | Mask discovered project-local Python virtual environments. |
-| Common | `docker_storage = "branch"` | Nested Docker named-volume scope: `branch`, `project`, or `shared`. |
+| Common | `docker_storage = "worktree"` | Nested Docker storage per worktree, project or host. |
 | Common | `keep_container = false` | Remove the session container after idle shutdown; `true` keeps and restarts it. |
 | Common | resolved logical mount snapshot | Complete project/Git topology and available host integrations. |
 | Codex | `arguments = ['--sandbox', 'danger-full-access']` | Use the Sysbox container as the sandbox boundary. |
@@ -106,7 +106,7 @@ For this repository, `agents-safe init` generates the tracked `common.toml`:
 
 ```toml
 [common]
-docker_storage = "branch"
+docker_storage = "worktree"
 image = "agents-safe-mvp:local"
 no_host_ports = false
 use_host_python_venv = false
@@ -365,12 +365,12 @@ privileged container bootstrap reapplies the mask; otherwise startup fails close
 reservation below is the only target the launcher may materialize. Comments are serialized documentation and do not
 affect creation.
 
-`docker_storage` is the typed `DockerStorageMode`; it defaults to `"branch"` and accepts only `"branch"`,
-`"project"`, and `"shared"`, validated against the single `DockerStorageModeOrder` vocabulary. Explicit
-`--docker-storage MODE` overrides TOML for all three public launchers; omitted config retains the default.
-`agents-safe init` writes this default explicitly. Empty and unknown values fail configuration validation before
-Docker access. The selection is resolved dynamically on launch, so changing branch affects branch storage even
-when the config file is unchanged. Both scope and volume name are creation-time fingerprint inputs in schema 8.
+`docker_storage` accepts `"worktree"`, `"project"` and `"shared"`. Omission selects `"worktree"`, the value
+`agents-safe init` writes explicitly. All launchers accept `--docker-storage MODE` to override a valid config.
+Empty and unknown values fail validation before Docker access.
+
+Both scope and volume name participate in the creation fingerprint. A branch switch alone leaves them unchanged.
+Checking out different launcher settings or changing the mount plan can still prevent reuse.
 See [Inner Docker contract](agents-safe.md#6-inner-docker-contract) for names, persistence, and concurrency risks.
 
 `keep_container` defaults to `false` and selects whether the session container is created with Docker's `--rm`. It
@@ -467,14 +467,14 @@ The creation-time fingerprint is the SHA-256 digest of one versioned canonical s
 
 | Field | Canonical value |
 | --- | --- |
-| `schema_version` | Integer `11`; incremented whenever encoding or implicit creation behavior changes. |
+| `schema_version` | Integer `12`. Changes when encoding or implicit creation behavior changes. |
 | `image_reference` | Resolved requested image reference, before resolving or building an immutable image ID. |
 | `image_override` | Explicit `--image` bypasses the project Dockerfile, even when its reference is unchanged. |
 | `mounts` | Ordered physical binds with validated `source`, absolute `target`, and `read_only`. |
 | `no_host_ports` | Resolved "forwarding disabled": `--no-host-ports`, `common.no_host_ports`, or an omitted `host_mcp_channel` role. |
 | `use_host_python_venv` | Resolved host-virtual-environment policy after TOML and explicit CLI overrides. |
-| `docker_storage` | Resolved scope: `branch`, `project`, or `shared`; default `branch`. |
-| `docker_storage_volume` | Deterministic named volume derived from project and optional branch identity. |
+| `docker_storage` | Resolved scope of `worktree` (default), `project` or `shared`. |
+| `docker_storage_volume` | Exact versioned volume name selected for the scope. |
 | `keep_container` | Not a fingerprint field: persistence is read from the container, never compared. |
 
 The host-backed dependency-cache implementation increments `schema_version` to `2` and appends one field after

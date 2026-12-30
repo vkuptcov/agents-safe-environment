@@ -303,7 +303,7 @@ func TestPrepareHostMCPRestartRebuildsRecordedRelayForForcedMismatch(t *testing.
 }
 
 func TestDockerStorageChangeRejectsStoppedContainerBeforeStart(t *testing.T) {
-	for _, change := range []string{"mode", "branch"} {
+	for _, change := range []string{"mode", "volume"} {
 		t.Run(change, func(t *testing.T) {
 			original := simplePlan()
 			requested := original

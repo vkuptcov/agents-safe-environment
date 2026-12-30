@@ -98,8 +98,9 @@ both the module paths and document links.
 - The session container shares no host namespace. The optional relay sidecar in
   [Host MCP Access](docs/design-docs/host-mcp-forwarding.md) shares the host network namespace only, runs no agent
   code, and exists only while a session has a host-MCP channel, which every session with forwarding enabled gets.
-- Nested Docker state is persisted in a writable named volume at `/var/lib/docker`. Branch scope is the default;
-  project and host-wide scopes explicitly share state and accept concurrent-daemon conflicts.
+- Nested Docker state persists at `/var/lib/docker` in a named volume per host UID and canonical worktree path.
+  Switching branches keeps the volume. Project and host-wide scopes allow sharing across worktrees and carry
+  the risk of concurrent daemons accessing the same state.
 - Passwordless sudo grants root only inside the Sysbox container, not on the host.
 
 ## Change Boundaries

@@ -1,130 +1,79 @@
 package launchplan
 
 import (
-	"regexp"
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
 	"github.com/vkuptcov/agents-safe-environment/internal/gitproject"
 	"github.com/vkuptcov/agents-safe-environment/internal/launcher/projectenv"
 )
 
 const testHostUID = 1000
 
-var (
-	branchVolumePattern  = regexp.MustCompile(`^agents-safe-docker-[a-z0-9-]{15}-[a-z0-9-]{20}-[0-9a-f]{12}-v2$`)
-	projectVolumePattern = regexp.MustCompile(`^agents-safe-docker-[a-z0-9-]{15}-[0-9a-f]{12}-v2$`)
-)
-
 func mustResolveStorage(t *testing.T, project gitproject.Project, mode projectenv.DockerStorageMode) DockerStorage {
 	t.Helper()
 	storage, err := resolveDockerStorage(project, mode, testHostUID)
-	if err != nil {
-		t.Fatalf("resolveDockerStorage(%q) error = %v", mode, err)
-	}
+	require.NoError(t, err)
 	return storage
 }
 
-func longNameProject() gitproject.Project {
-	return gitproject.Project{
-		PrimaryRoot: "/repos/" + strings.Repeat("Project", 10),
-		Branch:      strings.Repeat("feature/long-", 10),
-	}
-}
-
 func TestDockerStorageVolumeNamesStayBounded(t *testing.T) {
-	project := longNameProject()
-	branch := mustResolveStorage(t, project, projectenv.DockerStorageBranch)
-	if !branchVolumePattern.MatchString(branch.Volume) {
-		t.Fatalf("branch volume = %q", branch.Volume)
-	}
+	root := "/repos/" + strings.Repeat("Project", 10)
+	project := gitproject.Project{PrimaryRoot: root, WorktreeRoot: root}
+	local := mustResolveStorage(t, project, projectenv.DockerStorageWorktree)
+	require.Regexp(t, "^agents-safe-docker-worktree-[a-z0-9-]{15}-[0-9a-f]{12}-v2$", local.Volume)
 	scoped := mustResolveStorage(t, project, projectenv.DockerStorageProject)
-	if !projectVolumePattern.MatchString(scoped.Volume) {
-		t.Fatalf("project volume = %q", scoped.Volume)
-	}
-	shared := mustResolveStorage(t, project, projectenv.DockerStorageShared)
-	if shared.Volume != "agents-safe-docker-shared-v2" {
-		t.Fatalf("shared volume = %q", shared.Volume)
-	}
-}
-
-func TestDockerStorageRecordsOnlyTheIdentitiesItsScopeOwns(t *testing.T) {
-	project := gitproject.Project{PrimaryRoot: "/work/api", Branch: "main"}
-	branch := mustResolveStorage(t, project, projectenv.DockerStorageBranch)
-	if branch.ProjectRoot != project.PrimaryRoot || branch.Branch != project.Branch {
-		t.Fatalf("branch identities = %#v", branch)
-	}
-	scoped := mustResolveStorage(t, project, projectenv.DockerStorageProject)
-	if scoped.ProjectRoot != project.PrimaryRoot || scoped.Branch != "" {
-		t.Fatalf("project identities = %#v", scoped)
-	}
-	shared := mustResolveStorage(t, project, projectenv.DockerStorageShared)
-	if shared.ProjectRoot != "" || shared.Branch != "" {
-		t.Fatalf("host-wide storage claims an owner: %#v", shared)
-	}
+	require.Regexp(t, "^agents-safe-docker-[a-z0-9-]{15}-[0-9a-f]{12}-v2$", scoped.Volume)
 }
 
 func TestDockerStorageSelectsVolumeByScope(t *testing.T) {
-	project := longNameProject()
-	branch := mustResolveStorage(t, project, projectenv.DockerStorageBranch)
-	linked := project
-	linked.WorktreeRoot = "/worktrees/feature"
-	if got := mustResolveStorage(t, linked, projectenv.DockerStorageBranch); got.Volume != branch.Volume {
-		t.Fatalf("linked worktree changed volume: %q", got.Volume)
-	}
-	otherBranch := project
-	otherBranch.Branch += "different"
-	if got := mustResolveStorage(t, otherBranch, projectenv.DockerStorageBranch); got.Volume == branch.Volume {
-		t.Fatalf("truncated branches collide: %q", got.Volume)
-	}
-	scoped := mustResolveStorage(t, project, projectenv.DockerStorageProject)
-	if got := mustResolveStorage(t, otherBranch, projectenv.DockerStorageProject); got.Volume != scoped.Volume {
-		t.Fatalf("branch changed project volume: %q", got.Volume)
-	}
+	primary := gitproject.Project{PrimaryRoot: "/work/api", WorktreeRoot: "/work/api"}
+	linked := gitproject.Project{PrimaryRoot: primary.PrimaryRoot, WorktreeRoot: "/work/other", Linked: true}
+
+	// The primary checkout must not mount the volume shared by the entire project.
+	local := mustResolveStorage(t, primary, projectenv.DefaultDockerStorage)
+	require.Equal(t, "agents-safe-docker-worktree-api-51ccea33ddcf-v2", local.Volume)
+	require.Equal(t, primary.WorktreeRoot, local.ProjectRoot)
+	other := mustResolveStorage(t, linked, projectenv.DefaultDockerStorage)
+	require.Equal(t, "agents-safe-docker-worktree-other-6c52f604a665-v2", other.Volume)
+	require.Equal(t, linked.WorktreeRoot, other.ProjectRoot)
+
+	scoped := mustResolveStorage(t, linked, projectenv.DockerStorageProject)
+	require.Equal(t, "agents-safe-docker-api-51ccea33ddcf-v2", scoped.Volume)
+	require.Equal(t, primary.PrimaryRoot, scoped.ProjectRoot)
+	require.Equal(t, scoped, mustResolveStorage(t, primary, projectenv.DockerStorageProject))
+
+	shared := mustResolveStorage(t, linked, projectenv.DockerStorageShared)
+	require.Equal(t, "agents-safe-docker-shared-v2", shared.Volume)
+	require.Empty(t, shared.ProjectRoot)
+	otherUser, err := resolveDockerStorage(gitproject.Project{}, projectenv.DockerStorageShared, testHostUID+1)
+	require.NoError(t, err)
+	require.Equal(t, shared, otherUser)
 }
 
-func TestDockerStorageIsolatesProjectsAndUsers(t *testing.T) {
-	project := gitproject.Project{PrimaryRoot: "/work/api", Branch: "main"}
-	otherProject := project
-	otherProject.PrimaryRoot = "/clients/api"
-	for _, mode := range []projectenv.DockerStorageMode{projectenv.DockerStorageBranch, projectenv.DockerStorageProject} {
+func TestDockerStorageIsolatesPathsAndUsers(t *testing.T) {
+	for _, mode := range []projectenv.DockerStorageMode{projectenv.DockerStorageWorktree, projectenv.DockerStorageProject} {
 		t.Run(string(mode), func(t *testing.T) {
-			original := mustResolveStorage(t, project, mode)
-			if got := mustResolveStorage(t, otherProject, mode); got.Volume == original.Volume {
-				t.Fatalf("same basename at %q shares storage %q", otherProject.PrimaryRoot, got.Volume)
-			}
+			project := gitproject.Project{PrimaryRoot: "/work/api", WorktreeRoot: "/work/api"}
 			otherUser, err := resolveDockerStorage(project, mode, testHostUID+1)
-			if err != nil || otherUser.Volume == original.Volume {
-				t.Fatalf("another host user shares storage %q: %v", otherUser.Volume, err)
+			require.NoError(t, err)
+			require.NotEqual(t, mustResolveStorage(t, project, mode).Volume, otherUser.Volume)
+			for _, paths := range [][2]string{
+				{"/work/api", "/clients/api"},
+				{"/work/foo.bar", "/work/foo-bar"},
+				{"/work/Ä", "/work/Ö"},
+				{"/work/very-long-worktree-1", "/work/very-long-worktree-2"},
+			} {
+				first := gitproject.Project{PrimaryRoot: paths[0], WorktreeRoot: paths[0]}
+				second := gitproject.Project{PrimaryRoot: paths[1], WorktreeRoot: paths[1]}
+				require.NotEqual(t, mustResolveStorage(t, first, mode).Volume, mustResolveStorage(t, second, mode).Volume)
 			}
 		})
 	}
-	shared := mustResolveStorage(t, project, projectenv.DockerStorageShared)
-	otherUserShared, err := resolveDockerStorage(otherProject, projectenv.DockerStorageShared, testHostUID+1)
-	if err != nil || otherUserShared.Volume != shared.Volume {
-		t.Fatalf("shared scope must be host-wide: %q, %v", otherUserShared.Volume, err)
-	}
 }
 
-func TestDockerStorageNormalizationKeepsDistinctNames(t *testing.T) {
-	project := gitproject.Project{PrimaryRoot: "/work/api"}
-	for _, branches := range [][2]string{{"foo/bar", "foo-bar"}, {"Ä", "Ö"}} {
-		project.Branch = branches[0]
-		first := mustResolveStorage(t, project, projectenv.DockerStorageBranch)
-		project.Branch = branches[1]
-		second := mustResolveStorage(t, project, projectenv.DockerStorageBranch)
-		if first.Volume == second.Volume {
-			t.Fatalf("%q and %q both resolve %q", branches[0], branches[1], first.Volume)
-		}
-	}
-}
-
-func TestDockerStorageRejectsUnusableSelection(t *testing.T) {
-	if _, err := resolveDockerStorage(gitproject.Project{PrimaryRoot: "/work/api"}, "invalid", testHostUID); err == nil {
-		t.Fatal("invalid scope accepted")
-	}
-	unborn := gitproject.Project{PrimaryRoot: "/work/api"}
-	if _, err := resolveDockerStorage(unborn, projectenv.DockerStorageBranch, testHostUID); err == nil {
-		t.Fatal("branch scope accepted without a branch identity")
-	}
+func TestDockerStorageRejectsUnknownScope(t *testing.T) {
+	_, err := resolveDockerStorage(gitproject.Project{WorktreeRoot: "/work/api"}, "unknown", testHostUID)
+	require.Error(t, err)
 }

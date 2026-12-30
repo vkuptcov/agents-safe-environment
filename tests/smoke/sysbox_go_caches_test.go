@@ -178,6 +178,7 @@ func TestSysboxConcurrentGoCacheWorktrees(t *testing.T) {
 	)
 	fixture.waitForFile(firstReady, first)
 	fixture.waitForFile(secondReady, second)
+	fixture.docker.requireSeparateWorktreeStorage(parallelWorktree)
 	runGoWithEnvironment(t, fixture.project.worktree, []string{
 		"GOCACHE=" + buildCache,
 		"GOMODCACHE=" + moduleCache,
